@@ -720,13 +720,15 @@
         el.title = make("div", "tpmsTitle", document.body);
 
         // Tyre screen: the list area under the status bar, right of the Back arc.
-        // Layers, back to front: floor, scanning ring (while waiting), wheel
-        // glows, the car, tap areas on the wheels, lines to the panels, panels.
+        // Layers, back to front: the stock background, floor, scanning ring
+        // (while waiting), wheel glows, the car, tap areas on the wheels, lines
+        // to the panels, panels.
         // The motion is CSS (tpms.css): it starts each time the screen shows.
         el.view = make("div", "tpmsView", document.body);
         tap(el.view);
+        make("div", "CommonBgImg tpmsViewBg", el.view);
         el.stage = make("div", "tpmsStage", el.view);
-        var scan = make("img", "tpmsScan", el.stage);
+        var scan = make("img", "tpmsScan", make("div", "tpmsScanBox", el.stage));
         scan.src = BASE + "scan.png";
         el.scan = scan;
         el.glow = {};

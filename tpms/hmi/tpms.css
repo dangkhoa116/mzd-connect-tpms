@@ -40,11 +40,22 @@
     -o-animation: tpmsCarIn 0.6s ease-out both; animation: tpmsCarIn 0.6s ease-out both;
 }
 
+/* the stock background behind the floor, lined up with the screen's (the
+ * smoke runs on under the Back arc, as on Fuel Economy) */
+.tpmsView .tpmsViewBg { left: -80px; top: -64px; }
+
 /* scanning ring, while waiting for the box. When the data comes it finishes
  * the turn it is on and fades over that turn's last 0.3 s (tpms.js scanTo),
- * so it never stops at a random angle. 2.4 s = SCAN_MS in tpms.js. */
+ * so it never stops at a random angle. 2.4 s = SCAN_MS in tpms.js. Its box
+ * squeezes the circle onto the floor's ellipse (rx 120, ry 175, stage.svg):
+ * a circle the car's length hid its head behind the car and the status line
+ * for half of every turn. */
+.tpmsScanBox {
+    position: absolute; left: 210px; top: 45px; width: 300px; height: 300px;
+    -o-transform: scale(0.857, 1.25); transform: scale(0.857, 1.25);
+}
 .tpmsScan {
-    position: absolute; left: 210px; top: 45px; width: 300px; height: 300px; display: none;
+    position: absolute; left: 0; top: 0; width: 300px; height: 300px; display: none;
     -o-animation: tpmsSpin 2.4s linear infinite; animation: tpmsSpin 2.4s linear infinite;
 }
 .tpmsScan.tpmsScanOn { display: block; }
