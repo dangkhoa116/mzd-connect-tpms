@@ -106,6 +106,7 @@ def decode_adv(data):
                          "batt": m[16], "alarm": m[17] != 0,
                          "slot": m[2] - 0x7F if 0x80 <= m[2] <= 0x83 else None}
     # "BR", service 0x27A5: status, 0.1 V, C, 0.1 psi absolute (BE), check
+    # (github.com/andi38/TPMS; github.com/upiir/arduino_tpms_tire_pressure)
     if m is not None and len(m) == 7 and (ad["name"] == "BR" or 0x27A5 in ad["uuid"]):
         t = m[2] - 256 if m[2] >= 128 else m[2]
         psi = (m[3] << 8 | m[4]) / 10 - 14.5
@@ -152,5 +153,9 @@ if __name__ == "__main__":
     assert b == "TP630" and r == {"p": 2.3, "temp": 27.9, "batt": 91, "alarm": False, "slot": 1}, r
     b, r = decode_adv(bytes.fromhex("0303a5270308425208ff281d130105a376"))
     assert b == "BR" and r == {"p": 0.8, "temp": 19, "volt": 2.9, "alarm": False}, r   # 11.6 psi
+    # upiir/arduino_tpms_tire_pressure's capture: 80 1f 1a 0092 1474 = a sensor
+    # open to the air (14.6 psi absolute), 3.1 V, 26 C, status bit 7 = no pressure
+    b, r = decode_adv(bytes.fromhex("0303a52708ff801f1a00921474"))
+    assert b == "BR" and r == {"p": 0.01, "temp": 26, "volt": 3.1, "alarm": True}, r
     assert decode_adv(bytes.fromhex("050954504d53"))[0] == "?"                        # name "TPMS" only
     print("decoder self-test OK")

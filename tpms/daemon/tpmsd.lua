@@ -403,7 +403,10 @@ local BRANDS = {
     -- "BR", service 0x27A5: status (bit 7 = no pressure), battery in 0.1 V,
     -- temperature C, absolute pressure in 0.1 psi (big endian), a check we
     -- cannot verify. github.com/andi38/TPMS (its example: 26.1 psi absolute
-    -- is 11.6 psi on the gauge, so 14.5 is taken off).
+    -- is 11.6 psi on the gauge, so 14.5 is taken off); upiir/arduino_tpms_
+    -- tire_pressure's capture of a sensor open to the air reads 14.6 with the
+    -- no-pressure bit set. The name may only be in the scan response, which a
+    -- passive scan never asks for: the service is enough.
     { name = "BR",
       match = function(ad) local m = ad.mfr; return m and #m == 7 and (ad.name == "BR" or ad.uuid[0x27A5]) end,
       decode = function(ad)

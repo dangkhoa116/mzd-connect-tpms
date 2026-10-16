@@ -402,6 +402,10 @@ def sensor_tests():
         n = near.get(dev[0], {})
         ok = n.get("brand") == brand and all(n.get(k) == v for k, v in ref.items())
         check("near: " + brand + " as decoder.py", ok, (n, ref))
+    got2 = run_lua(["A 4A200000222B -70 0303a52708ff801f1a00921474"])     # upiir's capture, no name
+    n2 = got2.get("near", [{}])[0]
+    check("near: BR by service, alarm", n2.get("brand") == "BR" and n2.get("alarm") is True
+          and n2.get("p") == 0.01 and n2.get("volt") == 3.1 and n2.get("id") == "4a200000222b", n2)
     check("near: unknown kept", near.get(UNKNOWN[0], {}).get("brand") == "?"
           and near[UNKNOWN[0]]["p"] is None, near.get(UNKNOWN[0]))
     check("near: rssi, age, wheel", near[TP630[0]]["rssi"] == -71 and near[TP630[0]]["age"] == 0
