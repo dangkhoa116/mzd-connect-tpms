@@ -1,0 +1,13 @@
+# Mazda/JCI code and third-party files: never commit
+*.ipa
+*.tar
+*.up
+# radio service packs: the spliced one carries Mazda's own init script
+# verbatim, and TI's is a third-party blob (see README, Building the kit)
+*.bts
+
+# regenerated
+tpms/dist/
+tpms/logs/
+__pycache__/
+*.pyc

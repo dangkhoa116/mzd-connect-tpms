@@ -1,0 +1,87 @@
+TPMS UNINSTALL - take it all off the car
+
+1. Engine on. Stick in one USB port, keyboard in the other (no hub).
+   (If the ESP32 is in the keyboard's port, pull it out and put the
+   keyboard back for now.)
+2. Play the stick as USB audio, open the ^ menu, choose Open terminal.
+3. Take it off:
+
+     sh /tmp/mnt/sda1/tpms-rollback.sh --purge
+
+4. Type  reboot
+
+That is all. The car is back to stock: the tyre entry is gone from
+Applications, nothing starts at boot, and the one line the install added
+to the car's own startup file is put back from the backup.
+
+If you installed the software route (--sw), the same command also puts
+the real /jci/bds/bds back byte for byte and removes the wrapper and the
+library beside it. The very first thing it does is switch the wrapper
+off, before touching anything, so even a half-finished run leaves a car
+that boots a stock bds with normal Bluetooth.
+
+JUST SWITCH IT OFF INSTEAD (keeps everything installed)
+
+     sh /tmp/mnt/sda1/tpms-rollback.sh --off
+     reboot
+
+   Turn it back on later with:  sh /tmp/mnt/sda1/tpms-install.sh --yes
+
+KEEP MY TYRE ROTATION AND ALERT SETTINGS
+
+     sh /tmp/mnt/sda1/tpms-rollback.sh
+
+   Same as the full uninstall, but leaves /data_persist/tpms alone, so a
+   later install remembers which tyre is where and your warn-at values.
+
+IF SOMETHING GOES WRONG MID-WAY
+   The very first thing the script does is switch the add-on off, before
+   anything else, so even if a later step fails the add-on is already
+   dead. Run it again, or reboot and run it again.
+
+Backups are never deleted: they stay in /data_persist/tpms-backup and on
+this stick.
+
+----------------------------------------------------------------------
+GỠ TPMS - xoá hẳn khỏi xe
+
+1. Nổ máy. USB ở một cổng, bàn phím ở cổng kia (không dùng hub).
+   (Nếu ESP32 đang cắm ở cổng bàn phím, rút ra và cắm bàn phím lại.)
+2. Phát USB như nhạc, mở menu ^, chọn Open terminal.
+3. Gỡ:
+
+     sh /tmp/mnt/sda1/tpms-rollback.sh --purge
+
+4. Gõ  reboot
+
+Xong. Xe trở lại nguyên bản: mục lốp biến mất khỏi Applications, không
+còn gì chạy lúc khởi động, và dòng mà lúc cài thêm vào file khởi động
+của xe được trả lại từ bản sao lưu.
+
+Nếu anh cài đường phần mềm (--sw) thì cũng lệnh đó trả luôn
+/jci/bds/bds thật về đúng từng byte, và xoá wrapper cùng thư viện bên
+cạnh. Việc đầu tiên nó làm là tắt wrapper, trước mọi thứ khác, nên dù
+chạy dở chừng thì xe vẫn khởi động bằng bds nguyên bản và Bluetooth
+bình thường.
+
+CHỈ TẮT THÔI (vẫn giữ nguyên phần đã cài)
+
+     sh /tmp/mnt/sda1/tpms-rollback.sh --off
+     reboot
+
+   Bật lại sau bằng:  sh /tmp/mnt/sda1/tpms-install.sh --yes
+
+GIỮ LẠI VỊ TRÍ LỐP VÀ MỨC CẢNH BÁO
+
+     sh /tmp/mnt/sda1/tpms-rollback.sh
+
+   Giống gỡ hẳn, nhưng giữ /data_persist/tpms, nên lần cài sau vẫn nhớ
+   lốp nào ở đâu và các mức cảnh báo của anh.
+
+NẾU ĐANG CHẠY MÀ LỖI
+   Việc đầu tiên script làm là tắt add-on, trước mọi thứ khác, nên dù
+   các bước sau có lỗi thì add-on cũng đã ngừng. Chạy lại, hoặc khởi
+   động lại rồi chạy lại.
+
+Bản sao lưu không bao giờ bị xoá: nằm ở /data_persist/tpms-backup và
+trên chính USB này.

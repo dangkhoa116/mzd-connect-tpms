@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300" width="300" height="300">
+  <!-- Rotating ring while waiting for the TPMS box: a bright head, fading tail. -->
+  <g fill="none" stroke-linecap="round" stroke-width="3">
+    <circle cx="150" cy="150" r="140" stroke="#dfe7ee" stroke-opacity="0.08"/>
+    <path d="M150 10 A140 140 0 0 1 290 150" stroke="#dfe7ee" stroke-opacity="0.15"/>
+    <path d="M254 56 A140 140 0 0 1 290 150" stroke="#dfe7ee" stroke-opacity="0.35"/>
+    <path d="M283 111 A140 140 0 0 1 290 150" stroke="#ffffff" stroke-opacity="0.9"/>
+  </g>
+</svg>

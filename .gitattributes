@@ -1,0 +1,14 @@
+* text=auto eol=lf
+# Files that run on the car must keep LF endings, whatever core.autocrlf
+# says: BusyBox sh chokes on CR, and the installers refuse CRLF files.
+*.sh    text eol=lf
+*.lua   text eol=lf
+*.js    text eol=lf
+*.css   text eol=lf
+*.svg   text eol=lf
+*.txt   text eol=lf
+*.c     text eol=lf
+
+*.so    binary
+*.bin   binary
+*.png   binary

@@ -1,0 +1,451 @@
+--[[
+tpmsd.lua - TPMS daemon for Mazda Connect (CMU150, v74).
+Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
+SPDX-License-Identifier: MIT
+
+Keeps /tmp/tpms/data.json current for the HMI add-on (tpms.js). The JSON
+matches ../decoder.py, which is the reference for the frame decoding.
+
+It reads the same lines from either source, because both speak the bridge's
+protocol:
+  - the ESP32 bridge on a serial port (/dev/ttyACM0), or
+  - the software-only route, where libtpms-v3 inside bds talks to the box
+    over the car's own Bluetooth and writes the lines to a FIFO
+    (/tmp/tpms/tpms.fifo). See ../v3/README.md.
+
+Lines (see ../bridge/tpms-bridge/tpms-bridge.ino and ../v3/v3.c):
+  F <hex>                      one BLE notification from the THACO box
+  H <state> <age_ms> <rssi>    heartbeat, once a second
+  I <text>                     information, copied to the log
+
+Plain Lua 5.1 (the CMU's /usr/bin/lua): no C modules, no bit library.
+
+  lua tpmsd.lua                          run on the car
+  lua tpmsd.lua --dev /dev/ttyACM0 --out /tmp/tpms/data.json
+  lua tpmsd.lua --once lines.txt         decode a file of bridge lines, print the JSON
+  lua tpmsd.lua --map /data_persist/tpms/map --cfg /data_persist/tpms/cfg
+
+Besides decoder.py's keys, data.json carries "seq", a counter that goes up on
+every write (at least once a second while the bridge is up, from its
+heartbeat). tpms.js treats the data as stale when seq stops changing, which
+catches a hung daemon or bridge that "connected" and "age" alone would not.
+
+Tyre rotation: the receiver keeps reporting a sensor at the position it was
+learnt at. The map file (written by tpms-cmd.lua when the driver swaps two
+tyres on the screen) says which receiver slot is now at each position:
+one line "fl fr rl rr" = the slots at FL, FR, RL, RR. No file = not rotated.
+
+Alert settings: the cfg file (same writer) is one line
+"low 2.5 high - temp 90 home off notify on"; "-" = not set. data.json echoes it as
+"cfg", and the HMI warns below "low"/above "high" bar and above "temp" °C.
+"limits" stays the receiver's own (the THACO app sets those on the box), so
+the HMI can show both. "home" and "notify" (true/false, null = not set) are
+the on/off switches for the home-screen widget and the status-bar notification.
+]]
+
+local VERSION = "1"
+
+local opt = {
+    dev = "/dev/ttyACM0",
+    out = "/tmp/tpms/data.json",
+    dir = "/tmp/tpms",
+    once = nil,
+    map = "/data_persist/tpms/map",
+    cfg = "/data_persist/tpms/cfg",
+    last = "/data_persist/tpms/last",
+}
+do
+    local i = 1
+    while arg and arg[i] do
+        local a = arg[i]
+        if a == "--dev" or a == "--out" or a == "--once" or a == "--map" or a == "--cfg"
+            or a == "--last" then
+            opt[a:sub(3)] = arg[i + 1]
+            i = i + 2
+        else
+            io.stderr:write("unknown option: " .. a .. "\n")
+            os.exit(2)
+        end
+    end
+    opt.dir = opt.out:match("^(.*)/[^/]*$") or "."
+end
+
+local LOG = opt.dir .. "/tpmsd.log"
+local FRAMES = opt.dir .. "/frames.log"
+local LOG_MAX, FRAMES_MAX = 64 * 1024, 256 * 1024
+
+-- ------------------------------------------------------------------ state
+local TYRES = { "fl", "fr", "rl", "rr" }         -- bytes 4..7
+local ALARM_BIT = { fl = 0, fr = 1, rl = 2, rr = 3 }  -- bits of the status high nibble
+
+local S = {
+    tyres = {},
+    limits = { low = nil, high = nil, temp = nil },
+    bridge = "absent",   -- absent | scan | connect | up
+    rssi = nil,
+    age = nil,           -- seconds since the last notification, from the bridge
+    have_frame = false,
+    seq = 0,             -- data.json writes, so the HMI can spot a frozen file
+}
+for _, k in ipairs(TYRES) do
+    S.tyres[k] = { p = nil, temp = nil, batt = nil, alarm = false }
+end
+
+-- ------------------------------------------------------------------ files
+local function file_size(path)
+    local f = io.open(path, "rb")
+    if not f then return 0 end
+    local n = f:seek("end")
+    f:close()
+    return n or 0
+end
+
+-- Append a line, keeping the file under max bytes (one old copy, *.1).
+local function append(path, max, line)
+    if file_size(path) > max then os.rename(path, path .. ".1") end
+    local f = io.open(path, "a")
+    if f then f:write(line, "\n"); f:close() end
+end
+
+local function uptime()
+    local f = io.open("/proc/uptime", "r")
+    if not f then return os.time() end
+    local u = f:read("*n")
+    f:close()
+    return u or 0
+end
+
+local function log(msg)
+    if opt.once then return end
+    append(LOG, LOG_MAX, string.format("%.1f %s", uptime(), msg))
+end
+
+-- ------------------------------------------------------------------ decode
+local function bit(n, i) return math.floor(n / 2 ^ i) % 2 == 1 end
+
+-- One 8-byte frame (bytes b[1..8]). Returns what it was, or nil.
+local function decode(b)
+    local t2, t3 = b[3], b[4]
+    local kind = nil
+    if (t3 == 0x11 or t3 == 0x00) and (t2 == 0x00 or t2 % 16 == 4) then
+        local hi = math.floor(t2 / 16)
+        for _, k in ipairs(TYRES) do S.tyres[k].alarm = bit(hi, ALARM_BIT[k]) end
+        if t3 == 0x11 then   -- the app only stores pressures then
+            for i, k in ipairs(TYRES) do
+                -- 0xFF: no reading for that tyre (25.5 bar is not a tyre)
+                if b[4 + i] == 0xFF then S.tyres[k].p = nil else S.tyres[k].p = b[4 + i] / 10 end
+            end
+        end
+        kind = "pressure"
+    elseif t2 == 0x77 and t3 == 0x88 then
+        -- trip 14b: a box that has heard no sensor sends 00 00 FF FF FF FF and
+        -- 77 88 00 00 00 00; a 0 for a tyre with no pressure is that, not 0 degC
+        for i, k in ipairs(TYRES) do
+            local t = b[4 + i]
+            if t == 0 and S.tyres[k].p == nil then S.tyres[k].temp = nil else S.tyres[k].temp = t end
+        end
+        kind = "temperature"
+    elseif t2 == 0xF9 and t3 == 0xAC then
+        for i, k in ipairs(TYRES) do S.tyres[k].batt = b[4 + i] end
+        kind = "battery"
+    elseif t2 == 0x97 and t3 == 0x23 then
+        S.limits = { low = b[5] / 10, high = b[6] / 10, temp = b[7] }
+        kind = "limits"
+    end
+    if kind then S.have_frame = true end
+    return kind
+end
+
+local function hex_bytes(hex)
+    local b = {}
+    for h in hex:gmatch("%x%x") do b[#b + 1] = tonumber(h, 16) end
+    return b
+end
+
+-- A notification can carry more than one frame, or a frame with trailing
+-- bytes. Take every 8 bytes that start with 55 AA.
+local function feed(bytes)
+    local n, i, kinds = #bytes, 1, {}
+    while i + 7 <= n do
+        if bytes[i] == 0x55 and bytes[i + 1] == 0xAA then
+            local f = {}
+            for j = 0, 7 do f[j + 1] = bytes[i + j] end
+            local k = decode(f)
+            if k then kinds[#kinds + 1] = k end
+            i = i + 8
+        else
+            i = i + 1
+        end
+    end
+    return kinds
+end
+
+-- ------------------------------------------------------------------ rotation
+-- position -> receiver slot. Read again every few seconds, so a swap on the
+-- screen shows up without restarting the daemon.
+local MAP = { fl = "fl", fr = "fr", rl = "rl", rr = "rr" }
+local map_read_at = nil
+
+local function read_map()
+    local m = { fl = "fl", fr = "fr", rl = "rl", rr = "rr" }
+    local f = opt.map and io.open(opt.map, "r")
+    if f then
+        local line = f:read("*l") or ""
+        f:close()
+        local got, seen, n = {}, {}, 0
+        for w in line:gmatch("%a+") do
+            n = n + 1
+            got[n] = w
+        end
+        local ok = n == 4
+        for i = 1, 4 do
+            local w = got[i]
+            if not (w and ALARM_BIT[w] and not seen[w]) then ok = false; break end
+            seen[w] = true
+        end
+        if ok then   -- a damaged file means "not rotated", never a half map
+            for i, k in ipairs(TYRES) do m[k] = got[i] end
+        end
+    end
+    return m
+end
+
+local function refresh_map()
+    local now = os.time()
+    if map_read_at == nil or now - map_read_at >= 3 then
+        MAP = read_map()
+        map_read_at = now
+    end
+end
+
+-- ------------------------------------------------------------------ alerts
+-- The values the HMI warns at (written by tpms-cmd.lua). Ranges match its
+-- checks; a damaged file means "use the receiver's limits", never a half
+-- setting. nil low/high/temp = not set.
+local CFG_LIMITS = { low = { 1.0, 4.0 }, high = { 1.0, 4.0 }, temp = { 40, 120 } }
+local CFG = { low = nil, high = nil, temp = nil, home = nil, notify = nil }
+local CFG_CHOICES = {
+    lang = { en = true, vi = true }, unit = { bar = true, psi = true, kPa = true },
+    tunit = { C = true, F = true }, skin = { simple = true, xray = true },
+    view = { top = true, front = true }, cp = { off = true, warn = true, on = true },
+}
+-- where the CarPlay box sits (screen px, tpms-cmd.lua checks the same)
+local CFG_SPOTS = { cpx = 800, cpy = 480 }
+local cfg_read_at = nil
+
+local function read_cfg()
+    local c = { low = nil, high = nil, temp = nil, home = nil, notify = nil }
+    local f = opt.cfg and io.open(opt.cfg, "r")
+    if f then
+        local line = f:read("*l") or ""
+        f:close()
+        local got = {}
+        for k, v in line:gmatch("(%a+) (%S+)") do got[k] = v end
+        for k, lim in pairs(CFG_LIMITS) do
+            local x = tonumber(got[k])
+            if x and x >= lim[1] and x <= lim[2] and (k ~= "temp" or x % 1 == 0) then
+                c[k] = x
+            end
+        end
+        for _, k in ipairs({ "home", "notify" }) do
+            if got[k] == "on" then c[k] = true elseif got[k] == "off" then c[k] = false end
+        end
+        -- the screen's own preferences (the car's browser storage forgets them)
+        for k, set in pairs(CFG_CHOICES) do
+            if got[k] and set[got[k]] then c[k] = got[k] end
+        end
+        for k, max in pairs(CFG_SPOTS) do
+            local x = got[k] and got[k]:match("^%d+$") and tonumber(got[k])
+            if x and x <= max then c[k] = x end
+        end
+    end
+    return c
+end
+
+-- The last values the screen saw, and when (wall clock, from the screen):
+-- written by tpms-cmd.lua, shown while the receiver is not there yet.
+local LAST = nil
+local function read_last()
+    local f = opt.last and io.open(opt.last, "r")
+    if not f then return nil end
+    local line = f:read("*l") or ""
+    f:close()
+    local t = tonumber(line:match("^t (%d+)"))
+    if not t then return nil end
+    local l = { t = t }
+    for _, k in ipairs(TYRES) do
+        local p, c = line:match(" " .. k .. " (%S+) (%S+)")
+        if not p then return nil end
+        l[k] = { tonumber(p), tonumber(c) }
+    end
+    return l
+end
+
+local function refresh_cfg()
+    local now = os.time()
+    if cfg_read_at == nil or now - cfg_read_at >= 3 then
+        CFG = read_cfg()
+        LAST = read_last()
+        cfg_read_at = now
+    end
+end
+
+-- ------------------------------------------------------------------ JSON
+local function num(v)
+    if v == nil then return "null" end
+    if v == math.floor(v) then return string.format("%d", v) end
+    return (string.format("%.2f", v):gsub("0+$", ""))
+end
+
+local function bool(v)
+    if v == nil then return "null" end
+    return v and "true" or "false"
+end
+
+-- the screen's preferences, only those that are set (values are from a
+-- fixed set of plain words, so no escaping is needed)
+local function choices_json()
+    local out = {}
+    for _, k in ipairs({ "lang", "unit", "tunit", "skin", "view", "cp" }) do
+        if CFG[k] then out[#out + 1] = string.format(',"%s":"%s"', k, CFG[k]) end
+    end
+    for _, k in ipairs({ "cpx", "cpy" }) do
+        if CFG[k] then out[#out + 1] = string.format(',"%s":%d', k, CFG[k]) end
+    end
+    return table.concat(out)
+end
+
+-- ,"last":{"t":1791812659,"fl":[2.4,30],...} or nothing
+local function last_json()
+    if not LAST then return "" end
+    local out = {}
+    for _, k in ipairs(TYRES) do
+        out[#out + 1] = string.format('"%s":[%s,%s]', k, num(LAST[k][1]), num(LAST[k][2]))
+    end
+    return string.format(',"last":{"t":%d,%s}', LAST.t, table.concat(out, ","))
+end
+
+local function to_json()
+    refresh_map()
+    refresh_cfg()
+    local parts = {}
+    for _, k in ipairs(TYRES) do
+        local t = S.tyres[MAP[k]]
+        parts[#parts + 1] = string.format('"%s":{"p":%s,"temp":%s,"batt":%s,"alarm":%s}',
+            k, num(t.p), num(t.temp), num(t.batt), t.alarm and "true" or "false")
+    end
+    local connected = S.bridge == "up" and S.have_frame
+    local age = S.have_frame and S.age or nil
+    return string.format(
+        '{"connected":%s,"age":%s,"tyres":{%s},"limits":{"low":%s,"high":%s,"temp":%s},"cfg":{"low":%s,"high":%s,"temp":%s,"home":%s,"notify":%s%s},"bridge":"%s","rssi":%s,"map":"%s %s %s %s","seq":%d%s}',
+        connected and "true" or "false", num(age), table.concat(parts, ","),
+        num(S.limits.low), num(S.limits.high), num(S.limits.temp),
+        num(CFG.low), num(CFG.high), num(CFG.temp), bool(CFG.home), bool(CFG.notify), choices_json(),
+        S.bridge, num(S.rssi),
+        MAP.fl, MAP.fr, MAP.rl, MAP.rr, S.seq, last_json())
+end
+
+-- Write via a temp file and rename, so the HMI never reads half a file.
+local function write_json()
+    local tmp = opt.out .. ".tmp"
+    local f = io.open(tmp, "w")
+    if not f then return false end
+    S.seq = (S.seq + 1) % 1000000000
+    local j = to_json()
+    f:write(j)
+    f:close()
+    local ok = os.rename(tmp, opt.out)
+    -- The same data as a script, data.js beside data.json: the car's Opera
+    -- would not hand data.json to tpms.js over file:// (12 Oct 2026), and a
+    -- <script> it loads from anywhere. tpms.js tries both.
+    local js = opt.out:gsub("%.json$", "") .. ".js"
+    local g = io.open(js .. ".tmp", "w")
+    if g then
+        g:write("TPMS_FEED(", j, ");\n")
+        g:close()
+        os.rename(js .. ".tmp", js)
+    end
+    return ok
+end
+
+-- ------------------------------------------------------------------ lines
+local function process_line(line)
+    line = line:gsub("[\r\n]+$", "")
+    local tag, rest = line:match("^(%u) (.*)$")
+    if tag == "F" then
+        feed(hex_bytes(rest))
+        S.age = 0
+        if not opt.once then append(FRAMES, FRAMES_MAX, string.format("%.1f %s", uptime(), rest)) end
+        return true
+    elseif tag == "H" then
+        local st, age, rssi = rest:match("^(%a+) (%-?%d+) (%-?%d+)")
+        if not st then return false end
+        S.bridge = st
+        age = tonumber(age)
+        S.age = (age and age >= 0) and math.floor(age / 100 + 0.5) / 10 or nil
+        rssi = tonumber(rssi)
+        S.rssi = (rssi and rssi ~= 0) and rssi or nil
+        return true
+    elseif tag == "I" then
+        log("bridge: " .. rest)
+        return false
+    end
+    return false
+end
+
+-- ------------------------------------------------------------------ main
+if opt.once then
+    for line in io.lines(opt.once) do process_line(line) end
+    print(to_json())
+    return
+end
+
+os.execute("mkdir -p " .. opt.dir)
+log("tpmsd " .. VERSION .. " start, " .. opt.dev)
+
+-- test -c / -p rather than io.open: opening a serial port just to look would
+-- toggle DTR/RTS on the bridge, and opening a FIFO for reading would block
+-- until a writer turns up.
+local function is_tty(path)
+    return os.execute("test -c " .. path) == 0
+end
+local function is_fifo(path)
+    return os.execute("test -p " .. path) == 0
+end
+local function exists(path)
+    return is_tty(path) or is_fifo(path)
+end
+
+while true do
+    if not exists(opt.dev) then
+        if S.bridge ~= "absent" then log("bridge gone") end
+        S.bridge, S.rssi = "absent", nil
+        write_json()
+        os.execute("sleep 3")
+    else
+        log("bridge found")
+        -- Raw bytes, no echo back to the bridge, keep DTR up on close. Only
+        -- a serial port has line settings; a FIFO has none.
+        if is_tty(opt.dev) then
+            os.execute("stty -F " .. opt.dev .. " raw -echo -hupcl 2>/dev/null")
+        end
+        -- Opening a FIFO for reading waits for the writer, which is what we
+        -- want: the loop below then blocks on it like a serial port.
+        local f = io.open(opt.dev, "r")
+        if not f then
+            log("cannot open " .. opt.dev)
+            os.execute("sleep 3")
+        else
+            while true do
+                local line = f:read("*l")
+                if not line then break end          -- unplugged or I/O error
+                if process_line(line) then write_json() end
+            end
+            f:close()
+            log("bridge closed")
+            S.bridge, S.rssi = "absent", nil
+            write_json()
+            os.execute("sleep 2")
+        end
+    end
+end
