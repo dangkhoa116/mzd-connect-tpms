@@ -465,6 +465,16 @@
 .tpmsNat .List2Ctrl.normalItems.smallItemText .ListItem.styleStep .minus { visibility: visible; }
 .tpmsNatAsk { position: absolute; left: 0; top: 0; width: 800px; height: 480px; z-index: 10006; }
 
+/* ---- motion between screens (tpms.js "motion"): the stock classes of
+ * common/transitions/css/TransitionsGen.css, plus this one, which the stock
+ * file has not got: its own fade-in keyframes, 300 ms with no delay (the
+ * tyre screen appears only once the screen under it has faded out, so its
+ * own car and panel motion starts with the fade). */
+.tpmsFxIn {
+    -o-animation: transitions_keyframes_fadeIn 300ms ease-in 0ms both;
+    animation: transitions_keyframes_fadeIn 300ms ease-in 0ms both;
+}
+
 /* ---- the car's own button bar on the tyre screen (tpms.js "the button
  * bar"): Ump3Ctrl's stylesheet draws it, at its stock place under a layer
  * that has no height of its own (the bar is 800x140 at 276 in it, retracted

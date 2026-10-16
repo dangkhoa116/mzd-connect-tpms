@@ -491,10 +491,93 @@
 
     function tap(node, fn) {
         // The CMU delivers touch as mouse events; stop them reaching the HMI below.
+        // A press that does something beeps (a handler returns false when it did not).
         node.addEventListener("mousedown", function (e) { e.stopPropagation(); }, false);
         node.addEventListener("mouseup", function (e) { e.stopPropagation(); }, false);
-        node.addEventListener("click", function (e) { e.stopPropagation(); if (fn) { fn(e); } }, false);
+        node.addEventListener("click", function (e) {
+            e.stopPropagation();
+            if (fn && fn(e) !== false) { keyBeep(); }
+        }, false);
     }
+
+    // The add-on's own buttons beep as the HMI's own do (List2Ctrl and
+    // ButtonCtrl: a short touch beep through Common.beep, MMUI PlayAudioBeep).
+    // Knob presses beep in the commander, as on every stock screen.
+    function keyBeep() {
+        try { framework.common.beep("Short", "Touch"); } catch (e) { /* no sound, no harm */ }
+    }
+
+    // ------------------------------------------------------------ motion
+    // Screen changes move the way the stock HMI moves between the same kinds
+    // of screen (common/transitions: Transitions.js picks, TransitionsGen.css
+    // has the classes, loaded on every screen), with its own classes and
+    // timings (owner, 16 Oct 2026: "like Fuel Economy"):
+    //   Applications / Home -> tyres   the screen under fades out 0-300 ms,
+    //                                  the tyres in 300-600 (List -> Detail
+    //                                  with UMP, as Fuel Economy opens)
+    //   tyres -> back                  the tyres out 0-300, the list in 200-400
+    //   tyres -> Settings              the same, Settings in 200-400
+    //   Settings -> tyres              Settings out 0-300, the tyres in 300-600
+    //   Settings, a level down / up    the list slides left / right in 400 ms,
+    //                                  the Back arc and chrome stay (List ->
+    //                                  List, "Slide Left / Right YY")
+    //   the yes/no question            fades in and out in 200 ms (Fadeover)
+    // A class comes off by a timer, not on animationend, so a change of
+    // screen halfway through leaves nothing half done: fxEnd finishes it.
+    var fxOn = [];
+    function fxRun(node, cls, ms, done) {
+        if (!node) { return; }
+        fxEnd(node);
+        node.classList.add(cls);
+        var f = { node: node, cls: cls, done: done || null };
+        f.t = setTimeout(function () { fxEnd(node); }, ms);
+        fxOn.push(f);
+    }
+    // finish what is running on node ("all": everywhere): class off, then its done
+    function fxEnd(node) {
+        for (var i = fxOn.length - 1; i >= 0; i--) {
+            if (i >= fxOn.length) { continue; }
+            var f = fxOn[i];
+            if (node !== "all" && f.node !== node) { continue; }
+            fxOn.splice(i, 1);
+            clearTimeout(f.t);
+            try { f.node.classList.remove(f.cls); } catch (e) { /* gone */ }
+            if (f.done) { try { f.done(); } catch (e2) { /* the rest still ends */ } }
+        }
+    }
+    function reFx(node) {
+        for (var i = 0; i < fxOn.length; i++) {
+            if (fxOn[i].node === node && !node.classList.contains(fxOn[i].cls)) { node.classList.add(fxOn[i].cls); }
+        }
+    }
+    function fxEndIn(root) {
+        var nodes = [], i;
+        for (i = 0; i < fxOn.length; i++) { if (fxOn[i].node !== root && root.contains(fxOn[i].node)) { nodes.push(fxOn[i].node); } }
+        for (i = 0; i < nodes.length; i++) { fxEnd(nodes[i]); }
+    }
+    // The template the HMI is showing under the tyre screen (the
+    // Applications list, or Home), which the HMI would fade the same way.
+    function stockTmplt() {
+        try {
+            var t = framework._currTmpltInstance;
+            return (t && t.divElt && t.divElt.parentNode) ? t.divElt : null;
+        } catch (e) { return null; }
+    }
+    // What makes up the tyre screen on the screen
+    function tyreNodes() {
+        var n = [el.view, el.title, el.umpShow];
+        if (ump.layer) { n.push(ump.layer); }
+        if (fromHome()) { n.push(el.back); }
+        return n;
+    }
+    function fxTyres(cls, ms) {
+        var n = tyreNodes();
+        for (var i = 0; i < n.length; i++) { fxRun(n[i], cls, ms); }
+    }
+    // Shown, as far as the eye goes: not yet while the screen under fades
+    // out, still while the tyres fade out.
+    var scr = { hold: false, leaving: false, under: null };
+    function onScreen() { return (state.open && !scr.hold) || scr.leaving; }
 
     function fmtP(p) { return (typeof p === "number") ? p.toFixed(1) : "--"; }
     function fmtT(t) { return (typeof t === "number") ? String(Math.round(t)) : "--"; }
@@ -827,7 +910,11 @@
             })(topts[q]);
         }
         // Tapping the stage outside the panel closes it.
-        tap(el.stage, function () { if (state.panel) { state.panel = false; render(); } });
+        tap(el.stage, function () {
+            if (!state.panel) { return false; }
+            state.panel = false;
+            render();
+        });
 
         // The box over CarPlay, and the layer that moves it (Settings > Move).
         // The layer covers the whole screen; a press anywhere puts the box
@@ -874,7 +961,7 @@
             el.homeVal[k] = make("div", "tpmsHomeVal", hcell);
         }
         el.homeBtn = make("div", "tpmsHomeBtn", el.home);
-        tap(el.homeBtn, function () { show(true); });
+        tap(el.homeBtn, function () { show(true, true); });
 
         // Home has no Back arc of its own (12 Oct 2026, on the car: opened
         // from the widget, the screen had no way out but the Home key). So a
@@ -893,12 +980,13 @@
         }, false);
         tap(el.back, function () {
             el.back.style.backgroundImage = "url(" + BACK_IMG + "En.png)";
-            show(false);
+            tyreBack();
         });
 
         // Commander knob: keep it off the hidden list while the screen is open.
-        // Back goes on to the HMI, which leaves the list and so closes us -
-        // except on Home, where it has nowhere to go: there it closes us.
+        // Back goes on to the HMI, whose "goBack" comes to hookKnob, which
+        // closes us (and not the list under us) - except on Home, where it
+        // has nowhere to go: there it closes us here.
         function keys(e) {
             if (!state.open || nat.layer) { return; }
             var back = (e.keyCode || e.which) === KEY_BACK;
@@ -912,22 +1000,57 @@
             if (back && !fromHome()) { return; }
             e.stopPropagation();
             e.preventDefault();
-            if (back && e.type === "keyup") { show(false); }
+            if (back && e.type === "keyup") { tyreBack(); }
         }
         window.addEventListener("keydown", keys, true);
         window.addEventListener("keyup", keys, true);
     }
 
-    function show(open) {
+    // open: true / false; fade: as the HMI changes screens (see "motion"),
+    // else at once (the HMI is changing screens itself)
+    function show(open, fade) {
         if (state.placing) { placeEnd(false); }
+        var was = state.open, under = scr.under;
         natClose();
+        fxEnd("all");
+        scr.hold = scr.leaving = false;
+        scr.under = null;
         state.open = open;
         state.rotating = false;
         state.pick = null;
         state.panel = false;
         if (open) { state.openedAt = where(); ackProblems(); scanStop(); scan.at = new Date().getTime(); }
         ump.up = false;
+        if (open && !was && fade) {
+            scr.under = stockTmplt();
+            if (scr.under) {
+                scr.hold = true;
+                // under ours from 600 ms on, so it may come back then
+                fxRun(scr.under, "Transitions_fadeOut_0_300", 650);
+                setTimeout(function () {
+                    if (!scr.hold) { return; }
+                    scr.hold = false;
+                    scan.at = new Date().getTime();
+                    render();
+                    fxTyres("tpmsFxIn", 300);
+                }, 300);
+            }
+        } else if (!open && was && fade) {
+            scr.leaving = true;
+            // gone at 300 ms; the classes come off after, while hidden
+            fxTyres("Transitions_fadeOut_0_300", 350);
+            setTimeout(function () { if (scr.leaving) { scr.leaving = false; render(); } }, 300);
+            if (under && under === stockTmplt()) { fxRun(under, "Transitions_fadeIn_200_200", 400); }
+        }
         render();
+    }
+    // Back on the tyre screen (the Back arc, the knob's Back key): the bar
+    // down if it is up, out of rotating, else back to where it was opened,
+    // as Fuel Economy goes back to the Applications list.
+    function tyreBack() {
+        if (state.rotating) { toggleRotate(); return; }
+        if (ump.up) { ump.up = false; render(); return; }
+        show(false, true);
     }
 
     // The scanning ring (owner, 13 Oct 2026: keep it, but never let it stop
@@ -969,7 +1092,7 @@
         scanClass();
     }
 
-    function fromHome() { return state.open && state.openedAt === "system/HomeScreen"; }
+    function fromHome() { return (state.open || scr.leaving) && state.openedAt === "system/HomeScreen"; }
 
     // ------------------------------------------------------------ moving the CarPlay box
     var drag = null;
@@ -1181,8 +1304,28 @@
         return p;
     }
 
-    function natBuild(page, focus, top) {
-        natDrop("list");
+    // dir: "in" a level down, "out" back up (the slides, see "motion"), else
+    // in place
+    var SLIDE = {
+        "in": ["Transitions_slideOutLeftTmpltWithStatusLeftBtn_0_400", "Transitions_slideInRightTmpltWithStatusLeftBtn_0_400"],
+        "out": ["Transitions_slideOutRightTmpltWithStatusLeftBtn_0_400", "Transitions_slideInLeftTmpltWithStatusLeftBtn_0_400"]
+    };
+    function natGone(list, box) {
+        if (list) { try { list.cleanUp(); } catch (e) { /* gone with its div */ } }
+        if (box && box.parentNode) { box.parentNode.removeChild(box); }
+    }
+    function natBuild(page, focus, top, dir) {
+        var oldList = nat.list, oldBox = nat.box;
+        nat.list = null;
+        nat.box = make("div", "TemplateWithStatusLeft tpmsNatBox", nat.layer);
+        nat.box.addEventListener("mousedown", natStepTap, true);
+        if (oldBox && SLIDE[dir]) {
+            fxRun(oldBox, SLIDE[dir][0], 400, function () { natGone(oldList, oldBox); });
+            fxRun(nat.box, SLIDE[dir][1], 400);
+        } else {
+            if (oldBox) { fxEnd(oldBox); }
+            natGone(oldList, oldBox);
+        }
         nat.page = page;
         var p = natPage(page);
         nat.last = p.items;
@@ -1231,7 +1374,7 @@
     }
 
     // One level down, remembering where on this page it came from.
-    function natGo(page, ctrl) {
+    function natGo(page, ctrl, still) {
         var i, f = 0;
         for (i = 0; i < nat.last.length; i++) { if (nat.last[i].appData === page) { break; } }
         nat.from = { row: (i < nat.last.length) ? i : 0,
@@ -1242,10 +1385,11 @@
             if (p.items[i].image1 === "radio" && p.items[i].checked) { f = i; }
             if (p.items[i].itemStyle === "styleStep") { f = i; }
         }
-        natBuild(page, f, 0);
+        natBuild(page, f, 0, still ? null : "in");
     }
 
     function natSelect(ctrl, a, params) {
+        if (!nat.layer || ctrl !== nat.list) { return; }   // a list sliding or fading away
         var v = params ? params.additionalData : null;
         if (a === "tunit") { setTUnit((v === 2) ? "F" : "C"); }
         else if (a === "view") { if (SKIN === "xray") { setView((v === 2) ? "front" : "top"); } else { render(); } }
@@ -1282,9 +1426,10 @@
             defaultSelectCallback: function (c, appData) { natAnswer(appData === "yes"); }
         });
         nat.dialog.handleControllerEvent("acceptFocusInit");
+        fxRun(nat.ask, "Transitions_fadeIn_0_200", 200);
     }
     function natAnswer(yes) {
-        natDrop("dialog");
+        natDrop(true);
         if (yes) { resetAll(); }
         natBuild("main", nat.last ? nat.last.length - 1 : 0, 99);
     }
@@ -1308,8 +1453,8 @@
     // the settings screen, back to the tyres.
     function natBack() {
         if (nat.dialog) { natAnswer(false); return; }
-        if (nat.page !== "main") { natBuild("main", nat.from.row, nat.from.top); return; }
-        natClose();
+        if (nat.page !== "main") { natBuild("main", nat.from.row, nat.from.top, "out"); return; }
+        natClose(true);
         render();
     }
 
@@ -1317,13 +1462,19 @@
         var L = nat.layer = make("div", "tpmsNat", document.body);
         make("div", "CommonBgImg tpmsNatBg", L);
         make("div", "CommonRightChrome tpmsNatChrome", L);
-        nat.box = make("div", "TemplateWithStatusLeft tpmsNatBox", L);
-        nat.box.addEventListener("mousedown", natStepTap, true);
+        nat.box = null;
         nat.left = new LeftBtnCtrl("common", L, "tpmsBackArc", { selectCallback: function () { natBack(); } });
         nat.leftFocus = false;
         nat.from = { row: 0, top: 0 };
         natBuild("main", 0, 0);
-        if (page && page !== "main") { natGo(page, nat.list); }
+        if (page && page !== "main") { natGo(page, nat.list, true); }
+        // from the tyre screen: it fades out, Settings in (see "motion");
+        // it stays faded until Settings covers it
+        if (onScreen()) {
+            fxRun(L, "Transitions_fadeIn_200_200", 400);
+            var n = tyreNodes();
+            for (var i = 0; i < n.length; i++) { if (n[i] !== el.title) { fxRun(n[i], "Transitions_fadeOut_0_300", 450); } }
+        }
     }
     // The stepper's - and + show all the time (tpms.css) and step on the
     // first tap. Stock List2Ctrl hides them until a first tap has put the
@@ -1350,24 +1501,37 @@
             return;
         }
     }
-    function natDrop(what) {
-        if ((what === "dialog" || what === "all") && nat.dialog) {
-            try { nat.dialog.cleanUp(); } catch (e) { /* gone with its div */ }
-            if (nat.ask && nat.ask.parentNode) { nat.ask.parentNode.removeChild(nat.ask); }
-            nat.dialog = null; nat.ask = null;
+    // the question away (fading, or at once)
+    function natDrop(fade) {
+        if (!nat.dialog) { return; }
+        var dialog = nat.dialog, ask = nat.ask;
+        nat.dialog = null; nat.ask = null;
+        function gone() {
+            try { dialog.cleanUp(); } catch (e) { /* gone with its div */ }
+            if (ask && ask.parentNode) { ask.parentNode.removeChild(ask); }
         }
-        if ((what === "list" || what === "all") && nat.list) {
-            try { nat.list.cleanUp(); } catch (e) { /* gone with its div */ }
-            nat.box.innerHTML = "";
-            nat.list = null;
-        }
+        if (fade && ask) { fxRun(ask, "Transitions_fadeOut_0_200", 200, gone); } else { if (ask) { fxEnd(ask); } gone(); }
     }
-    function natClose() {
+    // Settings away; fade: back to the tyre screen, which fades in (see "motion")
+    function natClose(fade) {
         if (!nat.layer) { return; }
-        natDrop("all");
-        if (nat.left) { try { nat.left.cleanUp(); } catch (e) { /* gone with the layer */ } nat.left = null; }
-        nat.layer.parentNode.removeChild(nat.layer);
-        nat.layer = null; nat.box = null; nat.last = null; nat.page = "main";
+        var layer = nat.layer, list = nat.list, box = nat.box, left = nat.left;
+        natDrop(false);
+        fxEndIn(layer);
+        nat.layer = null; nat.box = null; nat.list = null; nat.left = null; nat.last = null; nat.page = "main";
+        function gone() {
+            natGone(list, box);
+            if (left) { try { left.cleanUp(); } catch (e) { /* gone with the layer */ } }
+            if (layer.parentNode) { layer.parentNode.removeChild(layer); }
+        }
+        if (fade && state.open) {
+            fxRun(layer, "Transitions_fadeOut_0_300", 300, gone);
+            var n = tyreNodes();
+            for (var i = 0; i < n.length; i++) { if (n[i] !== el.title) { fxRun(n[i], "Transitions_fadeIn_300_300", 600); } }
+        } else {
+            fxEnd(layer);
+            gone();
+        }
     }
 
     // Settings, on the car's controls if they are all there, else the panel.
@@ -1431,6 +1595,12 @@
                 try { natKnob(ev, first); } catch (e) { /* keep the knob alive */ }
                 return;
             }
+            // Back on the tyre screen closes it, back on the list it was
+            // opened from (as Fuel Economy's does), not the list too
+            if (ev === "goBack" && state.open && !state.placing) {
+                try { tyreBack(); } catch (e) { show(false); }
+                return;
+            }
             if (umpKnobOn()) {
                 var r = null;
                 try { r = umpKnob(ev, first); } catch (e) { r = null; }
@@ -1443,6 +1613,7 @@
         if (typeof origLeft === "function") {
             c._leftBtnSelectEvent = function () {
                 if (nat.layer) { natBack(); return; }
+                if (state.open && !state.placing) { tyreBack(); return; }
                 return origLeft.apply(this, arguments);
             };
         }
@@ -1484,7 +1655,7 @@
     function umpSelect(ctrl, appData) {
         if (appData === "hide") { ump.up = false; render(); }
         else if (appData === "rotate") { ump.up = false; toggleRotate(); }
-        else if (appData === "settings") { settingsOpen("main"); }
+        else if (appData === "settings") { ump.up = false; settingsOpen("main"); }   // down as it goes, as UMP Depart
     }
 
     // Ump3Ctrl comes with the first screen that has a bar: load it the way
@@ -1529,18 +1700,20 @@
             el.rotBtn.reset.innerHTML = T.reset;
             el.rotBtn.done.innerHTML = T.done;
         }
-        if (!on) { el.umpShow.className = "tpmsUmpShow"; return; }
+        if (!on) { el.umpShow.className = "tpmsUmpShow"; reFx(el.umpShow); return; }
         if (!ump.ctrl) {
             if (state.open && !ump.loading) { umpLoad(); }
             el.umpShow.className = "tpmsUmpShow";
+            reFx(el.umpShow);
             return;
         }
         if (LANG !== ump.set) { ump.set = LANG; ump.ctrl.setUmpConfig(umpButtons()); }
         var up = state.open && !state.placing && !state.rotating && ump.up;
         if (up !== ump.shownUp) { ump.shownUp = up; ump.ctrl.setRetracted(!up); }
-        ump.layer.className = "tpmsUmp" + (state.open ? " tpmsShow" : "");
+        ump.layer.className = "tpmsUmp" + (onScreen() ? " tpmsShow" : "");
         el.umpShow.className = "tpmsUmpShow" +
-            ((state.open && !up && !state.placing && !state.rotating) ? " tpmsShow" : "");
+            ((onScreen() && !up && !state.placing && !state.rotating) ? " tpmsShow" : "");
+        reFx(ump.layer); reFx(el.umpShow);
     }
 
     // The knob while the tyre screen is open: Back hides the bar (or leaves,
@@ -1548,12 +1721,7 @@
     // the rest goes to the bar, the way Common hands it to a template.
     function umpKnob(ev, first) {
         var up = ump.up && !state.rotating;
-        if (ev === "goBack") {
-            if (state.rotating) { toggleRotate(); return; }
-            if (up) { ump.up = false; render(); return; }
-            if (fromHome()) { show(false); return; }
-            return "pass";
-        }
+        if (ev === "goBack") { tyreBack(); return; }
         if (first) { return; }
         if (ev === "touchActive" || ev === "controllerActive") { ump.ctrl.handleControllerEvent(ev); return; }
         if (!up) {
@@ -1612,7 +1780,7 @@
 
     function pickTyre(k) {
         return function () {
-            if (!state.rotating) { return; }
+            if (!state.rotating) { return false; }
             if (state.pick === null) { state.pick = k; render(); return; }
             var a = state.pick;
             state.pick = null;
@@ -1657,7 +1825,7 @@
         var props = app._contextTable.Applications.controlProperties.List2Ctrl;
         var origSelect = props.selectCallback;
         props.selectCallback = function (listCtrl, appData) {
-            if (appData && appData.appName === "tpms") { show(true); return; }
+            if (appData && appData.appName === "tpms") { show(true, true); return; }
             return origSelect.apply(this, arguments);
         };
 
@@ -1726,7 +1894,9 @@
             el.status.className = "tpmsStatus tpmsStatusPick";
         } else if (ok) {
             // A state, not a message: see statusChip.
-            el.status.innerHTML = statusChip("tpmsChipOk", T.ok, T.updated + " " + when(state.liveAt));
+            // no time until the car has said what time it is (see wallMs)
+            el.status.innerHTML = statusChip("tpmsChipOk", T.ok,
+                                             clockOk(state.liveAt) ? T.updated + " " + when(state.liveAt) : "");
             el.status.className = "tpmsStatus";
         } else {
             // Waiting and lost are states too, greyed icon, plus when the
@@ -1801,10 +1971,12 @@
         }
 
         scanTo(!ok);
-        el.view.className = "tpmsView" + (state.open ? " tpmsShow" : "") + (ok ? "" : " tpmsWait") +
+        var vis = onScreen();
+        el.view.className = "tpmsView" + (vis ? " tpmsShow" : "") + (ok ? "" : " tpmsWait") +
                             ((SKIN === "xray") ? " tpmsXr" : "");
-        el.title.className = "tpmsTitle" + (state.open ? " tpmsShow" : "");
-        el.back.className = "tpmsBack" + (fromHome() ? " tpmsShow" : "");
+        el.title.className = "tpmsTitle" + (vis ? " tpmsShow" : "");
+        el.back.className = "tpmsBack" + ((fromHome() && vis) ? " tpmsShow" : "");
+        reFx(el.view); reFx(el.title); reFx(el.back);
 
         // Home-screen widget: four pressures at a glance, only on Home, and
         // only while it is turned on in Settings.
@@ -1895,11 +2067,47 @@
 
     function clockOk(ms) { return new Date(ms).getFullYear() >= 2024; }
 
+    // The time of day. The car's Linux clock starts at 1970 on every boot,
+    // and so does the browser's: "Updated" said 00:00 on the car (owner,
+    // 16 Oct 2026), and no last values were ever kept. The status bar's
+    // clock is right because MMUI sends it the time (syssettings
+    // SendCurrentTimeEpoch -> framework.common.updateSbClock): each time it
+    // does, keep how far the browser's clock is from it.
+    var clockOff = null;
+    function clockFrom(ms) {
+        if (ms && typeof ms.getTime === "function") { ms = ms.getTime(); }
+        if (typeof ms === "number" && clockOk(ms)) { clockOff = ms - new Date().getTime(); }
+    }
+    function hookClock() {
+        var c = window.framework && framework.common;
+        if (!c || typeof c.updateSbClock !== "function") { return false; }
+        if (c._tpmsClock) { return true; }
+        var orig = c.updateSbClock;
+        c.updateSbClock = function (ms) {
+            try { clockFrom(ms); } catch (e) { /* the clock still updates */ }
+            return orig.apply(this, arguments);
+        };
+        c._tpmsClock = true;
+        // one it was given before we came (a minute out at most)
+        try { if (clockOff === null) { clockFrom(c.getCurrentTime()); } } catch (e2) { /* the next one */ }
+        return true;
+    }
+    // now, as the status bar has it (the browser's own while MMUI has said nothing)
+    function wallMs() {
+        var t = new Date().getTime();
+        return (clockOff === null) ? t : t + clockOff;
+    }
+
     // "20:28" today, "12/10 20:28" another day
     function when(ms) {
-        var t = new Date(ms), n = new Date();
+        var t = new Date(ms), n = new Date(wallMs());
         function two(x) { return (x < 10 ? "0" : "") + x; }
-        var hm = two(t.getHours()) + ":" + two(t.getMinutes());
+        // in the status bar's own format (StatusBarCtrl: 12 h is "2:05", no AM/PM)
+        var h = t.getHours(), hm;
+        var f12 = false;
+        try { f12 = framework.localize.getTimeFormat() === "12hrs"; } catch (e) { f12 = false; }
+        if (f12) { hm = ((h > 12) ? h - 12 : (h === 0) ? 12 : h) + ":" + two(t.getMinutes()); }
+        else { hm = two(h) + ":" + two(t.getMinutes()); }
         if (t.toDateString() === n.toDateString()) { return hm; }
         return two(t.getDate()) + "/" + two(t.getMonth() + 1) + " " + hm;
     }
@@ -1920,7 +2128,7 @@
     }
 
     function keepLive(d) {
-        var now = new Date().getTime();
+        var now = wallMs();
         if (!clockOk(now) || !d.tyres) { return; }
         var tyres = {}, q = "", key = "", any = false;
         for (var i = 0; i < TYRES.length; i++) {
@@ -1957,8 +2165,11 @@
     //   xhr-http    data.json from tpms-cmd.lua, GET /data (CORS)
     // Which one is in use goes to tpms-cmd.lua's /log (an image request, no
     // CORS needed) and shows at the foot of the Settings panel.
+    // script-http goes first: it is the one the car uses (owner, 16 Oct
+    // 2026), and each feed that fails first costs three polls (6 s) of an
+    // empty screen after every start.
     var DATA_JS = DATA.replace(/\.json$/, ".js");
-    var FEEDS = window.TPMS_FEEDS || ["xhr-file", "script-file", "script-http", "xhr-http"];
+    var FEEDS = window.TPMS_FEEDS || ["script-http", "xhr-http", "xhr-file", "script-file"];
     var feed = { i: 0, miss: 0, busy: false, ok: {}, said: {} };
 
     function hmiLog(m) {
@@ -2042,6 +2253,7 @@
                 try { hooked = hookSystem(); } catch (e) { hooked = false; }
             }
             try { hookKnob(); } catch (e) { /* the panel's key handling still works */ }
+            try { hookClock(); } catch (e) { /* the browser's clock, then */ }
             if (state.open && where() !== state.openedAt) { show(false); }
             if (el.home && homeWanted() !== homeShown) { render(); }
             if (el.cp && !!CP_CTX[where()] !== cpCtx) { render(); }
