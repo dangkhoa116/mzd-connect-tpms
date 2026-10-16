@@ -58,7 +58,7 @@ def render(check_only=False):
 
     missing, written = [], []
     with sync_playwright() as p:
-        # the system Edge, as sim/shot.py uses, so no extra browser download
+        # the system Edge, so no extra browser download
         try:
             browser = p.chromium.launch(channel="msedge", headless=True)
         except Exception:
