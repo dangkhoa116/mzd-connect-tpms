@@ -314,6 +314,15 @@
     var cfg = { low: null, high: null, temp: null };
     var cfgLocal = { low: false, high: false, temp: false };
     var cfgAdopted = false;
+    // The car's browser forgets every preference at a restart, so until the
+    // saved ones come back with the first data.json the skin, view and
+    // language are only the defaults: the tyre screen shows no car or tyres
+    // (the ring and the status still show) rather than the red car that
+    // turns into the x-ray one a moment later. PREF_WAIT_MS: give up and
+    // use the defaults if no data comes at all.
+    var PREF_WAIT_MS = window.TPMS_PREF_WAIT_MS || 15000;   // the simulator's check lengthens it
+    var startedAt = new Date().getTime();
+    function prefsKnown() { return cfgAdopted || new Date().getTime() - startedAt >= PREF_WAIT_MS; }
     // On/off switches, both on by default: the home-screen widget and the
     // status-bar notification. Saved with the values above
     // ("home=on|off&notify=on|off"), so they also survive lost browser storage.
@@ -592,12 +601,20 @@
     var ST_ICON = "common/images/icons/IcnSbBluetooth";
     var ST_POP = "common/controls/Ump3/images/", ST_H = 52;
     var ST_L = Math.round(49 * ST_H / 86), ST_R = Math.round(99 * ST_H / 86);
+    var ST_PAD = 24;    // .tpmsChip's padding, left and right
     // Ump3Ctrl's own way (_showTooltip): three pieces, the middle one sized
     // to whatever the text leaves between the ends.
     function statusBalloon() {
         var c = el.status.firstChild;
         if (!c || !/tpmsChip/.test(c.className || "")) { return; }
-        var mid = Math.max(0, c.offsetWidth - ST_L - ST_R);
+        // a whole number of pixels wide, so the three pieces meet exactly: at
+        // a fractional width the middle one overlapped the right one, and
+        // their glows drew a line across the frame
+        c.style.width = "";
+        var w = Math.ceil(c.getBoundingClientRect().width);
+        if (!w) { return false; }
+        c.style.width = (w - 2 * ST_PAD) + "px";
+        var mid = Math.max(0, w - ST_L - ST_R);
         c.style.backgroundImage = "url(" + ST_POP + "UmpPopupLt.png), url(" + ST_POP + "UMPPopupRt.png), url(" +
                                   ST_POP + "UMPPopupMd.png)";
         c.style.backgroundPosition = "left top, right top, " + ST_L + "px 0";
@@ -1889,29 +1906,38 @@
 
         // under the ring; at the top while something else holds the bottom
         // (the rotation row, or the add-on's own buttons when there is no bar)
+        var stHtml, stCls;
         var stUp = (state.rotating || !umpOn()) ? " tpmsStatusUp" : "";
         if (state.noteUntil > new Date().getTime()) {
-            el.status.innerHTML = state.note;
-            el.status.className = "tpmsStatus" + stUp;
+            stHtml = state.note;
+            stCls = "tpmsStatus" + stUp;
         } else if (state.rotating) {
             // in a dark pill of its own: the picked tyre's red frame reaches up here
-            el.status.innerHTML = '<span class="tpmsHint">' + T.pick + '</span>';
-            el.status.className = "tpmsStatus tpmsStatusPick" + stUp;
+            stHtml = '<span class="tpmsHint">' + T.pick + '</span>';
+            stCls = "tpmsStatus tpmsStatusPick" + stUp;
         } else if (ok) {
             // A state, not a message: see statusChip.
             // no time until the car has said what time it is (see wallMs)
-            el.status.innerHTML = statusChip("tpmsChipOk", T.ok,
+            stHtml = statusChip("tpmsChipOk", T.ok,
                                              clockOk(state.liveAt) ? T.updated + " " + when(state.liveAt) : "");
-            el.status.className = "tpmsStatus" + stUp;
+            stCls = "tpmsStatus" + stUp;
         } else {
             // Waiting and lost are states too, greyed icon, plus when the
             // values shown (greyed) were last seen.
-            el.status.innerHTML = statusChip(d ? "tpmsChipBad" : "tpmsChipWait", d ? T.noData : T.waiting,
+            stHtml = statusChip(d ? "tpmsChipBad" : "tpmsChipWait", d ? T.noData : T.waiting,
                                              last ? T.lastAt + " " + when(last.t) : "");
-            el.status.className = "tpmsStatus" + stUp;
+            stCls = "tpmsStatus" + stUp;
         }
 
-        statusBalloon();
+        // only when it changes: rebuilding it every poll (2 s) re-laid the
+        // balloon each time, and on the car it twitched
+        var stKey = stCls + "|" + onScreen() + "|" + stHtml;
+        if (stKey !== state.stKey) {
+            el.status.innerHTML = stHtml;
+            el.status.className = stCls;
+            // measured while hidden it has no width: again on the next render
+            state.stKey = statusBalloon() === false ? null : stKey;
+        }
         state.probs = probs;
         notify(probs);
         window.TPMS_3D = { ok: ok, bad: badMap };   // read by tpms3d.js when present
@@ -1978,8 +2004,9 @@
         scanTo(!ok);
         var vis = onScreen();
         el.view.className = "tpmsView" + (vis ? " tpmsShow" : "") + (ok ? "" : " tpmsWait") +
-                            ((SKIN === "xray") ? " tpmsXr" : "");
-        el.title.className = "tpmsTitle" + (vis ? " tpmsShow" : "");
+                            ((SKIN === "xray") ? " tpmsXr" : "") + (prefsKnown() ? "" : " tpmsPrefWait");
+        // the title waits for the saved language too (the status bar keeps its own until then)
+        el.title.className = "tpmsTitle" + ((vis && prefsKnown()) ? " tpmsShow" : "");
         el.back.className = "tpmsBack" + ((fromHome() && vis) ? " tpmsShow" : "");
         reFx(el.view); reFx(el.title); reFx(el.back);
 
@@ -2272,6 +2299,7 @@
         hmiLog("hmi start " + location.href);
         poll();
         setInterval(poll, POLL_MS);
+        setTimeout(render, PREF_WAIT_MS + 50);   // no data by then: the defaults
         watch();
     }
 

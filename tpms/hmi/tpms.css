@@ -172,6 +172,10 @@
      * rotation hint (13 Oct 2026, on the car). Under the panel (6). */
     z-index: 5;
 }
+/* no car, tyres or panels until the saved skin/view/language are known
+ * (tpms.js prefsKnown); the car rises in when they are */
+.tpmsPrefWait .tpmsCar, .tpmsPrefWait .tpmsGlow, .tpmsPrefWait .tpmsTyre, .tpmsPrefWait .tpmsWheel,
+.tpmsPrefWait .tpmsLine, .tpmsPrefWait .tpmsCell { display: none; }
 .tpmsStatusOff { color: #e0a020; }
 .tpmsStatusPick { color: #fff; }
 .tpmsStatusUp { top: 8px; }
