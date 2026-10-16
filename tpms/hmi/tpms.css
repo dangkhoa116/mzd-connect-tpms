@@ -46,16 +46,12 @@
 
 /* scanning ring, while waiting for the box. When the data comes it finishes
  * the turn it is on and fades over that turn's last 0.3 s (tpms.js scanTo),
- * so it never stops at a random angle. 2.4 s = SCAN_MS in tpms.js. Its box
- * squeezes the circle onto the floor's ellipse (rx 120, ry 175, stage.svg):
- * a circle the car's length hid its head behind the car and the status line
- * for half of every turn. */
-.tpmsScanBox {
-    position: absolute; left: 210px; top: 45px; width: 300px; height: 300px;
-    -o-transform: scale(0.857, 1.25); transform: scale(0.857, 1.25);
-}
+ * so it never stops at a random angle. 2.4 s = SCAN_MS in tpms.js. r 165
+ * about the car's centre (360,195), on the floor's circle (stage.svg): at
+ * r 140, the car's own length, its head was hidden behind the car and the
+ * status line for half of every turn. */
 .tpmsScan {
-    position: absolute; left: 0; top: 0; width: 300px; height: 300px; display: none;
+    position: absolute; left: 190px; top: 25px; width: 340px; height: 340px; display: none;
     -o-animation: tpmsSpin 2.4s linear infinite; animation: tpmsSpin 2.4s linear infinite;
 }
 .tpmsScan.tpmsScanOn { display: block; }

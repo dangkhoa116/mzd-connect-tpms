@@ -728,7 +728,7 @@
         tap(el.view);
         make("div", "CommonBgImg tpmsViewBg", el.view);
         el.stage = make("div", "tpmsStage", el.view);
-        var scan = make("img", "tpmsScan", make("div", "tpmsScanBox", el.stage));
+        var scan = make("img", "tpmsScan", el.stage);
         scan.src = BASE + "scan.png";
         el.scan = scan;
         el.glow = {};
