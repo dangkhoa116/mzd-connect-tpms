@@ -16,8 +16,12 @@
 #             the SAME tested installer as the terminal:
 #                 tpms-install.sh --sw --yes
 #   GO BO:    runs the same tested tpms-rollback.sh.
-#   It never reboots: the bds wrapper and the BLE service pack need a real
-#   power-down, so the last screen asks for one.
+#   Done, it restarts the car's screen (owner, 16 Oct 2026), as the CarPlay
+#   touch kit does: Mazda's own SafeReboot over D-Bus, plain reboot only if
+#   that is not there. The wrapper and the BLE service pack take effect at
+#   bds's next start, which a reboot is. Anything that did not finish
+#   restarts nothing, and says so. If TPMS or Bluetooth does not come back
+#   after the restart, a real power-down is the next step (the card).
 #
 # Everything it changes is what those scripts change, with their backups,
 # checks and rollback. It fails closed: if the car is not fully up (the
@@ -31,6 +35,8 @@ set -u
 HERE=$(cd "$(dirname "$0")" 2>/dev/null && pwd) || HERE=$(dirname "$0")
 
 DIALOG=/jci/tools/jci-dialog
+DBUS=/usr/bin/dbus-send
+REBOOT_WAIT=3      # seconds for the last screen to be read
 WDOG="/sys/class/gpio/Watchdog Disable/value"
 BDS=/jci/bds/bds
 STAGE=/jci/scripts/stage_wifi.sh
@@ -199,8 +205,21 @@ if [ "$rc" != 0 ]; then
 fi
 
 if [ "$action" = install ]; then
-    popup "Da cai TPMS. Rut USB.\nTAT MAY, MO CUA, cho man hinh TOI HAN them 30 giay, roi no may lai.\n\nTPMS installed. Remove the USB.\nIgnition off, open the door, wait for a dark screen + 30 s, start again.\n\n- by dangkhoa116 -"
+    popup "Da cai TPMS. Rut USB. Dang khoi dong lai...\n\nTPMS installed. Remove the USB. Restarting...\n\n- by dangkhoa116 -"
 else
-    popup "Da go TPMS. Rut USB.\nTAT MAY, MO CUA, cho man hinh TOI HAN them 30 giay, roi no may lai.\n\nTPMS removed. Remove the USB.\nIgnition off, open the door, wait for a dark screen + 30 s, start again."
+    popup "Da go TPMS. Rut USB. Dang khoi dong lai...\n\nTPMS removed. Remove the USB. Restarting..."
+fi
+sleep "$REBOOT_WAIT"
+sync
+# Mazda's managed reboot, as the CarPlay kit; plain reboot only if it is unavailable.
+log "restarting"
+if [ -x "$DBUS" ]; then
+    "$DBUS" --address=unix:path=/tmp/dbus_service_socket --print-reply --reply-timeout=5000 \
+        --type=method_call --dest=com.jci.blm.system /com/jci/blm/system \
+        com.jci.blmsystem.Interface.SafeReboot > /dev/null 2>&1 || { log "SafeReboot failed: plain reboot"; sync; reboot; }
+else
+    log "no dbus-send: plain reboot"
+    sync
+    reboot
 fi
 exit 0

@@ -325,10 +325,12 @@ fi
 
 echo ""
 if [ "$SW" = 1 ]; then
-    # a real power-down, not a reboot: the bds wrapper and the BLE service
-    # pack take effect at bds's next start, and every trip proved that path
-    echo "DONE. Now a real power-down: ignition off, open the door, wait for"
-    echo "a dark screen + 30 s, start again. Then Applications -> Tyre pressure (TPMS)."
+    # the bds wrapper and the BLE service pack take effect at bds's next
+    # start: a reboot (the touch kit does one itself), or a real power-down
+    # if TPMS or Bluetooth is not back after it
+    echo "DONE. Now: reboot. Then Applications -> Tyre pressure (TPMS)."
+    echo "Not back after it: a real power-down (ignition off, open the door,"
+    echo "wait for a dark screen + 30 s, start again)."
 else
     echo "DONE. Reboot to show 'Tyre pressure (TPMS)' in Applications."
 fi

@@ -47,12 +47,13 @@ You need root on the head unit (see mzd-evo/mzd-connect-1-root).
 1. Build the kit onto the stick: `python tpms/install/build-kit.py E:\`.
 2. Car parked, engine on, THACO phone app closed. Insert the stick, tap
    install on Mazda's update dialog, then **TPMS → CAI DAT**.
-3. Remove the stick. Do a real power-down: ignition off, door open, screen
-   dark, then 30 s. Start again.
+3. Remove the stick. The head unit restarts by itself. If TPMS or
+   Bluetooth is not back after that, do a real power-down: ignition off,
+   door open, screen dark, then 30 s. Start again.
 
 The step cards are `tpms/install/TPMS-INSTALL-STEPS.txt` (with a terminal
 fallback) and `TPMS-UNINSTALL-STEPS.txt`. To uninstall, insert the stick and
-choose **TPMS → GO BO**.
+choose **TPMS → GO BO**; it restarts by itself too.
 
 ### Building the kit
 
@@ -103,10 +104,11 @@ tự đọc bộ thu.
 1. `python tpms/install/build-kit.py E:\` để chép bộ cài ra USB.
 2. Đỗ xe, nổ máy, đóng hẳn app THACO. Cắm USB, bấm cài đặt trên hộp thoại
    cập nhật của Mazda, rồi chọn **TPMS → CAI DAT**.
-3. Rút USB và **tắt nguồn thật**: tắt máy, mở cửa, đợi màn hình tối hẳn, thêm
-   30 giây. Nổ máy lại.
+3. Rút USB. Màn hình tự khởi động lại. Nếu sau đó TPMS hay Bluetooth không
+   lên thì **tắt nguồn thật**: tắt máy, mở cửa, đợi màn hình tối hẳn, thêm
+   30 giây, rồi nổ máy lại.
 
-**Gỡ:** cắm USB, chọn **TPMS → GO BO**, rồi tắt nguồn thật.
+**Gỡ:** cắm USB, chọn **TPMS → GO BO**, xe cũng tự khởi động lại.
 
 **An toàn:** wrapper tự tắt sau 3 lần khởi động lỗi liên tiếp nên xe không bị
 bootloop. Mọi thay đổi đều có bản sao lưu và gỡ ra được. Không dùng MZD-AIO

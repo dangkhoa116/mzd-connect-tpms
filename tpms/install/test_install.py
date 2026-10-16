@@ -79,7 +79,7 @@ def guard_standalone_shell(stub_dir):
 def rewrite(text, t):
     t = t.replace("\\", "/")
     for a in ("/data_persist", "/data/integration", "/jci/", "/lib/modules", "/sys/module",
-              "/tmp/tpms", "/usr/bin/lua", "/proc/uptime"):
+              "/tmp/tpms", "/usr/bin/lua", "/usr/bin/dbus-send", "/proc/uptime"):
         text = text.replace(a, "@T@" + a)
     text = re.sub(r"\[ -d /data \]", "[ -d @T@/data ]", text)
     return text.replace("@T@", t)
@@ -106,6 +106,9 @@ class Car:
         self.stub("bin/mount", "mount", '[ -f "@T@/mount-fails" ] && exit 1; exit 0')
         self.stub("bin/insmod", "insmod", 'mkdir -p "@T@/sys/module/cdc_acm"')
         self.stub("bin/tcpsvd", "tcpsvd", "exit 0")
+        # never the real thing, whatever runs here
+        self.stub("bin/reboot", "reboot", "exit 0")
+        self.stub("usr/bin/dbus-send", "dbus-send", '[ -f "@T@/dbus-fails" ] && exit 1; exit 0')
         for name, src in KIT.items():
             # the pictures are bytes; only the text files get the path rewrite
             if name.endswith((".png", ".jpg", ".gif", ".so", ".bts")):
@@ -555,6 +558,8 @@ def touch_tests(bds_ok):
     before = c.tree()
     rc, out = trun(c)
     check("touch: HUY changes nothing", rc == 0 and c.tree() == before, out + tlog(c))
+    check("touch: ...and restarts nothing", "SafeReboot" not in c.stublog() and "reboot" not in c.stublog(),
+          c.stublog())
     check("touch: the first screen shows the status",
           "CHUA CAI / not installed" in c.stublog(), c.stublog())
 
@@ -566,9 +571,13 @@ def touch_tests(bds_ok):
           rc == 0 and ok and why.startswith("wrapper"), out + tlog(c))
     check("touch: ...the software route", (c.read("data_persist/tpms/route") or b"").strip() == b"sw")
     check("touch: ...after the car check passed", "running tpms-precheck.sh" in tlog(c), tlog(c))
-    check("touch: ...and asks for a real power-down, no reboot",
-          "TPMS installed" in c.stublog() and "SafeReboot" not in open(os.path.join(HERE, "tpms-touch.sh")).read(),
+    check("touch: ...says so, then restarts with Mazda's SafeReboot",
+          "TPMS installed" in c.stublog() and "Restarting" in c.stublog()
+          and "SafeReboot" in c.stublog() and "reboot " not in c.stublog().replace("SafeReboot", ""),
           c.stublog())
+    check("touch: ...after the install was written down",
+          c.stublog().find("SafeReboot") > c.stublog().find("TPMS installed") >= 0
+          and "restarting" in tlog(c), tlog(c))
 
     # Again on the installed car: the status says so, with the tyres; GO BO.
     c.write("dialog.seq", b"1\n")
@@ -577,6 +586,7 @@ def touch_tests(bds_ok):
           "DA CAI / INSTALLED" in c.stublog() and "FL 2.5" in c.stublog(), c.stublog())
     check("touch: GO BO puts the stock bds back",
           rc == 0 and c.read("jci/bds/bds") == STOCK_BDS, out + tlog(c))
+    check("touch: ...and restarts too", c.stublog().count("SafeReboot") == 2, c.stublog())
 
     # Logs: every insertion takes them home, even one that is cancelled.
     c.write("tmp/tpms/v3.log", b"# alive, state 5\n")
@@ -615,6 +625,14 @@ def touch_tests(bds_ok):
     check("touch: a failed car check installs nothing",
           rc != 0 and c.read("jci/bds/bds") == STOCK_BDS, out + tlog(c))
     check("touch: ...and says so on screen", "car check did not pass" in c.stublog(), c.stublog())
+    check("touch: ...and restarts nothing", "SafeReboot" not in c.stublog(), c.stublog())
+
+    # SafeReboot refused: plain reboot, as the CarPlay kit
+    c = touch_car([0])
+    c.write("dbus-fails", b"")
+    rc, out = trun(c)
+    check("touch: SafeReboot refused -> plain reboot", rc == 0 and "SafeReboot" in c.stublog()
+          and "\nreboot" in "\n" + c.stublog(), c.stublog())
 
     # A kit file missing from the stick: say so, change nothing.
     c = touch_car([0])

@@ -5,6 +5,7 @@ va go ra duoc bat cu luc nao.
 Truoc khi lam: DONG HAN app THACO tren dien thoai. Do xe, no may.
 
 TAT NGUON THAT = tat may, MO CUA, cho man hinh TOI HAN, them 30 giay.
+(Chi can khi TPMS / Bluetooth khong len sau khi xe tu khoi dong lai.)
 
 
 CACH 1 - CHAM (khong can ban phim)
@@ -14,12 +15,13 @@ CACH 1 - CHAM (khong can ban phim)
 3. Man hinh trang thai -> bam CAI DAT. Doi chu "Da cai TPMS".
    (Neu ban thu con bat, no tu tat truoc. Neu xe khong dat kiem
    tra, no dung lai va khong doi gi.)
-4. Rut USB. TAT NGUON THAT, no may lai, LAI XE vai phut.
+4. Rut USB. Man hinh tu KHOI DONG LAI (vai giay). LAI XE vai phut.
+   TPMS hay Bluetooth khong len: TAT NGUON THAT mot lan.
 5. Applications -> Tyre pressure (TPMS): 4 banh co so.
    BAT Bluetooth dien thoai: CarPlay len? Goi thu mot cuoc.
    CHUP MAN HINH.
 
-Go bo: cam USB -> TPMS -> GO BO -> tat nguon that.
+Go bo: cam USB -> TPMS -> GO BO -> xe tu khoi dong lai.
 Moi lan cam USB hop thoai deu hien: bam HUY neu chi muon nghe nhac.
 
 
@@ -29,10 +31,11 @@ CACH 2 - TERMINAL (neu hop thoai khong hien)
 2. Kiem tra xe:           sh /tmp/mnt/sda1/tpms-precheck.sh
    RESULT phai la "clear to install".
 3. Cai:                   sh /tmp/mnt/sda1/tpms-install.sh --sw --yes
-4-5. Nhu cach 1. Them:    sh /tmp/mnt/sda1/tpms-v3.sh      CHUP.
+4. Go:                    reboot
+5. Nhu cach 1. Them:      sh /tmp/mnt/sda1/tpms-v3.sh      CHUP.
 
-Go bo:     sh /tmp/mnt/sda1/tpms-rollback.sh       roi tat nguon that.
-Tat nhanh: sh /tmp/mnt/sda1/tpms-rollback.sh --off roi tat nguon that.
+Go bo:     sh /tmp/mnt/sda1/tpms-rollback.sh       roi reboot.
+Tat nhanh: sh /tmp/mnt/sda1/tpms-rollback.sh --off roi reboot.
 
 
 NEU
@@ -48,7 +51,8 @@ ENGLISH
 =================================================================
 No trial needed first: the install is the test, and it comes off at
 any time. THACO phone app FULLY closed. Parked, engine on.
-Real power-down = ignition off, door open, screen fully dark, 30 s.
+Real power-down = ignition off, door open, screen fully dark, 30 s
+(only if TPMS / Bluetooth is not back after the automatic restart).
 
 WAY 1 - TOUCH (no keyboard)
 1. Insert the USB. Mazda's update dialog appears -> tap install.
@@ -56,18 +60,20 @@ WAY 1 - TOUCH (no keyboard)
 3. Status screen -> CAI DAT (install). Wait for "TPMS installed".
    (An armed trial is switched off first. If the car check fails it
    stops and changes nothing.)
-4. Remove the USB. Real power-down, start again, drive a few minutes.
+4. Remove the USB. The screen RESTARTS by itself. Drive a few minutes.
+   TPMS or Bluetooth not back: one real power-down.
 5. Applications -> Tyre pressure (TPMS): four tyres with values.
    Phone Bluetooth ON: CarPlay up? One test call. PHOTO.
-Remove: insert the USB -> TPMS -> GO BO -> real power-down.
+Remove: insert the USB -> TPMS -> GO BO -> it restarts by itself.
 The dialog appears on every insertion: HUY if you only want music.
 
 WAY 2 - TERMINAL (if no dialog appears)
 1. Trial still armed:  sh /tmp/mnt/sda1/tpms-v3.sh off
 2. Check:              sh /tmp/mnt/sda1/tpms-precheck.sh   ("clear to install")
 3. Install:            sh /tmp/mnt/sda1/tpms-install.sh --sw --yes
-4-5. As way 1, plus:   sh /tmp/mnt/sda1/tpms-v3.sh      PHOTO.
-Remove: sh /tmp/mnt/sda1/tpms-rollback.sh, then a real power-down.
+4. Type:               reboot
+5. As way 1, plus:     sh /tmp/mnt/sda1/tpms-v3.sh      PHOTO.
+Remove: sh /tmp/mnt/sda1/tpms-rollback.sh, then reboot.
 
 Bluetooth / CarPlay lost: it switches itself off after 3 bad starts in
 a row; or remove it (way 1 or 2). All "--": drive a little more.
