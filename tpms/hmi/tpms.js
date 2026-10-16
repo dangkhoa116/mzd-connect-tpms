@@ -43,6 +43,7 @@
     var DATA = window.TPMS_DATA || BASE + "data.json";
     var POLL_MS = 2000;
     var STALE_S = 30;           // data older than this counts as "no connection"
+    var SENSOR_STALE_S = 600;   // the same for sensors that broadcast (tpmsd.lua SENSOR_LIVE)
     var CMD = "http://127.0.0.1:8766/";   // tpms-cmd.lua under tcpsvd
     var LANG = "en";            // default; the button on the tyre screen switches en/vi
 
@@ -72,7 +73,10 @@
             feedRow: "Nguồn dữ liệu", authorRow: "Tác giả", boxRow: "Bộ thu",
             useBox: "Dùng mặc định", ownVal: "Giá trị", cpMoveRow: "Di chuyển ô lốp",
             defaults: "Đặt lại mặc định", resetAsk: "Đặt lại mọi cài đặt TPMS về mặc định?",
-            yes: "Có", no: "Không", hide: "Ẩn nút"
+            yes: "Có", no: "Không", hide: "Ẩn nút",
+            learnRow: "Học cảm biến", learnNone: "Chưa nghe thấy cảm biến nào", unknownB: "Chưa rõ hãng",
+            notUsed: "Không dùng", forget: "Quên tất cả",
+            forgetAsk: "Quên mọi cảm biến đã học? Màn hình sẽ lấy số từ bộ thu."
         },
         en: {
             item: "Tyre pressure (TPMS)", title: "Tyre pressure", other: "Tiếng Việt",
@@ -99,7 +103,10 @@
             feedRow: "Data feed", authorRow: "Author", boxRow: "Receiver",
             useBox: "Use the default", ownVal: "Value", cpMoveRow: "Move the box",
             defaults: "Reset to defaults", resetAsk: "Reset all TPMS settings to their defaults?",
-            yes: "Yes", no: "No", hide: "Hide buttons"
+            yes: "Yes", no: "No", hide: "Hide buttons",
+            learnRow: "Learn sensors", learnNone: "No sensors heard yet", unknownB: "Unknown brand",
+            notUsed: "Not used", forget: "Forget all",
+            forgetAsk: "Forget every learned sensor? The screen goes back to the receiver."
         }
     };
     var T = TEXT.en;
@@ -546,7 +553,10 @@
     // leaves a file that still looks fresh. The daemon's "seq" goes up on
     // every write: if it stops changing, the data is stale too.
     function fresh(d) {
-        if (!(d && d.connected && typeof d.age === "number" && d.age <= STALE_S)) { return false; }
+        // sensors that broadcast are heard now and then, not five times a
+        // second like the box: the daemon says how old their newest reading is
+        var lim = (d && d.src === "sensors") ? SENSOR_STALE_S : STALE_S;
+        if (!(d && d.connected && typeof d.age === "number" && d.age <= lim)) { return false; }
         if (typeof d.seq === "number" && new Date().getTime() - state.seqAt > STALE_S * 1000) { return false; }
         return true;
     }
@@ -1104,6 +1114,80 @@
     function cpText(m) { return (m === "off") ? T.off : (m === "warn") ? T.cpWarn : T.cpOn; }
 
     // One page of the screen: its title and rows (List2Ctrl data items).
+    // ------------------------------------------------------------ learning
+    // Sensors that broadcast their own readings (no receiver box): the daemon
+    // lists what it heard lately as data.json "near", and which sensor is at
+    // each wheel as "learned"; Settings > Learn sensors picks them. A choice
+    // shows at once (learnLocal) until the daemon has read it back.
+    var TYRE_KEYS = ["fl", "fr", "rl", "rr"];
+    var learnLocal = null;      // { map: {fl: id|null, ...}, until: ms }
+
+    function learnedMap() {
+        var d = state.data, m = {}, i, k;
+        for (i = 0; i < TYRE_KEYS.length; i++) {
+            k = TYRE_KEYS[i];
+            m[k] = (d && d.learned && typeof d.learned[k] === "string") ? d.learned[k] : null;
+        }
+        if (learnLocal && new Date().getTime() < learnLocal.until) {
+            for (k in learnLocal.map) { if (learnLocal.map.hasOwnProperty(k)) { m[k] = learnLocal.map[k]; } }
+        }
+        return m;
+    }
+    function learnWheel(id) {
+        var m = learnedMap();
+        for (var i = 0; i < TYRE_KEYS.length; i++) { if (m[TYRE_KEYS[i]] === id) { return TYRE_KEYS[i]; } }
+        return null;
+    }
+    function learnFind(id) {
+        var n = (state.data && state.data.near) || [];
+        for (var i = 0; i < n.length; i++) { if (n[i] && n[i].id === id) { return n[i]; } }
+        return null;
+    }
+    function learnName(o) {
+        var tail = String(o.id || "").slice(-4).toUpperCase();
+        return ((o.brand && o.brand !== "?") ? o.brand : T.unknownB) + " " + tail;
+    }
+    // heard ones and learned ones, by id (a steady order: the rows keep
+    // their place while the signal levels move)
+    function learnRows() {
+        var n = (state.data && state.data.near) || [], m = learnedMap(), out = [], seen = {}, i, k, o;
+        for (i = 0; i < n.length; i++) {
+            o = n[i];
+            if (!o || typeof o.id !== "string" || seen[o.id]) { continue; }
+            seen[o.id] = true;
+            out.push({ id: o.id, brand: o.brand, p: o.p, wheel: learnWheel(o.id) });
+        }
+        for (i = 0; i < TYRE_KEYS.length; i++) {
+            k = TYRE_KEYS[i];
+            if (m[k] && !seen[m[k]]) { seen[m[k]] = true; out.push({ id: m[k], brand: "?", p: null, wheel: k }); }
+        }
+        out.sort(function (a, b) { return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0); });
+        return out;
+    }
+    function learnCount() {
+        var m = learnedMap(), n = 0;
+        for (var i = 0; i < TYRE_KEYS.length; i++) { if (m[TYRE_KEYS[i]]) { n++; } }
+        return n ? n + "/4" : "";
+    }
+    function learnSet(id, wheel) {
+        var m = learnedMap(), at = learnWheel(id), path, k;
+        if (wheel === "none") {
+            if (!at) { return; }
+            m[at] = null;
+            path = "learn?w=" + at + "&id=-";
+        } else {
+            for (k in m) { if (m.hasOwnProperty(k) && m[k] === id) { m[k] = null; } }
+            m[wheel] = id;
+            path = "learn?w=" + wheel + "&id=" + id;
+        }
+        learnLocal = { map: m, until: new Date().getTime() + 8000 };
+        cmdSend(path, function (ok) { if (ok === false) { learnLocal = null; note(T.saveFail); } render(); });
+    }
+    function learnForget() {
+        learnLocal = { map: { fl: null, fr: null, rl: null, rr: null }, until: new Date().getTime() + 8000 };
+        cmdSend("learn?clear=1", function (ok) { if (ok === false) { learnLocal = null; note(T.saveFail); } render(); });
+    }
+
     function natPage(page) {
         var p = { title: T.set, items: [] }, i, o;
         if (page === "main") {
@@ -1125,6 +1209,7 @@
                 { itemStyle: "styleOnOff", text1: T.homeRow, value: sw.home ? 1 : 2, appData: "home", hasCaret: false },
                 { itemStyle: "styleOnOff", text1: T.notifyRow, value: sw.notify ? 1 : 2, appData: "notify", hasCaret: false },
                 { itemStyle: "style06", text1: T.cpRow, label1: cpText(CP), appData: "cp", hasCaret: true },
+                { itemStyle: "style06", text1: T.learnRow, label1: learnCount(), appData: "learn", hasCaret: true },
                 { itemStyle: "style06", text1: T.langRow, label1: T.langName, appData: "lang", hasCaret: true },
                 { itemStyle: "style06", text1: T.aboutRow, label1: "", appData: "about", hasCaret: true },
                 { itemStyle: "style01", text1: T.defaults, appData: "reset", hasCaret: false }
@@ -1167,6 +1252,32 @@
                 p.items.push({ itemStyle: "style03", image1: "radio", checked: LANG === o[i], text1: TEXT[o[i]].langName,
                                appData: { lang: o[i] }, hasCaret: false });
             }
+        } else if (page === "learn") {
+            // every sensor heard lately, and every learned one even if asleep
+            var rows = learnRows(), m = learnedMap(), any = false;
+            p.title = T.learnRow;
+            p.sig = "";
+            for (i = 0; i < rows.length; i++) {
+                o = rows[i];
+                p.sig += o.id + ",";
+                p.items.push({ itemStyle: "style06", text1: learnName(o) + (typeof o.p === "number" ? " \u00b7 " + fmtPU(o.p) + puLabel() : ""),
+                               label1: o.wheel ? T[o.wheel] : "", labelWidth: "wide", disabled: o.brand === "?" && !o.wheel,
+                               appData: { near: o.id }, hasCaret: true });
+            }
+            for (i = 0; i < TYRE_KEYS.length; i++) { if (m[TYRE_KEYS[i]]) { any = true; } }
+            if (!rows.length) {
+                p.items.push({ itemStyle: "style01", text1: T.learnNone, disabled: true, appData: "none", hasCaret: false });
+            }
+            if (any) { p.items.push({ itemStyle: "style01", text1: T.forget, appData: "forget", hasCaret: false }); }
+        } else if (page === "learnw") {
+            // one sensor: which wheel it is at
+            o = learnFind(nat.learnId) || { id: nat.learnId, brand: "?" };
+            p.title = learnName(o);
+            var at = learnWheel(nat.learnId), ks = TYRE_KEYS.concat(["none"]);
+            for (i = 0; i < ks.length; i++) {
+                p.items.push({ itemStyle: "style03", image1: "radio", checked: (at || "none") === ks[i],
+                               text1: (ks[i] === "none") ? T.notUsed : T[ks[i]], appData: { wheel: ks[i] }, hasCaret: false });
+            }
         } else if (page === "about") {
             p.title = T.aboutRow;
             p.items = [
@@ -1186,6 +1297,7 @@
         nat.page = page;
         var p = natPage(page);
         nat.last = p.items;
+        nat.sig = p.sig;
         // List2Ctrl keeps (and adds to) the objects it's given: give it copies
         var items = [];
         for (var i = 0; i < p.items.length; i++) {
@@ -1212,6 +1324,12 @@
     function natRender() {
         if (!nat.list || nat.dialog) { return; }
         var p = natPage(nat.page), was = nat.last, L = nat.list, i, k, a, b, redraw;
+        if (nat.page === "learn" && p.sig !== nat.sig) {
+            var fi = 0;
+            try { fi = L._getFocussedIndex(); } catch (e) { fi = 0; }
+            natBuild("learn", Math.max(0, Math.min(fi, p.items.length - 1)), L._topItem || 0);
+            return;
+        }
         if (!was || was.length !== p.items.length) { return; }
         for (i = 0; i < p.items.length; i++) {
             a = was[i]; b = p.items[i]; redraw = false;
@@ -1250,10 +1368,24 @@
         if (a === "tunit") { setTUnit((v === 2) ? "F" : "C"); }
         else if (a === "view") { if (SKIN === "xray") { setView((v === 2) ? "front" : "top"); } else { render(); } }
         else if (a === "home" || a === "notify") { setSwitch(a, v === 1); }
-        else if (a === "reset") { natAsk(); }
+        else if (a === "reset") { natAsk(T.resetAsk, resetAll, "main"); }
         else if (a === "move") { placeStart(); }
         else if (a === "unit" || a === "skin" || a === "cp" || a === "lang" || a === "about" ||
-                 a === "low" || a === "high" || a === "temp") { natGo(a, ctrl); }
+                 a === "low" || a === "high" || a === "temp" || a === "learn") { natGo(a, ctrl); }
+        else if (a === "forget") { natAsk(T.forgetAsk, function () { learnForget(); }, "learn"); }
+        else if (a && a.near) {
+            var r;
+            for (r = 0; r < nat.last.length; r++) { if (nat.last[r].appData && nat.last[r].appData.near === a.near) { break; } }
+            nat.learnFrom = { row: r < nat.last.length ? r : 0, top: (ctrl && typeof ctrl._topItem === "number") ? ctrl._topItem : 0 };
+            nat.learnId = a.near;
+            var w = learnWheel(a.near), f = 4, ks = TYRE_KEYS, s;
+            for (s = 0; s < ks.length; s++) { if (ks[s] === w) { f = s; } }
+            natBuild("learnw", f, 0);
+        }
+        else if (a && a.wheel) {
+            learnSet(nat.learnId, a.wheel);
+            natBuild("learn", nat.learnFrom ? nat.learnFrom.row : 0, nat.learnFrom ? nat.learnFrom.top : 0);
+        }
         else if (a && a.unit) { setUnit(a.unit); }
         else if (a && a.skin) { setSkin(a.skin); }
         else if (a && a.cp) { setCp(a.cp); }
@@ -1274,10 +1406,12 @@
 
     // Defaults: asked first, as the car's Settings do (a full-screen
     // question over the status bar too). The language stays.
-    function natAsk() {
+    function natAsk(text, onYes, back) {
+        nat.askYes = onYes;
+        nat.askBack = back || "main";
         nat.ask = make("div", "tpmsNatAsk", document.body);
         nat.dialog = new Dialog3Ctrl("system", nat.ask, "tpmsAsk", {
-            contentStyle: "style02", fullScreen: true, text1: T.resetAsk,
+            contentStyle: "style02", fullScreen: true, text1: text,
             buttonConfig: { button1: { label: T.no, appData: "no" }, button2: { label: T.yes, appData: "yes" } },
             defaultSelectCallback: function (c, appData) { natAnswer(appData === "yes"); }
         });
@@ -1285,8 +1419,10 @@
     }
     function natAnswer(yes) {
         natDrop("dialog");
-        if (yes) { resetAll(); }
-        natBuild("main", nat.last ? nat.last.length - 1 : 0, 99);
+        if (yes && nat.askYes) { nat.askYes(); }
+        nat.askYes = null;
+        if (nat.askBack === "learn") { natBuild("learn", 0, 0); }
+        else { natBuild("main", nat.last ? nat.last.length - 1 : 0, 99); }
     }
     function resetAll() {
         var i;
@@ -1308,6 +1444,10 @@
     // the settings screen, back to the tyres.
     function natBack() {
         if (nat.dialog) { natAnswer(false); return; }
+        if (nat.page === "learnw") {
+            natBuild("learn", nat.learnFrom ? nat.learnFrom.row : 0, nat.learnFrom ? nat.learnFrom.top : 0);
+            return;
+        }
         if (nat.page !== "main") { natBuild("main", nat.from.row, nat.from.top); return; }
         natClose();
         render();

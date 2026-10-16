@@ -31,6 +31,35 @@ THACO box --BLE--> the car's own Bluetooth chip --(libtpms-v3 inside bds)-->
 - **`tpms/install/`**: install and rollback, for the touch screen or the
   terminal, and the kit builder.
 
+### Other brands: sensors that broadcast
+
+Many cheap BLE TPMS sensors need no receiver box, because each sensor
+broadcasts its own readings. While the library scans and no THACO box is
+connected, it passes such sensors' advertising data to the daemon as `A`
+lines. It does not decode them and does not connect to them. `tpmsd.lua`
+decodes them by brand. Two formats are supported so far, both published
+with a real capture:
+
+| Brand | How it is recognised | Readings |
+| --- | --- | --- |
+| **TP630** (ZEEPIN and many "BLE TPMS" sensors) | manufacturer data `00 01` + 16 bytes | pressure (Pa), temperature, battery %, alarm, sensor number |
+| **BR** | name `BR` or service `0x27A5` | absolute pressure (0.1 psi), temperature, battery voltage, alarm |
+
+**Settings → Learn sensors** lists every sensor heard in the last 10 minutes,
+with its brand, the last four digits of its id and its pressure. Tap one and
+choose its wheel. The choice is saved in `/data_persist/tpms/sensors`, and
+from then on the tyre screen, the widget and the notifications use those
+sensors instead of the box. **Forget all** goes back to the box.
+
+A sensor the library let through but no decoder knows shows up greyed as
+"Unknown brand". Its raw data is kept in `/tmp/tpms/unknown-tpms.log`, so
+its format can be added from a real capture.
+
+Limits: the car only scans while no box is connected, so a car with a THACO
+box never hears sensors. The scan runs 15 ms in every 320 ms, so a sensor is
+heard at most about once per scan window. None of this has been tried on the
+car yet.
+
 ## Safety
 
 - The bds wrapper switches itself off after 3 bad starts in a row, so the car
@@ -107,6 +136,12 @@ tự đọc bộ thu.
    30 giây. Nổ máy lại.
 
 **Gỡ:** cắm USB, chọn **TPMS → GO BO**, rồi tắt nguồn thật.
+
+**Cảm biến hãng khác:** nhiều loại cảm biến BLE rẻ tự phát số liệu, không cần
+bộ thu. Hiện hỗ trợ TP630 (ZEEPIN) và BR. Vào **Cài đặt → Học cảm biến** để
+xem các cảm biến xe đang nghe thấy, rồi chạm vào từng cái để chọn bánh.
+**Quên tất cả** để quay lại dùng bộ thu. Xe chỉ dò cảm biến khi không nối với
+bộ thu THACO.
 
 **An toàn:** wrapper tự tắt sau 3 lần khởi động lỗi liên tiếp nên xe không bị
 bootloop. Mọi thay đổi đều có bản sao lưu và gỡ ra được. Không dùng MZD-AIO

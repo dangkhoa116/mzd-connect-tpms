@@ -52,7 +52,7 @@ the next brand can be added from a real capture. The sensors file (written
 by tpms-cmd.lua /learn) is one line "fl <id> fr <id> rl <id> rr <id>", "-"
 for none, ids being the sensors' addresses. When it names any sensor, the
 tyres come from those sensors instead of the box, data.json says
-"src":"sensors", "age" is the time since the newest of them was heard, and
+"src":"sensors" and "learned" (wheel -> id, null for none), "age" is the time since the newest of them was heard, and
 "limits" falls back to the THACO box's factory values (1.8 / 3.2 bar, 75 C),
 since a sensor has none of its own.
 ]]
@@ -515,7 +515,11 @@ local function to_json()
         age = newest and math.floor((now - newest) * 10 + 0.5) / 10 or nil
         connected = age ~= nil and age <= SENSOR_LIVE
         if limits.low == nil and limits.high == nil and limits.temp == nil then limits = SENSOR_LIMITS end
-        extra = ',"src":"sensors"'
+        local lj = {}
+        for _, k in ipairs(TYRES) do
+            lj[#lj + 1] = string.format('"%s":%s', k, LEARN[k] and ('"' .. LEARN[k] .. '"') or "null")
+        end
+        extra = ',"src":"sensors","learned":{' .. table.concat(lj, ",") .. "}"
     end
     local parts = {}
     for _, k in ipairs(TYRES) do

@@ -415,6 +415,8 @@ def sensor_tests():
     t = got["tyres"]
     check("learned: src sensors", got.get("src") == "sensors" and got["connected"] is True
           and got["age"] == 0, got)
+    check("learned: the map", got.get("learned") == {"fl": TP630[0], "fr": None, "rl": None, "rr": BR[0]},
+          got.get("learned"))
     check("learned: fl from TP630", t["fl"] == {"p": 2.3, "temp": 27.9, "batt": 91, "alarm": False}, t["fl"])
     check("learned: rr from BR", t["rr"] == {"p": 0.8, "temp": 19, "batt": None, "alarm": False}, t["rr"])
     check("learned: fr, rl empty", t["fr"]["p"] is None and t["rl"]["p"] is None, t)
