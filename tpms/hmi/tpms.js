@@ -1887,25 +1887,28 @@
             }
         }
 
+        // under the ring; at the top while something else holds the bottom
+        // (the rotation row, or the add-on's own buttons when there is no bar)
+        var stUp = (state.rotating || !umpOn()) ? " tpmsStatusUp" : "";
         if (state.noteUntil > new Date().getTime()) {
             el.status.innerHTML = state.note;
-            el.status.className = "tpmsStatus";
+            el.status.className = "tpmsStatus" + stUp;
         } else if (state.rotating) {
             // in a dark pill of its own: the picked tyre's red frame reaches up here
             el.status.innerHTML = '<span class="tpmsHint">' + T.pick + '</span>';
-            el.status.className = "tpmsStatus tpmsStatusPick";
+            el.status.className = "tpmsStatus tpmsStatusPick" + stUp;
         } else if (ok) {
             // A state, not a message: see statusChip.
             // no time until the car has said what time it is (see wallMs)
             el.status.innerHTML = statusChip("tpmsChipOk", T.ok,
                                              clockOk(state.liveAt) ? T.updated + " " + when(state.liveAt) : "");
-            el.status.className = "tpmsStatus";
+            el.status.className = "tpmsStatus" + stUp;
         } else {
             // Waiting and lost are states too, greyed icon, plus when the
             // values shown (greyed) were last seen.
             el.status.innerHTML = statusChip(d ? "tpmsChipBad" : "tpmsChipWait", d ? T.noData : T.waiting,
                                              last ? T.lastAt + " " + when(last.t) : "");
-            el.status.className = "tpmsStatus";
+            el.status.className = "tpmsStatus" + stUp;
         }
 
         statusBalloon();
