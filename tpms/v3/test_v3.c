@@ -35,6 +35,7 @@
 #include <termios.h>
 #include <unistd.h>
 #include <sys/select.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 
@@ -1884,6 +1885,224 @@ static void chain_stay(const char *so, const char *child_exe, const char *logf,
     }
 }
 
+/* One advertising report from any advertiser: address given most
+ * significant byte first, as a phone shows it. */
+static unsigned adv_any(unsigned char *p, const unsigned char *addr_msb,
+                        unsigned char evtype, const unsigned char *ad, unsigned alen,
+                        signed char rssi)
+{
+    unsigned n = 0, i;
+    p[n++] = 0x04; p[n++] = 0x3E;
+    p[n++] = (unsigned char)(2 + 9 + alen + 1);
+    p[n++] = 0x02; p[n++] = 0x01;
+    p[n++] = evtype;
+    p[n++] = 0x00;
+    for (i = 0; i < 6; i++) p[n++] = addr_msb[5 - i];
+    p[n++] = (unsigned char)alen;
+    memcpy(p + n, ad, alen); n += alen;
+    p[n++] = (unsigned char)rssi;
+    return n;
+}
+
+static void fifo_drain(int ffd, char *lines, unsigned *len, unsigned cap)
+{
+    while (ffd >= 0 && *len + 512 < cap) {
+        ssize_t n = read(ffd, lines + *len, 512);
+        if (n <= 0) break;
+        *len += (unsigned)n;
+    }
+}
+
+/* Sensors that broadcast their own readings, no box anywhere: their
+ * advertising data must reach the daemon as A lines, nobody else's may,
+ * nothing is connected to, and stay mode keeps the daemon fed with H scan
+ * lines meanwhile. */
+static void chain_sensors(const char *so, const char *child_exe, const char *logf,
+                          const unsigned char *theirs, unsigned theirs_len)
+{
+    /* ZEEPIN / TP630: 00 01, sensor 1, id, 230000 Pa, 27.90 C, 91 %, no alarm */
+    static const unsigned char z_addr[6] = { 0x80, 0xEA, 0xCA, 0x10, 0x8A, 0x78 };
+    static const unsigned char z_ad[] = { 0x02, 0x01, 0x06,
+        0x13, 0xFF, 0x00, 0x01, 0x80, 0xEA, 0xCA, 0x10, 0x8A, 0x78,
+        0x70, 0x82, 0x03, 0x00, 0xE6, 0x0A, 0x00, 0x00, 0x5B, 0x00 };
+    /* "BR", service 0x27A5, status/battery/temp/pressure/check */
+    static const unsigned char b_addr[6] = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66 };
+    static const unsigned char b_ad[] = { 0x03, 0x03, 0xA5, 0x27, 0x03, 0x08, 0x42, 0x52,
+        0x08, 0xFF, 0x28, 0x1D, 0x13, 0x01, 0x05, 0xA3, 0x76 };
+    /* somebody's phone */
+    static const unsigned char p_addr[6] = { 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01 };
+    static const unsigned char p_ad[] = { 0x02, 0x01, 0x1A,
+        0x0A, 0xFF, 0x4C, 0x00, 0x10, 0x05, 0x01, 0x18, 0x2A, 0x3B, 0x4C };
+    const char *fifo = "/tmp/v3-sensors.fifo";
+    unsigned char tx[4096], pkt[128];
+    unsigned tx_len = 0;
+    char lines[16384];
+    unsigned lines_len = 0;
+    int mfd, sfd, ffd;
+    char sname[256], outfile[256];
+    pid_t pid;
+    int status = 0, chip_le_host = 0, chip_scanning = 0, scans = 0, connects = 0;
+
+    expect_len = 0;
+    unlink(logf);
+    unlink(fifo);
+    if (mkfifo(fifo, 0600) != 0) { ck(0, "sensors: no fifo"); return; }
+    ffd = open(fifo, O_RDONLY | O_NONBLOCK);
+    snprintf(outfile, sizeof outfile, "/tmp/v3-bds-received-sensors.bin");
+    if (openpty(&mfd, &sfd, sname, NULL, NULL) != 0) { ck(0, "sensors: no pty"); return; }
+    {
+        struct termios t;
+        if (tcgetattr(sfd, &t) == 0) { cfmakeraw(&t); tcsetattr(sfd, TCSANOW, &t); }
+        if (tcgetattr(mfd, &t) == 0) { cfmakeraw(&t); tcsetattr(mfd, TCSANOW, &t); }
+    }
+    pid = fork();
+    if (pid < 0) { perror("fork"); ck(0, "sensors: fork"); return; }
+    if (pid == 0) {
+        close(mfd);
+        if (ffd >= 0) close(ffd);
+        setenv("LD_PRELOAD", so, 1);
+        setenv("TPMS_UART", sname, 1);
+        setenv("TPMS_LOG", logf, 1);
+        setenv("TPMS_FIFO", fifo, 1);
+        setenv("TPMS_V3_ARMMS", "400", 1);
+        setenv("TPMS_V3_QUIETMS", "120", 1);
+        setenv("TPMS_V3_SCANMS", "400", 1);
+        setenv("TPMS_V3_GAPMS", "2500", 1);   /* a long gap: the heartbeats in it */
+        setenv("TPMS_V3_ROUNDS", "0", 1);
+        setenv("TPMS_V3_RUNMS", "0", 1);
+        setenv("TPMS_V3_STOP", "all", 1);
+        setenv("TPMS_V3_TAG", "sensors", 1);
+        execl(child_exe, child_exe, "child", outfile, (char *)NULL);
+        perror("execl");
+        _exit(2);
+    }
+    close(sfd);
+    chip_fd = mfd;
+
+    chip_send(theirs, theirs_len, 1);
+
+    {
+        int spins = 0;
+        while (spins++ < 900 && scans < 2) {
+            struct pollfd pf;
+            pf.fd = mfd; pf.events = POLLIN; pf.revents = 0;
+            if (poll(&pf, 1, 10) > 0 && (pf.revents & POLLIN)) {
+                unsigned char b[512];
+                ssize_t n = read(mfd, b, sizeof b);
+                if (n <= 0) break;
+                if (tx_len + (unsigned)n <= sizeof tx) {
+                    memcpy(tx + tx_len, b, (size_t)n); tx_len += (unsigned)n;
+                }
+            }
+            fifo_drain(ffd, lines, &lines_len, sizeof lines - 1);
+            while (tx_len >= 4 && tx[0] == 0x01 && tx_len >= 4u + tx[3]) {
+                unsigned op = (unsigned)(tx[1] | (tx[2] << 8));
+                unsigned plen = tx[3], clen;
+                unsigned char pay[8];
+                int mine;
+                memcpy(pay, tx + 4, plen > 8 ? 8 : plen);
+                memmove(tx, tx + 4 + plen, tx_len - 4 - plen);
+                tx_len -= 4 + plen;
+                if (op == 0x200D) { connects++; continue; }
+                mine = (op & 0xfc00) == 0x2000 || op == 0x1004 ||
+                       op == 0x1002 || op == 0x0c6d;
+                if (op == 0x0c6d) {
+                    chip_le_host = (plen >= 1 && pay[0]) ? 1 : 0;
+                    clen = cc_build(pkt, op, 0); chip_send(pkt, clen, 0);
+                    continue;
+                }
+                if (op == 0x1004) {
+                    clen = extfeat_build(pkt, plen >= 1 ? pay[0] : 0, chip_le_host);
+                    chip_send(pkt, clen, 0);
+                    continue;
+                }
+                if (op == 0x1002) {
+                    clen = localcmds_build(pkt); chip_send(pkt, clen, 0);
+                    continue;
+                }
+                if (op == 0x200C && plen >= 1) {
+                    if (pay[0] == 0x00 && !chip_scanning) {
+                        clen = refuse_build(pkt, op); chip_send(pkt, clen, 0);
+                        continue;
+                    }
+                    chip_scanning = pay[0] ? 1 : 0;
+                }
+                clen = cc_build(pkt, op, op == 0x2002 ? 3 : (op == 0x2003 ? 8 : 0));
+                chip_send(pkt, clen, mine ? 0 : 1);
+                if (op == 0x200C && plen >= 1 && pay[0] == 0x01) {
+                    scans++;
+                    clen = adv_any(pkt, p_addr, 0x00, p_ad, sizeof p_ad, -60);
+                    chip_send(pkt, clen, 0);
+                    clen = adv_any(pkt, z_addr, 0x03, z_ad, sizeof z_ad, -71);
+                    chip_send(pkt, clen, 0);
+                    clen = adv_any(pkt, b_addr, 0x03, b_ad, sizeof b_ad, -66);
+                    chip_send(pkt, clen, 0);
+                }
+            }
+        }
+        /* a little longer: the heartbeats while the next window is closed */
+        for (spins = 0; spins < 50; spins++) {
+            struct pollfd pf;
+            pf.fd = mfd; pf.events = POLLIN; pf.revents = 0;
+            if (poll(&pf, 1, 10) > 0 && (pf.revents & POLLIN)) {
+                unsigned char b[512];
+                if (read(mfd, b, sizeof b) <= 0) break;
+            }
+            fifo_drain(ffd, lines, &lines_len, sizeof lines - 1);
+        }
+    }
+
+    close(mfd);
+    waitpid(pid, &status, 0);
+    fifo_drain(ffd, lines, &lines_len, sizeof lines - 1);
+    if (ffd >= 0) close(ffd);
+    lines[lines_len] = 0;
+    unlink(fifo);
+
+    printf("\nsensors that broadcast, and no box\n");
+    ck(WIFEXITED(status) && WEXITSTATUS(status) == 0, "the bds stand-in exited cleanly");
+    ck(scans >= 2, "the library kept scanning, round after round");
+    ck(connects == 0, "nothing was connected to");
+    ck(strstr(lines, "A 80eaca108a78 -71 02010613ff000180eaca108a7870820300e60a00005b00\n") != 0,
+       "the TP630 sensor's advertising data reached the daemon unchanged");
+    ck(strstr(lines, "A 112233445566 -66 0303a5270308425208ff281d130105a376\n") != 0,
+       "the BR sensor's advertising data reached the daemon unchanged");
+    ck(strstr(lines, "aabbccddee01") == 0, "the phone never reached the daemon");
+    {
+        int hs = 0;
+        const char *q = lines;
+        while ((q = strstr(q, "H scan ")) != 0) { hs++; q++; }
+        ck(hs >= 4, "H scan heartbeats kept the daemon fed between the windows");
+        if (hs < 4) printf("     (%d heartbeats)\n", hs);
+    }
+    ck(strstr(lines, "F ") == 0, "no frame lines without a box");
+
+    {
+        unsigned char got[16384];
+        int fd = open(outfile, O_RDONLY);
+        ssize_t n = fd >= 0 ? read(fd, got, sizeof got) : -1;
+        if (fd >= 0) close(fd);
+        ck(n == (ssize_t)expect_len && memcmp(got, expect, expect_len) == 0,
+           "bds received its own byte stream, complete and unchanged");
+    }
+    {
+        char line[1024];
+        FILE *f = fopen(logf, "r");
+        int tpmsl = 0, addr = 0, bad = 0;
+        while (f && fgets(line, sizeof line, f)) {
+            if (strstr(line, " D h=") && strstr(line, " tpms")) tpmsl++;
+            if (strstr(line, "80eaca108a78") || strstr(line, "112233445566") ||
+                strstr(line, "aabbccddee01") || strstr(line, "788a10caea80")) addr = 1;
+            if ((strstr(line, "ABORT") && !strstr(line, "ABORT uart closing")) ||
+                strstr(line, "FILTER STOPPED") || strstr(line, "BROKEN")) bad = 1;
+        }
+        if (f) fclose(f);
+        ck(tpmsl >= 2, "the log marks the sensors' sightings as tpms");
+        ck(addr == 0, "no full address in the log, the sensors' included");
+        ck(bad == 0, "nothing aborted and no filter stopped");
+    }
+}
+
 int main(int argc, char **argv)
 {
     unsigned char theirs[4096];
@@ -1991,6 +2210,11 @@ int main(int argc, char **argv)
         char slog[300];
         snprintf(slog, sizeof slog, "%s.stay", logf);
         chain_stay(so, child_exe, slog, theirs, theirs_len);
+    }
+    {
+        char slog[300];
+        snprintf(slog, sizeof slog, "%s.sensors", logf);
+        chain_sensors(so, child_exe, slog, theirs, theirs_len);
     }
 
     printf("%d checks, %d failures\n", checks, fails);

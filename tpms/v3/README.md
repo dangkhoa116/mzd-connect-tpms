@@ -13,7 +13,7 @@ bds  <--(everything of bds's, byte for byte)-->  our hooks  <-->  UART
      our commands, our replies, our advertising reports, our connection's
      ACL traffic, and our share of the shared credit events
                                                     |
-                  F/H lines --> /tmp/tpms/tpms.fifo --> tpmsd.lua
+                F/H/A lines --> /tmp/tpms/tpms.fifo --> tpmsd.lua
                             --> /tmp/tpms/data.json --> tpms.js
 ```
 
@@ -31,6 +31,23 @@ byte stream exactly as it would without us, minus only what is ours.**
 | **D connect** | `LE_Create_Connection` at a 100–120 ms connection interval, chosen to be gentle on the phone's classic link. |
 | **E att** | Discover the `FFE1` characteristic and its CCCD, write `0100` to switch notifications on, wait 500 ms, then write `BLE` to start the stream (`../PROTOCOL.md`). |
 | **F run** | Notifications → `F <hex>` lines plus `H up` heartbeats, for `TPMS_V3_RUNMS`, then a clean disconnect. |
+
+**Sensors with no box** (16 Oct 2026). While stage C scans, an advertiser that
+looks like a TPMS sensor broadcasting its own readings goes to the daemon as
+`A <addr> <rssi> <hex ad>`, the advertising data unchanged. A sensor looks
+like that when its name has `TPMS` in it or is exactly `BR`, it lists service
+`0x27A5`, or its manufacturer data is `00 01` plus 16 bytes (ZEEPIN / TP630).
+Nothing else reaches the FIFO, and a box (`CX5-`/`TTC`/`FFE0`) is never an A
+line. The library decodes nothing and connects to nothing for this; brands
+are `tpmsd.lua`'s job, outside bds. In stay mode the gap between scan windows
+also sends `H scan` once a second, because the daemon only writes `data.json`
+when a line comes. A sensor's address goes to the FIFO (RAM) and never to the
+log; its log line only gains a ` tpms` mark. `test_v3.c` `chain_sensors`
+covers it, with a TP630, a BR sensor and a phone: A lines for exactly the two
+sensors, no connection attempt, the heartbeats in a long gap, bds's stream
+unchanged, and no address in the log. Both halves were mutation-checked.
+The scan duty is unchanged (15 ms every 320 ms, duplicates filtered), so a
+sensor is heard about once a window at best. **Unverified on the car.**
 
 `TPMS_V3_STOP` picks how far to go — `query`, `scan`, `connect` or `all` —
 which is what `tpms-v3.sh on-norf` / `on-scan` / `on-connect` / `on` set.

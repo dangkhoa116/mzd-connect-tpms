@@ -18,7 +18,7 @@
  *          our commands, our replies, our advertising reports, our
  *          connection's ACL traffic, and our share of the credit events
  *                                                          |
- *                       F/H lines --> /tmp/tpms/tpms.fifo --> tpmsd.lua
+ *                     F/H/A lines --> /tmp/tpms/tpms.fifo --> tpmsd.lua
  *                                 --> /tmp/tpms/data.json --> tpms.js
  *
  * STAGES, each one gated on the one before:
@@ -37,6 +37,14 @@
  *   F run        notifications -> "F <hex>" lines, with "H up" heartbeats,
  *                for a bounded time, then disconnect cleanly.
  *
+ * SENSORS: while it scans, the advertising data of anything that looks like
+ * a TPMS sensor broadcasting its own readings (no receiver box: see
+ * tpms_like) goes to the daemon unchanged as "A <addr> <rssi> <hex>", and
+ * stay mode sends "H scan" once a second meanwhile, so the daemon keeps its
+ * file fresh. Nothing is decoded here and nothing is connected to: brands
+ * are tpmsd.lua's business, outside bds. A box (CX5-/TTC/FFE0) is never an
+ * A line.
+ *
  * ABORT: any surprise - an unparseable byte, a missing or failed reply, an
  * ATT error, a short write, a full buffer - permanently stops us for this
  * boot, flushes every held byte to bds and reverts to pure pass-through.
@@ -53,6 +61,8 @@
  * keys and phonebook data. Our own packets are logged in full. Other
  * people's advertisers are reduced to a 16-bit hash and a signal level; the
  * box's full address is used in memory to connect but never written down.
+ * A TPMS sensor's address goes to the fifo (RAM, read by the daemon, which
+ * needs it to tell the four tyres apart) and never to the log.
  *
  * Safety, the owner's two hard rules:
  *   - never a bootloop: loaded only by the self-disabling wrapper
@@ -561,7 +571,7 @@ static void emit_pkt(const char *tag, const unsigned char *p, unsigned n)
 
 static unsigned long n_evt, n_acl, n_sco, n_cmd_bds;
 static unsigned long rx_in_bytes, rx_out_bytes, n_swallowed;
-static unsigned long n_reports, n_frames, n_fifo_drop, n_ncp_rewrite;
+static unsigned long n_reports, n_frames, n_fifo_drop, n_ncp_rewrite, n_sensor_lines;
 static volatile int filt_fail;
 static int  bds_outstanding;
 static uint64_t last_bds_io, uart_open_ms, last_frame_ms, last_hb_ms;
@@ -920,11 +930,60 @@ static void ad_scan(const unsigned char *d, unsigned n,
     }
 }
 
+/* Does this advertiser look like a TPMS sensor that broadcasts its own
+ * readings? Only the published signatures, so other people's phones and
+ * watches never reach the fifo:
+ *   - a name with "TPMS" in it (the TP630 family's "TPMS1_..."), or exactly
+ *     "BR" (the sensors with service 0x27A5),
+ *   - the 16-bit service 0x27A5,
+ *   - manufacturer data 00 01 + 16 bytes (ZEEPIN / TP630: id, pressure,
+ *     temperature, battery, alarm).
+ * The decoding is tpmsd.lua's. */
+static int tpms_like(const unsigned char *d, unsigned n)
+{
+    unsigned i = 0;
+    while (i < n) {
+        unsigned len = d[i], type, k;
+        if (!len || i + 1 + len > n) break;
+        type = d[i + 1];
+        if (type == 0x08 || type == 0x09) {
+            if (ci_contains(d + i + 2, len - 1, "tpms")) return 1;
+            if (len == 3 && d[i + 2] == 'B' && d[i + 3] == 'R') return 1;
+        } else if (type == 0x02 || type == 0x03) {
+            for (k = 0; k + 1 < len; k += 2)
+                if (d[i + 2 + k] == 0xA5 && d[i + 3 + k] == 0x27) return 1;
+        } else if (type == 0xFF) {
+            if (len == 19 && d[i + 2] == 0x00 && d[i + 3] == 0x01) return 1;
+        }
+        i += len + 1;
+    }
+    return 0;
+}
+
+/* "A <addr> <rssi> <hex ad>\n": one advertising report of a sensor, the
+ * address most significant byte first, as phones show it */
+static void emit_adv(const unsigned char *addr, signed char rssi,
+                     const unsigned char *d, unsigned n)
+{
+    char buf[112];
+    unsigned o = 0, i;
+    buf[o++] = 'A'; buf[o++] = ' ';
+    for (i = 0; i < 6; i++) o = put_hex8(buf, o, sizeof buf, addr[5 - i]);
+    buf[o++] = ' ';
+    if (rssi < 0) { buf[o++] = '-'; o = put_u(buf, o, sizeof buf, (unsigned long)(-rssi)); }
+    else o = put_u(buf, o, sizeof buf, (unsigned long)rssi);
+    buf[o++] = ' ';
+    for (i = 0; i < n && o + 3 < sizeof buf; i++) o = put_hex8(buf, o, sizeof buf, d[i]);
+    buf[o++] = '\n';
+    n_sensor_lines++;
+    fifo_line(buf, o);
+}
+
 static void log_report(const unsigned char *r, unsigned n)
 {
     const unsigned char *addr, *name, *data;
     unsigned dlen, nlen, i;
-    int ffe0, match;
+    int ffe0, match, tpms;
     unsigned short h;
     signed char rssi;
     char buf[352];
@@ -941,8 +1000,10 @@ static void log_report(const unsigned char *r, unsigned n)
     match = ffe0 || (name && nlen &&
                      (ci_contains(name, nlen, "cx5-") ||
                       ci_contains(name, nlen, "ttc")));
+    tpms = !match && tpms_like(data, dlen);
     n_reports++;
     seen_add(h);
+    if (tpms) emit_adv(addr, rssi, data, dlen);
 
     /* remember the first connectable match: that is what D connects to.
      * The address stays in memory and is never written to the log. */
@@ -965,6 +1026,7 @@ static void log_report(const unsigned char *r, unsigned n)
     o = put_str(buf, o, sizeof buf, " adlen=");
     o = put_u(buf, o, sizeof buf, dlen);
     if (ffe0) o = put_str(buf, o, sizeof buf, " ffe0");
+    if (tpms) o = put_str(buf, o, sizeof buf, " tpms");
     if (match) {
         o = put_str(buf, o, sizeof buf, " oui=");
         for (i = 0; i < 3; i++) {                /* vendor part only */
@@ -1824,6 +1886,9 @@ static void inj_tick(void)
             att_advance();
             return;
         }
+        /* stay mode with no box: sensors may be all there is, and the daemon
+         * writes data.json only when a line comes */
+        if (stay && now - last_hb_ms >= HB_MS) emit_hb("scan");
         if (scan_on) {
             if (now < scan_until) return;
         } else if (now < round_at) {
@@ -2950,6 +3015,7 @@ static void v3_fini(void)
     emit_count("boxfound", (unsigned long)box_found);
     emit_count("connected", (unsigned long)conn_made);
     emit_count("frames", n_frames);
+    emit_count("sensorlines", n_sensor_lines);
     emit_count("fifodrop", n_fifo_drop);
     emit_count("creditrewrites", n_ncp_rewrite);
     emit_count("rounds", (unsigned long)inj_round);
