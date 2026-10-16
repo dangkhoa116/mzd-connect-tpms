@@ -13,10 +13,12 @@ protocol:
     over the car's own Bluetooth and writes the lines to a FIFO
     (/tmp/tpms/tpms.fifo). See ../v3/README.md.
 
-Lines (see ../bridge/tpms-bridge/tpms-bridge.ino and ../v3/v3.c):
+Lines (see ../v3/v3.c):
   F <hex>                      one BLE notification from the THACO box
   H <state> <age_ms> <rssi>    heartbeat, once a second
   I <text>                     information, copied to the log
+  A <addr> <rssi> <hex ad>     the advertising data of a TPMS sensor that
+                               broadcasts its own readings (no box)
 
 Plain Lua 5.1 (the CMU's /usr/bin/lua): no C modules, no bit library.
 
@@ -41,6 +43,18 @@ Alert settings: the cfg file (same writer) is one line
 "limits" stays the receiver's own (the THACO app sets those on the box), so
 the HMI can show both. "home" and "notify" (true/false, null = not set) are
 the on/off switches for the home-screen widget and the status-bar notification.
+
+Sensors with no box (16 Oct 2026): A lines are decoded by brand (BRANDS
+below). What was heard lately goes into data.json as "near", for the screen's
+Learn sensors page; an advertiser the library let through that no decoder
+knows is listed as brand "?" and its raw data kept in unknown-tpms.log, so
+the next brand can be added from a real capture. The sensors file (written
+by tpms-cmd.lua /learn) is one line "fl <id> fr <id> rl <id> rr <id>", "-"
+for none, ids being the sensors' addresses. When it names any sensor, the
+tyres come from those sensors instead of the box, data.json says
+"src":"sensors", "age" is the time since the newest of them was heard, and
+"limits" falls back to the THACO box's factory values (1.8 / 3.2 bar, 75 C),
+since a sensor has none of its own.
 ]]
 
 local VERSION = "1"
@@ -53,13 +67,14 @@ local opt = {
     map = "/data_persist/tpms/map",
     cfg = "/data_persist/tpms/cfg",
     last = "/data_persist/tpms/last",
+    sensors = "/data_persist/tpms/sensors",
 }
 do
     local i = 1
     while arg and arg[i] do
         local a = arg[i]
         if a == "--dev" or a == "--out" or a == "--once" or a == "--map" or a == "--cfg"
-            or a == "--last" then
+            or a == "--last" or a == "--sensors" then
             opt[a:sub(3)] = arg[i + 1]
             i = i + 2
         else
@@ -281,11 +296,14 @@ local function read_last()
     return l
 end
 
+-- the learned sensors are read with the cfg (see "sensors" below)
+local LEARN, read_sensors = nil, nil
 local function refresh_cfg()
     local now = os.time()
     if cfg_read_at == nil or now - cfg_read_at >= 3 then
         CFG = read_cfg()
         LAST = read_last()
+        LEARN = read_sensors()
         cfg_read_at = now
     end
 end
@@ -325,24 +343,193 @@ local function last_json()
     return string.format(',"last":{"t":%d,%s}', LAST.t, table.concat(out, ","))
 end
 
+-- ------------------------------------------------------------------ sensors
+-- TPMS sensors that broadcast their own readings, as A lines from the
+-- library. NEAR = what was heard lately, by id (the sensor's address).
+local SENSOR_LIVE = 600     -- s: a learned sensor heard this recently is "there"
+local NEAR_SHOW = 600       -- s: how long a sensor stays on the Learn list
+local NEAR_MAX = 16
+local NEAR = {}
+local UNKNOWN = opt.dir .. "/unknown-tpms.log"
+-- the THACO box's factory limits: what "Default" means with no box
+local SENSOR_LIMITS = { low = 1.8, high = 3.2, temp = 75 }
+
+local function u32le(b, i) return b[i] + b[i + 1] * 256 + b[i + 2] * 65536 + b[i + 3] * 16777216 end
+local function s32le(b, i)
+    local v = u32le(b, i)
+    if v >= 2147483648 then v = v - 4294967296 end
+    return v
+end
+local function round2(x) return math.floor(x * 100 + 0.5) / 100 end
+
+-- AD structures -> { name, uuid = {[0x27A5] = true}, mfr = {bytes} }
+local function ad_parse(b)
+    local ad, i = { uuid = {} }, 1
+    while i <= #b do
+        local len = b[i]
+        if len == 0 or i + len > #b then break end
+        local t = b[i + 1]
+        if t == 0x08 or t == 0x09 then
+            local c = {}
+            for j = i + 2, i + len do c[#c + 1] = string.char(b[j]) end
+            ad.name = table.concat(c)
+        elseif t == 0x02 or t == 0x03 then
+            for j = i + 2, i + len - 1, 2 do ad.uuid[b[j] + b[j + 1] * 256] = true end
+        elseif t == 0xFF then
+            local m = {}
+            for j = i + 2, i + len do m[#m + 1] = b[j] end
+            ad.mfr = m
+        end
+        i = i + len + 1
+    end
+    return ad
+end
+
+-- One entry per brand: match the advertising data, decode it. Only formats
+-- that are published with a real capture; ../decoder.py has the same.
+local BRANDS = {
+    -- ZEEPIN / TP630 and the many sensors sold as "BLE TPMS": manufacturer
+    -- data 00 01, sensor number 80..83, an id, pressure in Pa (u32 LE),
+    -- temperature in 0.01 C (s32 LE), battery %, alarm (00 = ok).
+    -- github.com/ra6070/BLE-TPMS; Theengs decoder "TPMS".
+    { name = "TP630",
+      match = function(ad) local m = ad.mfr; return m and #m == 18 and m[1] == 0x00 and m[2] == 0x01 end,
+      decode = function(ad)
+          local m = ad.mfr
+          return { p = round2(u32le(m, 9) / 100000), temp = round2(s32le(m, 13) / 100),
+                   batt = m[17], alarm = m[18] ~= 0,
+                   slot = (m[3] >= 0x80 and m[3] <= 0x83) and (m[3] - 0x7F) or nil }
+      end },
+    -- "BR", service 0x27A5: status (bit 7 = no pressure), battery in 0.1 V,
+    -- temperature C, absolute pressure in 0.1 psi (big endian), a check we
+    -- cannot verify. github.com/andi38/TPMS (its example: 26.1 psi absolute
+    -- is 11.6 psi on the gauge, so 14.5 is taken off).
+    { name = "BR",
+      match = function(ad) local m = ad.mfr; return m and #m == 7 and (ad.name == "BR" or ad.uuid[0x27A5]) end,
+      decode = function(ad)
+          local m = ad.mfr
+          local psi = (m[4] * 256 + m[5]) / 10 - 14.5
+          local t = m[3]
+          if t >= 128 then t = t - 256 end
+          return { p = round2(math.max(psi, 0) * 0.0689476), temp = t, volt = m[2] / 10,
+                   alarm = bit(m[1], 7) }
+      end },
+}
+
+local function near_put(id, e)
+    NEAR[id] = e
+    local n, oldest, oid = 0, nil, nil
+    for k, v in pairs(NEAR) do
+        n = n + 1
+        if not oldest or v.at < oldest then oldest, oid = v.at, k end
+    end
+    if n > NEAR_MAX then NEAR[oid] = nil end
+end
+
+local function sensor_line(rest)
+    local id, rssi, hex = rest:match("^(%x+) (%-?%d+) (%x*)$")
+    if not id or #id ~= 12 or #hex % 2 ~= 0 then return false end
+    id = id:lower()
+    local ad, e = ad_parse(hex_bytes(hex)), nil
+    for _, b in ipairs(BRANDS) do
+        if b.match(ad) then e = b.decode(ad); e.brand = b.name; break end
+    end
+    if not e then
+        -- the library thought it a sensor, no decoder knows it: keep it
+        if not opt.once then append(UNKNOWN, 64 * 1024, string.format("%.1f %s %s %s", uptime(), id, rssi, hex)) end
+        e = { brand = "?" }
+    end
+    e.rssi = tonumber(rssi)
+    e.at = uptime()
+    near_put(id, e)
+    return true
+end
+
+-- wheel -> sensor id, or nil when nothing is learned. A damaged file means
+-- "nothing learned", never half a set.
+read_sensors = function()
+    local f = opt.sensors and io.open(opt.sensors, "r")
+    if not f then return nil end
+    local line = f:read("*l") or ""
+    f:close()
+    local w, l, seen, any, n = {}, {}, {}, false, 0
+    for t in line:gmatch("%S+") do w[#w + 1] = t end
+    if #w ~= 8 then return nil end
+    for i = 1, 8, 2 do
+        local k, v = w[i], w[i + 1]
+        if not ALARM_BIT[k] or l[k] ~= nil then return nil end
+        if v == "-" then
+            l[k] = false
+        elseif #v == 12 and v:match("^%x+$") and not seen[v:lower()] then
+            v = v:lower()
+            l[k], seen[v], any = v, true, true
+        else
+            return nil
+        end
+        n = n + 1
+    end
+    if n ~= 4 or not any then return nil end
+    return l
+end
+
+-- ,"near":[...] newest-heard sensors first, or nothing
+local function near_json(now)
+    local list = {}
+    for id, e in pairs(NEAR) do
+        if now - e.at <= NEAR_SHOW then list[#list + 1] = { id = id, e = e } end
+    end
+    if #list == 0 then return "" end
+    table.sort(list, function(a, b) return (a.e.rssi or -999) > (b.e.rssi or -999) end)
+    local wheel = {}
+    if LEARN then for _, k in ipairs(TYRES) do if LEARN[k] then wheel[LEARN[k]] = k end end end
+    local out = {}
+    for _, x in ipairs(list) do
+        local e = x.e
+        out[#out + 1] = string.format(
+            '{"id":"%s","brand":"%s","p":%s,"temp":%s,"batt":%s,"volt":%s,"alarm":%s,"rssi":%s,"age":%s,"slot":%s,"wheel":%s}',
+            x.id, e.brand, num(e.p), num(e.temp), num(e.batt), num(e.volt), bool(e.alarm), num(e.rssi),
+            num(math.floor((now - e.at) + 0.5)), num(e.slot), wheel[x.id] and ('"' .. wheel[x.id] .. '"') or "null")
+    end
+    return ',"near":[' .. table.concat(out, ",") .. "]"
+end
+
 local function to_json()
     refresh_map()
     refresh_cfg()
+    local now = uptime()
+    local tyres, limits, extra = S.tyres, S.limits, ""
+    local connected = S.bridge == "up" and S.have_frame
+    local age = S.have_frame and S.age or nil
+    if LEARN then
+        local newest = nil
+        tyres = {}
+        for _, k in ipairs(TYRES) do
+            local e = LEARN[k] and NEAR[LEARN[k]]
+            if e and e.brand ~= "?" then
+                tyres[k] = { p = e.p, temp = e.temp, batt = e.batt, alarm = e.alarm and true or false }
+                if not newest or e.at > newest then newest = e.at end
+            else
+                tyres[k] = { p = nil, temp = nil, batt = nil, alarm = false }
+            end
+        end
+        age = newest and math.floor((now - newest) * 10 + 0.5) / 10 or nil
+        connected = age ~= nil and age <= SENSOR_LIVE
+        if limits.low == nil and limits.high == nil and limits.temp == nil then limits = SENSOR_LIMITS end
+        extra = ',"src":"sensors"'
+    end
     local parts = {}
     for _, k in ipairs(TYRES) do
-        local t = S.tyres[MAP[k]]
+        local t = tyres[MAP[k]]
         parts[#parts + 1] = string.format('"%s":{"p":%s,"temp":%s,"batt":%s,"alarm":%s}',
             k, num(t.p), num(t.temp), num(t.batt), t.alarm and "true" or "false")
     end
-    local connected = S.bridge == "up" and S.have_frame
-    local age = S.have_frame and S.age or nil
     return string.format(
-        '{"connected":%s,"age":%s,"tyres":{%s},"limits":{"low":%s,"high":%s,"temp":%s},"cfg":{"low":%s,"high":%s,"temp":%s,"home":%s,"notify":%s%s},"bridge":"%s","rssi":%s,"map":"%s %s %s %s","seq":%d%s}',
+        '{"connected":%s,"age":%s,"tyres":{%s},"limits":{"low":%s,"high":%s,"temp":%s},"cfg":{"low":%s,"high":%s,"temp":%s,"home":%s,"notify":%s%s},"bridge":"%s","rssi":%s,"map":"%s %s %s %s","seq":%d%s%s%s}',
         connected and "true" or "false", num(age), table.concat(parts, ","),
-        num(S.limits.low), num(S.limits.high), num(S.limits.temp),
+        num(limits.low), num(limits.high), num(limits.temp),
         num(CFG.low), num(CFG.high), num(CFG.temp), bool(CFG.home), bool(CFG.notify), choices_json(),
         S.bridge, num(S.rssi),
-        MAP.fl, MAP.fr, MAP.rl, MAP.rr, S.seq, last_json())
+        MAP.fl, MAP.fr, MAP.rl, MAP.rr, S.seq, last_json(), extra, near_json(now))
 end
 
 -- Write via a temp file and rename, so the HMI never reads half a file.
@@ -386,6 +573,8 @@ local function process_line(line)
         rssi = tonumber(rssi)
         S.rssi = (rssi and rssi ~= 0) and rssi or nil
         return true
+    elseif tag == "A" then
+        return sensor_line(rest)
     elseif tag == "I" then
         log("bridge: " .. rest)
         return false

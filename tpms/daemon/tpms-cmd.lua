@@ -24,6 +24,10 @@ the loopback interface:
                           has the real time), so the next start can show them
   GET /log?m=TEXT         one line from tpms.js into /tmp/tpms/hmi.log (which
                           way its data comes in), capped at 16 kB
+  GET /learn?w=fl&id=80eaca108a78
+                          a broadcasting sensor (its address) is at that wheel;
+                          it leaves any other wheel it was at. id=- frees the
+                          wheel. GET /learn?clear=1 forgets them all.
 
 It runs once per connection under BusyBox tcpsvd, listening on 127.0.0.1 only:
 
@@ -39,12 +43,13 @@ tpmsd.lua reads. Plain Lua 5.1.
 
 local opt = { map = "/data_persist/tpms/map", cfg = "/data_persist/tpms/cfg", request = nil,
               data = "/tmp/tpms/data.json", log = "/tmp/tpms/hmi.log",
-              last = "/data_persist/tpms/last" }
+              last = "/data_persist/tpms/last", sensors = "/data_persist/tpms/sensors" }
 do
     local i = 1
     while arg and arg[i] do
         if (arg[i] == "--map" or arg[i] == "--cfg" or arg[i] == "--request"
-            or arg[i] == "--data" or arg[i] == "--log" or arg[i] == "--last") and arg[i + 1] then
+            or arg[i] == "--data" or arg[i] == "--log" or arg[i] == "--last"
+            or arg[i] == "--sensors") and arg[i + 1] then
             opt[arg[i]:sub(3)] = arg[i + 1]
             i = i + 2
         else
@@ -229,6 +234,52 @@ local function handle_last(query)
     return 200, line
 end
 
+-- Which broadcasting sensor is at each wheel: one line
+-- "fl <id> fr <id> rl <id> rr <id>", "-" for none, read by tpmsd.lua. An id
+-- is the sensor's address, 12 hex digits. One sensor at one wheel at most.
+local function read_sensors()
+    local l = { fl = "-", fr = "-", rl = "-", rr = "-" }
+    local f = io.open(opt.sensors, "r")
+    if not f then return l end
+    local line = f:read("*l") or ""
+    f:close()
+    local w, got = {}, {}
+    for t in line:gmatch("%S+") do w[#w + 1] = t end
+    if #w ~= 8 then return l end
+    for i = 1, 8, 2 do
+        local k, v = w[i], w[i + 1]
+        if not VALID[k] or got[k] then return l end
+        if v ~= "-" and not (#v == 12 and v:match("^%x+$")) then return l end
+        got[k] = v:lower()
+    end
+    return got
+end
+
+local function handle_learn(query)
+    local got = {}
+    for k, v in query:gmatch("([%a]+)=([^&]*)") do
+        if got[k] then return 400, "bad request" end
+        got[k] = v
+    end
+    local l
+    if got.clear == "1" and not got.w then
+        l = { fl = "-", fr = "-", rl = "-", rr = "-" }
+    else
+        local w, id = got.w, got.id
+        if not (w and VALID[w] and id) then return 400, "bad request" end
+        if id ~= "-" and not (#id == 12 and id:match("^%x+$")) then return 400, "bad id" end
+        id = id:lower()
+        l = read_sensors()
+        if id ~= "-" then
+            for _, k in ipairs(TYRES) do if l[k] == id then l[k] = "-" end end
+        end
+        l[w] = id
+    end
+    local line = string.format("fl %s fr %s rl %s rr %s", l.fl, l.fr, l.rl, l.rr)
+    if not write_file(opt.sensors, line .. "\n") then return 500, "cannot save" end
+    return 200, line
+end
+
 -- One request line -> status code, body and (optionally) its content type.
 local function handle(line)
     local path = line and line:match("^GET (%S+)")
@@ -242,6 +293,7 @@ local function handle(line)
     end
     if base == "/log" then return hmi_log(query) end
     if base == "/last" then return handle_last(query) end
+    if base == "/learn" then return handle_learn(query) end
     local cfgq = path:match("^/cfg%?(.*)$")
     if cfgq then return handle_cfg(cfgq) end
     -- a whole map at once: Cancel on the screen puts back the one a round

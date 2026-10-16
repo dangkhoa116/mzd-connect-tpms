@@ -15,13 +15,13 @@ import lupa.lua51 as lua51
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-from decoder import Decoder, frame  # noqa: E402
+from decoder import Decoder, decode_adv, frame  # noqa: E402
 
 SCRIPT = os.path.join(HERE, "tpmsd.lua")
 CMD = os.path.join(HERE, "tpms-cmd.lua")
 
 
-def run_lua(lines, map_file=None, cfg_file=None, last_file=None):
+def run_lua(lines, map_file=None, cfg_file=None, last_file=None, sensors_file=None):
     """tpmsd.lua --once <file> -> parsed JSON."""
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, newline="\n") as f:
         f.write("\n".join(lines) + "\n")
@@ -34,6 +34,7 @@ def run_lua(lines, map_file=None, cfg_file=None, last_file=None):
         args += ["--map", (map_file or os.path.join(tempfile.gettempdir(), "no-such-tpms-map")).replace("\\", "/")]
         args += ["--cfg", (cfg_file or os.path.join(tempfile.gettempdir(), "no-such-tpms-cfg")).replace("\\", "/")]
         args += ["--last", (last_file or os.path.join(tempfile.gettempdir(), "no-such-tpms-last")).replace("\\", "/")]
+        args += ["--sensors", (sensors_file or os.path.join(tempfile.gettempdir(), "no-such-tpms-sensors")).replace("\\", "/")]
         rt.execute("arg = {...}", *args)
         with open(SCRIPT, encoding="utf-8") as s:
             rt.execute(s.read())
@@ -370,6 +371,108 @@ def real_tests():
     failed += not ok
     return failed
 
+# Broadcasting sensors (no box): the library's A lines.
+TP630 = ("80eaca108a78", "02010613ff000180eaca108a7870820300e60a00005b00")    # 2.3 bar, 27.9 C, 91 %
+BR = ("112233445566", "0303a5270308425208ff281d130105a376")                     # 11.6 psi, 19 C, 2.9 V
+UNKNOWN = ("aabbccddee02", "050954504d53")                                     # named TPMS, nothing else
+
+
+def a_line(dev, rssi):
+    return "A %s %d %s" % (dev[0].upper(), rssi, dev[1])
+
+
+def sensor_tests():
+    failed = 0
+    d = tempfile.mkdtemp()
+    sf, m = os.path.join(d, "sensors"), os.path.join(d, "map")
+
+    def check(name, ok, detail=""):
+        nonlocal failed
+        print("%-22s %s%s" % (name, "ok" if ok else "FAIL", "" if ok else "  " + repr(detail)))
+        failed += not ok
+
+    lines = ["H scan -1 0", a_line(TP630, -71), a_line(BR, -66), a_line(UNKNOWN, -80),
+             "A 80eaca108a -71 0201", "A zz 1 00"]
+    got = run_lua(lines)
+    near = {n["id"]: n for n in got.get("near", [])}
+    check("near: three sensors", sorted(near) == sorted([TP630[0], BR[0], UNKNOWN[0]]), got.get("near"))
+    check("near: loudest first", [n["id"] for n in got.get("near", [])][:1] == [BR[0]], got.get("near"))
+    for dev in (TP630, BR):
+        brand, ref = decode_adv(bytes.fromhex(dev[1]))
+        n = near.get(dev[0], {})
+        ok = n.get("brand") == brand and all(n.get(k) == v for k, v in ref.items())
+        check("near: " + brand + " as decoder.py", ok, (n, ref))
+    check("near: unknown kept", near.get(UNKNOWN[0], {}).get("brand") == "?"
+          and near[UNKNOWN[0]]["p"] is None, near.get(UNKNOWN[0]))
+    check("near: rssi, age, wheel", near[TP630[0]]["rssi"] == -71 and near[TP630[0]]["age"] == 0
+          and near[TP630[0]]["wheel"] is None and near[TP630[0]]["slot"] == 1, near[TP630[0]])
+    check("nothing learned: box", "src" not in got and got["connected"] is False
+          and got["tyres"]["fl"]["p"] is None and got["limits"]["low"] is None, got)
+
+    with open(sf, "w", newline="\n") as f:
+        f.write("fl 80EACA108A78 fr - rl - rr 112233445566\n")
+    got = run_lua(lines, sensors_file=sf)
+    t = got["tyres"]
+    check("learned: src sensors", got.get("src") == "sensors" and got["connected"] is True
+          and got["age"] == 0, got)
+    check("learned: fl from TP630", t["fl"] == {"p": 2.3, "temp": 27.9, "batt": 91, "alarm": False}, t["fl"])
+    check("learned: rr from BR", t["rr"] == {"p": 0.8, "temp": 19, "batt": None, "alarm": False}, t["rr"])
+    check("learned: fr, rl empty", t["fr"]["p"] is None and t["rl"]["p"] is None, t)
+    check("learned: box defaults", got["limits"] == {"low": 1.8, "high": 3.2, "temp": 75}, got["limits"])
+    near = {n["id"]: n for n in got.get("near", [])}
+    check("learned: wheels on near", near[TP630[0]]["wheel"] == "fl" and near[BR[0]]["wheel"] == "rr"
+          and near[UNKNOWN[0]]["wheel"] is None, got.get("near"))
+    got = run_lua(["H scan -1 0"], sensors_file=sf)
+    check("learned, none heard", got.get("src") == "sensors" and got["connected"] is False
+          and got["age"] is None and got["tyres"]["fl"]["p"] is None, got)
+    got = run_lua(lines + ["F 55AA9723122A5000"], sensors_file=sf)
+    check("box limits win", got["limits"] == {"low": 1.8, "high": 4.2, "temp": 80}, got["limits"])
+    with open(m, "w", newline="\n") as f:
+        f.write("rr fr rl fl\n")
+    got = run_lua(lines, sensors_file=sf, map_file=m)
+    check("rotation applies", got["tyres"]["fl"]["p"] == 0.8 and got["tyres"]["rr"]["p"] == 2.3, got["tyres"])
+
+    for bad in ("fl 80eaca108a78 fr 80eaca108a78 rl - rr -\n",     # one sensor twice
+                "fl 80eaca108a78 fr - rl -\n",                       # a wheel missing
+                "fl 80eaca108a7g fr - rl - rr -\n",                  # not hex
+                "fl - fr - rl - rr -\n",                             # nothing in it
+                "fl 80eaca108a78 fl - rl - rr -\n"):                 # a wheel twice
+        with open(sf, "w", newline="\n") as f:
+            f.write(bad)
+        got = run_lua(lines, sensors_file=sf)
+        check("damaged ignored", "src" not in got, (bad, got.get("src")))
+
+    many = ["A %012x -%d 02010613ff00018000000000%02x70820300e60a00005b00" % (0x100000 + i, 50 + i, i)
+            for i in range(20)]
+    got = run_lua(many)
+    check("near: at most 16", len(got.get("near", [])) == 16, len(got.get("near", [])))
+
+    # tpms-cmd.lua /learn writes what the daemon reads
+    os.remove(sf)
+    ex = ("--sensors", sf)
+    code, body = run_cmd(m, "GET /learn?w=fl&id=80EACA108A78 HTTP/1.1", extra=ex)
+    check("learn fl", code == 200 and body == "fl 80eaca108a78 fr - rl - rr -"
+          and open(sf).read() == body + "\n", (code, body))
+    code, body = run_cmd(m, "GET /learn?w=rr&id=112233445566 HTTP/1.1", extra=ex)
+    check("learn rr", code == 200 and body == "fl 80eaca108a78 fr - rl - rr 112233445566", body)
+    got = run_lua(lines, sensors_file=sf)
+    check("daemon reads it", got.get("src") == "sensors" and got["tyres"]["rr"]["p"] == 0.8, got.get("tyres"))
+    code, body = run_cmd(m, "GET /learn?w=fr&id=80eaca108a78 HTTP/1.1", extra=ex)
+    check("a sensor moves", code == 200 and body == "fl - fr 80eaca108a78 rl - rr 112233445566", body)
+    code, body = run_cmd(m, "GET /learn?w=rr&id=- HTTP/1.1", extra=ex)
+    check("a wheel freed", code == 200 and body == "fl - fr 80eaca108a78 rl - rr -", body)
+    for q in ("/learn?w=xx&id=80eaca108a78", "/learn?w=fl&id=80eaca108a7", "/learn?w=fl&id=80eaca108a7g",
+              "/learn?w=fl", "/learn?w=fl&id=-&w=fr", "/learn?clear=2"):
+        code, body = run_cmd(m, "GET %s HTTP/1.1" % q, extra=ex)
+        check("learn: bad request", code == 400 and open(sf).read() == "fl - fr 80eaca108a78 rl - rr -\n",
+              (q, code, body))
+    code, body = run_cmd(m, "GET /learn?clear=1 HTTP/1.1", extra=ex)
+    check("learn: forget all", code == 200 and body == "fl - fr - rl - rr -", body)
+    got = run_lua(lines, sensors_file=sf)
+    check("forgotten: box again", "src" not in got, got.get("src"))
+    check("map untouched", not os.path.exists(m) or open(m).read() == "rr fr rl fl\n")
+    return failed
+
 
 def main():
     failed = 0
@@ -406,6 +509,7 @@ def main():
     failed += data_tests()
     failed += map_tests()
     failed += last_tests()
+    failed += sensor_tests()
 
     print("FAILED %d" % failed if failed else "all tests passed")
     return 1 if failed else 0

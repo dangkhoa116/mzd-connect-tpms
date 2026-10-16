@@ -65,6 +65,55 @@ class Decoder:
         return json.dumps(self.to_dict(now), separators=(",", ":"))
 
 
+# ------------------------------------------------- sensors that broadcast
+# No box: the sensor's own advertising data (the library's A lines). The
+# daemon (tpmsd.lua BRANDS) must decode these exactly the same way.
+
+def ad_parse(b):
+    """advertising data -> {"name", "uuid": set of 16-bit, "mfr": bytes}"""
+    ad, i = {"name": None, "uuid": set(), "mfr": None}, 0
+    while i < len(b):
+        n = b[i]
+        if n == 0 or i + 1 + n > len(b):
+            break
+        t, v = b[i + 1], b[i + 2:i + 1 + n]
+        if t in (0x08, 0x09):
+            ad["name"] = v.decode("latin-1")
+        elif t in (0x02, 0x03):
+            for j in range(0, len(v) - 1, 2):
+                ad["uuid"].add(v[j] | v[j + 1] << 8)
+        elif t == 0xFF:
+            ad["mfr"] = v
+        i += n + 1
+    return ad
+
+
+def _r2(x):
+    import math
+    return math.floor(x * 100 + 0.5) / 100
+
+
+def decode_adv(data):
+    """advertising data (bytes) -> (brand, readings); ("?", {}) if no
+    decoder knows it."""
+    ad = ad_parse(bytes(data))
+    m = ad["mfr"]
+    # ZEEPIN / TP630 ("BLE TPMS"): 00 01, sensor 80..83, id, Pa u32 LE,
+    # 0.01 C s32 LE, battery %, alarm
+    if m is not None and len(m) == 18 and m[0] == 0x00 and m[1] == 0x01:
+        temp = int.from_bytes(m[12:16], "little", signed=True)
+        return "TP630", {"p": _r2(int.from_bytes(m[8:12], "little") / 100000), "temp": _r2(temp / 100),
+                         "batt": m[16], "alarm": m[17] != 0,
+                         "slot": m[2] - 0x7F if 0x80 <= m[2] <= 0x83 else None}
+    # "BR", service 0x27A5: status, 0.1 V, C, 0.1 psi absolute (BE), check
+    if m is not None and len(m) == 7 and (ad["name"] == "BR" or 0x27A5 in ad["uuid"]):
+        t = m[2] - 256 if m[2] >= 128 else m[2]
+        psi = (m[3] << 8 | m[4]) / 10 - 14.5
+        return "BR", {"p": _r2(max(psi, 0) * 0.0689476), "temp": t, "volt": m[1] / 10,
+                      "alarm": bool(m[0] & 0x80)}
+    return "?", {}
+
+
 def frame(text):
     """'55 AA 00 11 17 17 16 17' -> bytes"""
     return bytes.fromhex(text.replace(" ", ""))
@@ -98,4 +147,10 @@ if __name__ == "__main__":
     assert [e.tyres[k]["temp"] for k in TYRES] == [30, None, 29, 0]          # rr: a real 0 degC
     assert d.feed(frame("12 34")) is None
     assert d.to_dict(now=10)["age"] == 5.0
+    # broadcasting sensors (the published examples, the TP630 at 2.3 bar)
+    b, r = decode_adv(bytes.fromhex("02010613ff000180eaca108a7870820300e60a00005b00"))
+    assert b == "TP630" and r == {"p": 2.3, "temp": 27.9, "batt": 91, "alarm": False, "slot": 1}, r
+    b, r = decode_adv(bytes.fromhex("0303a5270308425208ff281d130105a376"))
+    assert b == "BR" and r == {"p": 0.8, "temp": 19, "volt": 2.9, "alarm": False}, r   # 11.6 psi
+    assert decode_adv(bytes.fromhex("050954504d53"))[0] == "?"                        # name "TPMS" only
     print("decoder self-test OK")
