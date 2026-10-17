@@ -14,6 +14,8 @@
     font-size: 40px; line-height: 62px; white-space: nowrap; overflow: hidden;
 }
 .tpmsTitle.tpmsShow, .tpmsView.tpmsShow, .tpmsPanel.tpmsShow, .tpmsHome.tpmsShow, .tpmsBack.tpmsShow { display: block; }
+/* under an open Settings, which covers it: not drawn at all (tpms.js nat.covered) */
+.tpmsView.tpmsShow.tpmsUnder { display: none; }
 
 /* ---- Back arc for a screen opened from Home (which has none): the stock
  * LeftBtnCtrl box, under the view's left edge; tpms.js sets the image */
@@ -78,7 +80,7 @@
  * render), so the four tyres read instantly; the alarm glow takes over red */
 .tpmsXr .tpmsGlow.tpmsOff { opacity: 0.34; }
 /* A tyre with a problem lights up amber over its whole outline (measured on
- * each render: VIEWS[view].tyre in tpms.js), pulsing with the glow behind it.
+ * each render: VIEWS[view].tyre in tpms.js), over the pulsing glow behind it.
  * X-RAY ONLY, and back to x-ray only since 9 Oct 2026: it needs the dark
  * tyre underneath to read. The simple car stopped drawing its tyres that day
  * (a real car shows paint from above, not rubber), and amber at 0.62 over red
@@ -86,11 +88,13 @@
  * skin uses the bright wheel spot below instead, which does stand out on
  * paint. Each skin gets the marker its own picture can carry. */
 .tpmsTyre { position: absolute; display: none; }
+/* Steady, with a plain 2px edge: it used to pulse with a 12px blurred
+ * box-shadow, four times over, and the car's Presto (no GPU, a 2012
+ * Cortex-A9) recomputed that blur every frame - with an alarm on all tyres
+ * the screen stalled (17 Oct 2026). The glow behind (a PNG) still pulses. */
 .tpmsXr .tpmsTyre.tpmsBad {
     display: block; background: rgba(255, 168, 0, 0.62);
-    box-shadow: 0 0 12px 4px rgba(255, 150, 0, 0.75);
-    -o-animation: tpmsTyreGlow 0.8s ease-in-out infinite alternate both;
-    animation: tpmsTyreGlow 0.8s ease-in-out infinite alternate both;
+    border: 2px solid rgba(255, 196, 64, 0.95); margin: -2px 0 0 -2px;
 }
 .tpmsXr .tpmsWheel.tpmsBad { background: none; -o-animation: none; animation: none; }
 
@@ -357,8 +361,6 @@
 @keyframes tpmsBreath { from { opacity: 0.45; transform: scale(0.9); } to { opacity: 1; transform: scale(1.05); } }
 @-o-keyframes tpmsAlarm { from { opacity: 0.5; -o-transform: scale(0.85); } to { opacity: 1; -o-transform: scale(1.2); } }
 @keyframes tpmsAlarm { from { opacity: 0.5; transform: scale(0.85); } to { opacity: 1; transform: scale(1.2); } }
-@-o-keyframes tpmsTyreGlow { from { opacity: 0.35; } to { opacity: 1; } }
-@keyframes tpmsTyreGlow { from { opacity: 0.35; } to { opacity: 1; } }
 @-o-keyframes tpmsSpin { from { -o-transform: rotate(0deg); } to { -o-transform: rotate(360deg); } }
 @keyframes tpmsSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 @-o-keyframes tpmsFlash { 0% { color: #ffffff; -o-transform: scale(1.1); } 100% { -o-transform: scale(1); } }

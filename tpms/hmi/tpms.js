@@ -1488,11 +1488,20 @@
         natBuild("main", 0, 0);
         if (page && page !== "main") { natGo(page, nat.list, true); }
         // from the tyre screen: it fades out, Settings in (see "motion");
-        // it stays faded until Settings covers it
+        // it stays faded until Settings covers it, and then it is not drawn
+        // at all (nat.covered): an alarm's pulsing glows went on being painted
+        // under the opaque Settings, and on the car's Presto that made the
+        // whole screen stall (17 Oct 2026)
         if (onScreen()) {
             fxRun(L, "Transitions_fadeIn_200_200", 400);
             var n = tyreNodes();
-            for (var i = 0; i < n.length; i++) { if (n[i] !== el.title) { fxRun(n[i], "Transitions_fadeOut_0_300", 450); } }
+            for (var i = 0; i < n.length; i++) {
+                if (n[i] === el.title) { continue; }
+                fxRun(n[i], "Transitions_fadeOut_0_300", 450,
+                      n[i] === el.view ? function () { if (nat.layer) { nat.covered = true; render(); } } : null);
+            }
+        } else {
+            nat.covered = true;
         }
     }
     // The stepper's - and + show all the time (tpms.css) and step on the
@@ -1551,6 +1560,7 @@
             fxEnd(layer);
             gone();
         }
+        if (nat.covered) { nat.covered = false; render(); }   // drawn again, under its fade-in
     }
 
     // Settings, on the car's controls if they are all there, else the panel.
@@ -2004,7 +2014,8 @@
         scanTo(!ok);
         var vis = onScreen();
         el.view.className = "tpmsView" + (vis ? " tpmsShow" : "") + (ok ? "" : " tpmsWait") +
-                            ((SKIN === "xray") ? " tpmsXr" : "") + (prefsKnown() ? "" : " tpmsPrefWait");
+                            ((SKIN === "xray") ? " tpmsXr" : "") + (prefsKnown() ? "" : " tpmsPrefWait") +
+                            (nat.covered ? " tpmsUnder" : "");
         // the title waits for the saved language too (the status bar keeps its own until then)
         el.title.className = "tpmsTitle" + ((vis && prefsKnown()) ? " tpmsShow" : "");
         el.back.className = "tpmsBack" + ((fromHome() && vis) ? " tpmsShow" : "");
