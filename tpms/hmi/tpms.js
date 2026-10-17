@@ -1921,9 +1921,31 @@
     }
     function rotationLast(last, d) {
         if (!last) { return last; }
-        return { t: last.t, tyres: remapTyres(last.tyres, last.map || (d && d.map), rotationTarget()) };
+        // after the daemon echoes a rotation there is no target any more, but
+        // readings kept under an older map still need moving to the current one
+        var to = rotationTarget() || validMap(d && d.map);
+        return { t: last.t, tyres: remapTyres(last.tyres, last.map || (d && d.map), to) };
+    }
+    // A rotation saved while nothing is live (the usual case in a workshop):
+    // keepLive cannot re-save the last readings, so move them here, both this
+    // start's and the daemon's copy, which is kept by position with no map.
+    function rotationKeepLast(target) {
+        var d = state.data, last = lastSeen(d);
+        if (!last || fresh(d) || !validMap(target)) { return; }
+        var from = state.live ? state.live.map : rot.from;
+        if (!validMap(from) || from === target) { return; }
+        var tyres = remapTyres(last.tyres, from, target), q = "";
+        for (var i = 0; i < TYRES.length; i++) {
+            var t = tyres[TYRES[i]] || {};
+            q += "&" + TYRES[i] + "=" + ((typeof t.p === "number") ? t.p.toFixed(1) : "-") + "," +
+                 ((typeof t.temp === "number") ? String(Math.round(t.temp)) : "-");
+        }
+        state.live = { t: last.t, tyres: tyres, map: target };
+        saved.map = target;
+        cmdSend("last?t=" + Math.floor(last.t / 1000) + q, function () { /* best effort */ });
     }
     function rotationFinish(target, message) {
+        if (rot.from) { rotationKeepLast(target); }
         clearTimeout(rot.timer);
         rot.saving = rot.uncertain = false;
         rot.cancel = null;
