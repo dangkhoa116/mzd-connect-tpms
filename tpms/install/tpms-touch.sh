@@ -44,7 +44,10 @@ STAGE=/jci/scripts/stage_wifi.sh
 DIR=/data_persist/tpms
 WSIG="TPMS bds wrapper, production"
 TSIG="tpms-v3 trial wrapper"
-T="TPMS"
+# The version in a tpms.js (var TPMS_VERSION = "x.y.z"), empty if none.
+ver() { sed -n 's/^ *var TPMS_VERSION = "\([0-9.]*\)";.*/\1/p' "$1" 2>/dev/null | head -n 1; }
+KV=`ver "$HERE/tpms-kit/hmi/tpms.js"`
+T="TPMS${KV:+ $KV}"
 
 # Log to the USB when it will take a write; otherwise wherever stdout goes.
 mount -o rw,remount "$HERE" 2>/dev/null || true
@@ -131,7 +134,8 @@ sync
 # ------------------------------------------------------------- the status
 if grep -q "$WSIG" "$BDS" 2>/dev/null; then
     STATE=installed
-    ST="DA CAI / INSTALLED"
+    IV=`ver "$DIR/hmi/tpms.js"`
+    ST="DA CAI / INSTALLED${IV:+ $IV}"
     [ -f "$DIR/bds-off" ] && ST="$ST\nDANG TAT / switched OFF: `head -n 1 "$DIR/bds-off" 2>/dev/null`"
     TY=`sh "$HERE/tpms-v3.sh" 2>/dev/null | grep "tyres :" | head -n 1 | sed 's/^ *tyres : *//'`
     [ -n "$TY" ] && ST="$ST\n$TY"

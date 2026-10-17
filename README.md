@@ -85,6 +85,14 @@ ASH="busybox sh" sh tpms/v3/dry_run.sh                    # as root: tpms-v3.sh 
 Do not run `test_install.py` under a full Linux BusyBox. Its own `mount`
 applet ignores the stub and remounts your root read-only. Use `BUSYBOX=none`.
 
+## Version
+
+`tpms/VERSION` holds the version (x.y.z), and each release is tagged `vx.y.z`.
+The car shows it in Settings > About, and the touch installer shows the
+stick's version in its title and the installed one in its status line. To bump
+it, change `tpms/VERSION` and `TPMS_VERSION` in `tpms/hmi/tpms.js` together:
+`build-kit.py` refuses a kit where they differ.
+
 ## License
 
 MIT, © 2026 Dang Khoa (dangkhoa116). Mazda, Mazda Connect and CX-5 are
@@ -109,6 +117,10 @@ tự đọc bộ thu.
    30 giây, rồi nổ máy lại.
 
 **Gỡ:** cắm USB, chọn **TPMS → GO BO**, xe cũng tự khởi động lại.
+
+**Phiên bản:** ghi trong `tpms/VERSION`, mỗi bản có tag `vx.y.z`. Trên xe xem ở
+Settings > Thông tin. Hộp thoại cài hiện bản trên USB ở tiêu đề và bản đang cài
+ở dòng trạng thái.
 
 **An toàn:** wrapper tự tắt sau 3 lần khởi động lỗi liên tiếp nên xe không bị
 bootloop. Mọi thay đổi đều có bản sao lưu và gỡ ra được. Không dùng MZD-AIO

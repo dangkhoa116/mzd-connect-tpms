@@ -158,12 +158,28 @@ def copy(src, dst):
         f.write(data)
 
 
+def version():
+    """tpms/VERSION, and the error if tpms.js does not carry the same one."""
+    with open(os.path.join(TPMS, "VERSION")) as f:
+        v = f.read().strip()
+    with open(KIT_FILES["hmi/tpms.js"], encoding="utf-8") as f:
+        m = re.search(r'var TPMS_VERSION = "([^"]*)";', f.read())
+    if not re.match(r"^\d+\.\d+\.\d+$", v):
+        return v, "tpms/VERSION is %r, not x.y.z" % v
+    if not m or m.group(1) != v:
+        return v, "tpms.js TPMS_VERSION is %s, tpms/VERSION is %s" % (m and m.group(1), v)
+    return v, None
+
+
 def main():
     dest = sys.argv[1] if len(sys.argv) > 1 else os.path.join(TPMS, "dist")
     # Check everything first, so a bad file never leaves a half-built stick.
     errors = [e for name, src in list(ROOT_FILES.items()) + list(KIT_FILES.items())
               + [("install-patches.sh", LAUNCHER)]
               for e in [check(src, name)] if e]
+    ver, err = version()
+    if err:
+        errors.append(err)
     if errors:
         sys.exit("!! " + "\n!! ".join(errors) + "\nnothing written")
     os.makedirs(dest, exist_ok=True)
@@ -209,7 +225,7 @@ def main():
                 raise
             time.sleep(0.5)
     n = len(ROOT_FILES) + len(KIT_FILES)
-    print("kit written to %s (%d files)" % (dest, n))
+    print("kit %s written to %s (%d files)" % (ver, dest, n))
 
 
 if __name__ == "__main__":

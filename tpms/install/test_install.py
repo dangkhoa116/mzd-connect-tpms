@@ -17,6 +17,8 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TPMS = os.path.dirname(HERE)
+with open(os.path.join(TPMS, "VERSION")) as _f:
+    VERSION = _f.read().strip()
 KIT = {
     "tpms-boot.sh": os.path.join(HERE, "tpms-boot.sh"),
     "tpms-loader.js": os.path.join(HERE, "tpms-loader.js"),
@@ -562,6 +564,8 @@ def touch_tests(bds_ok):
           c.stublog())
     check("touch: the first screen shows the status",
           "CHUA CAI / not installed" in c.stublog(), c.stublog())
+    check("touch: ...under the stick's kit version",
+          "--title=TPMS %s " % VERSION in c.stublog(), c.stublog())
 
     # CAI DAT on a stock car: the same install as the terminal's.
     c = touch_car([0])
@@ -583,7 +587,7 @@ def touch_tests(bds_ok):
     c.write("dialog.seq", b"1\n")
     rc, out = trun(c)
     check("touch: an installed car shows INSTALLED and its tyres",
-          "DA CAI / INSTALLED" in c.stublog() and "FL 2.5" in c.stublog(), c.stublog())
+          "DA CAI / INSTALLED " + VERSION in c.stublog() and "FL 2.5" in c.stublog(), c.stublog())
     check("touch: GO BO puts the stock bds back",
           rc == 75 and c.read("jci/bds/bds") == STOCK_BDS, out + tlog(c))
     check("touch: ...and restarts too", c.stublog().count("SafeReboot") == 2, c.stublog())

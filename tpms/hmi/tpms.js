@@ -38,6 +38,10 @@
 (function () {
     "use strict";
 
+    // Equal to tpms/VERSION (build-kit.py refuses a kit where they differ);
+    // shown in Settings > About and on the touch installer's dialog.
+    var TPMS_VERSION = "0.9.0";
+
     // Set by the loader (tpms-loader.js) on the car; the defaults are the old
     // index.html layout.
     var BASE = window.TPMS_BASE || "addon/tpms/";
@@ -71,7 +75,7 @@
             cpHint: "Kéo ô lốp tới chỗ muốn đặt trên CarPlay",
             langName: "Tiếng Việt", unitRow: "Đơn vị áp suất", tunitRow: "Đơn vị nhiệt độ",
             skinRow: "Hình xe", viewRow: "Góc nhìn", langRow: "Ngôn ngữ", aboutRow: "Thông tin",
-            feedRow: "Nguồn dữ liệu", authorRow: "Tác giả", boxRow: "Bộ thu",
+            feedRow: "Nguồn dữ liệu", authorRow: "Tác giả", boxRow: "Bộ thu", versionRow: "Phiên bản",
             useBox: "Dùng mặc định", ownVal: "Giá trị", cpMoveRow: "Di chuyển ô lốp",
             defaults: "Đặt lại mặc định", resetAsk: "Đặt lại mọi cài đặt TPMS về mặc định?",
             yes: "Có", no: "Không", hide: "Ẩn nút"
@@ -99,7 +103,7 @@
             cpHint: "Drag the tyre box to where it should sit on CarPlay",
             langName: "English", unitRow: "Pressure unit", tunitRow: "Temperature unit",
             skinRow: "Car picture", viewRow: "View", langRow: "Language", aboutRow: "About",
-            feedRow: "Data feed", authorRow: "Author", boxRow: "Receiver",
+            feedRow: "Data feed", authorRow: "Author", boxRow: "Receiver", versionRow: "Version",
             useBox: "Use the default", ownVal: "Value", cpMoveRow: "Move the box",
             defaults: "Reset to defaults", resetAsk: "Reset all TPMS settings to their defaults?",
             yes: "Yes", no: "No", hide: "Hide buttons"
@@ -1363,6 +1367,8 @@
         } else if (page === "about") {
             p.title = T.aboutRow;
             p.items = [
+                { itemStyle: "style06", text1: T.versionRow, label1: TPMS_VERSION, labelWidth: "wide",
+                  appData: "none", hasCaret: false },
                 { itemStyle: "style06", text1: T.boxRow, label1: fresh(state.data) ? T.ok : T.noData.split(" (")[0],
                   label1Warning: !fresh(state.data), labelWidth: "wide2", appData: "none", hasCaret: false },
                 { itemStyle: "style06", text1: T.feedRow, label1: state.feed || "-", labelWidth: "wide",
