@@ -106,7 +106,7 @@ if mkdir -p "$SAVE" 2>/dev/null; then
         echo "--- the screen loader"; cat /data/integration/developer_mode_GuiConfig.js 2>&1
         echo "--- stage_wifi.sh"; cat "$STAGE" 2>&1
         echo "--- bds, first lines"; head -n 3 "$BDS" 2>&1
-        for s in route disabled bds-off bds-fails keep-logs; do
+        for s in route disabled bds-off bds-fails keep-logs cfg cfg.js; do
             [ -e "$DIR/$s" ] && echo "--- $s: `head -n 1 "$DIR/$s" 2>/dev/null`"
         done
         echo "--- processes"; ps 2>/dev/null | grep -E "bds|tpms|lua|tcpsvd|opera" | grep -v grep

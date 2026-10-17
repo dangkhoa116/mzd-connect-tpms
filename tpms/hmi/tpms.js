@@ -2303,6 +2303,25 @@
         watch();
     }
 
+    // The saved settings as the stock HMI gets its own from MMUI at every
+    // start: tpmsd.lua keeps cfg.js beside the cfg file, so they are here at
+    // once, not when the daemon and the loopback service are up (which is
+    // when data.json brings them, and the screen showed the defaults until
+    // then). Same file:// load as tpms.js itself; no query string on a
+    // file:// URL. Missing (a first start): data.json still brings them.
+    function savedLoad() {
+        var s = document.createElement("script");
+        window.TPMS_SAVED = function (c) {
+            window.TPMS_SAVED = null;
+            adoptCfg(c);
+            if (el.view) { render(); }
+        };
+        s.onerror = function () { if (s.parentNode) { s.parentNode.removeChild(s); } };
+        s.src = BASE + "../cfg.js";
+        (document.getElementsByTagName("head")[0] || document.documentElement).appendChild(s);
+    }
+
     cfgLoad();
+    savedLoad();
     start();
 })();

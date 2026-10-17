@@ -7,6 +7,7 @@ Runs tpmsd.lua --once on bridge lines and compares its data.json with what
 decoder.py makes from the same frames.
 """
 import json
+import re
 import os
 import sys
 import tempfile
@@ -265,6 +266,20 @@ def cfg_tests():
         f.write("low - high - temp - cp sometimes cpx 9000 cpy x\n")
     got = run_lua(lines, m, c)
     check("damaged carplay box ignored", not any(k in got["cfg"] for k in ("cp", "cpx", "cpy")))
+
+    # cfg.js beside the cfg file: the same "cfg" as a script, for tpms.js's
+    # start (before the daemon and the loopback service are up)
+    q = "low=2.5&high=-&temp=90&home=on&notify=on&lang=vi&unit=bar&tunit=C&skin=xray&view=front"
+    run_cmd(m, "GET /cfg?" + q + " HTTP/1.1", c)
+    got = run_lua(lines, m, c)
+    js = open(c + ".js").read() if os.path.exists(c + ".js") else ""
+    mt = re.match(r"^TPMS_SAVED\((.*)\);\n$", js, re.S)
+    check("cfg.js written", mt is not None)
+    check("cfg.js = data.json's cfg", mt is not None and json.loads(mt.group(1)) == got["cfg"])
+    os.remove(c)
+    got = run_lua(lines, m, c)
+    js = open(c + ".js").read() if os.path.exists(c + ".js") else ""
+    check("cfg.js follows a change", '"skin"' not in js and json.loads(js[len("TPMS_SAVED("):-3]) == got["cfg"])
     return failed
 
 
