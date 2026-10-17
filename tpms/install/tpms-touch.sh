@@ -117,7 +117,7 @@ if mkdir -p "$SAVE" 2>/dev/null; then
         # exports its reports to /data first; smevents.txt is this boot's
         echo "--- memory"; free 2>&1
         for p in `pidof opera 2>/dev/null`; do echo "--- opera $p"; grep -E "VmRSS|VmSize|Threads" /proc/$p/status 2>&1; done
-        echo "--- ls /data"; ls -la /data 2>&1
+        echo "--- ls /data"; ls -la /data/ 2>&1
         echo "--- smevents (this boot, tail)"; tail -n 60 /tmp/smevents.txt 2>&1
     } > "$SAVE/diag.txt" 2>&1
     for f in /data/*.out; do

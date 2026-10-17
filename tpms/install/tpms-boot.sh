@@ -94,16 +94,19 @@ fi
     rss() {
         for P in /proc/[0-9]*; do
             read N < "$P/comm" 2>/dev/null || continue
-            [ "$N" = "$1" ] || continue
-            sed -n 's/^VmRSS: *\([0-9]*\).*/\1/p' "$P/status" 2>/dev/null
+            [ "$N" = "$1" ] || [ "$N" = "${2:-$1}" ] || continue
+            R=`sed -n 's/^VmRSS:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$P/status" 2>/dev/null`
+            [ -n "$R" ] || continue     # the process may have exited
+            echo "$R"
             return
         done
         echo -
     }
     while [ ! -f "$DIR/disabled" ]; do
-        F=`sed -n 's/^MemFree: *\([0-9]*\).*/\1/p' /proc/meminfo 2>/dev/null`
-        C=`sed -n 's/^Cached: *\([0-9]*\).*/\1/p' /proc/meminfo 2>/dev/null`
-        echo "`cut -d' ' -f1 /proc/uptime 2>/dev/null` free $F cached $C opera `rss opera` bds `rss bds.real`" >> "$MEM"
+        F=`sed -n 's/^MemFree:[[:space:]]*\([0-9][0-9]*\).*/\1/p' /proc/meminfo 2>/dev/null`
+        C=`sed -n 's/^Cached:[[:space:]]*\([0-9][0-9]*\).*/\1/p' /proc/meminfo 2>/dev/null`
+        # bds renames its main thread after startup; its wrapper shells are "bds".
+        echo "`cut -d' ' -f1 /proc/uptime 2>/dev/null` free $F cached $C opera `rss opera` bds `rss BdsMainThread bds.real`" >> "$MEM"
         # four hours of it at most
         if [ `wc -l < "$MEM" 2>/dev/null || echo 0` -gt 300 ]; then
             tail -n 240 "$MEM" > "$MEM.new" 2>/dev/null && mv -f "$MEM.new" "$MEM"
