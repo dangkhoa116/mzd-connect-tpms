@@ -183,11 +183,8 @@
 .tpmsStatusOff { color: #e0a020; }
 .tpmsStatusPick { color: #fff; }
 .tpmsStatusUp { top: 8px; }
-/* Plain Tipperary guidance, like the stock selection screens. */
-.tpmsHint {
-    display: inline-block; padding: 0 16px; background: #000;
-}
-/* Connection states as the car shows a state: the status bar's Bluetooth
+/* States and guidance share the stock tooltip frame and Tipperary.
+ * Connection states use the status bar's Bluetooth
  * icon (37x29) and plain Tipperary, white, with the time in the lists'
  * secondary grey (#c8c8c8); grey (#929497, the stock disabled colour) while
  * waiting, amber when the link is lost, in the stock tooltip balloon

@@ -50,7 +50,7 @@
     var TEXT = {
         vi: {
             item: "Cảm biến lốp (TPMS)", title: "Cảm biến lốp", other: "English",
-            rotate: "Đảo lốp", done: "Xong", pick: "Chọn 2 lốp · Xong để lưu", picked: "Đã chọn", pickNext: "Chọn lốp cần đổi",
+            rotate: "Đảo lốp", done: "Xong", pick: "Chọn 2 lốp", pickSave: "Xong để lưu", picked: "Đã chọn", pickNext: "Chọn lốp cần đổi",
             saving: "Đang lưu…", saved: "Đã lưu vị trí lốp", saveUnknown: "Chưa xác nhận được. Nhấn Xong để thử lại",
             swapped: "Đã đổi chỗ", saveFail: "Không lưu được (bộ TPMS chưa chạy?)",
             reset: "Đặt lại", wasReset: "Lốp về vị trí gốc",
@@ -78,7 +78,7 @@
         },
         en: {
             item: "Tyre pressure (TPMS)", title: "Tyre pressure", other: "Tiếng Việt",
-            rotate: "Rotate tyres", done: "Done", pick: "Choose two tyres · Done to save", picked: "Selected", pickNext: "Choose the other tyre",
+            rotate: "Rotate tyres", done: "Done", pick: "Choose two tyres", pickSave: "Done to save", picked: "Selected", pickNext: "Choose the other tyre",
             saving: "Saving…", saved: "Tyre positions saved", saveUnknown: "Save not confirmed. Press Done to retry",
             swapped: "Swapped", saveFail: "Could not save (is the TPMS service running?)",
             reset: "Reset", wasReset: "Tyres back to the receiver's positions",
@@ -631,7 +631,8 @@
     // in the lists' secondary grey, framed in the button bar's own tooltip
     // balloon with its red glow (Ump3 UmpPopupLt/Md/Rt), scaled from 86 to
     // ST_H high. No pill, no coloured dot (owner, 15 Oct 2026: the chip did
-    // not look like Mazda Connect). Notes and hints stay plain text.
+    // not look like Mazda Connect). Guidance and notes share this frame,
+    // without the Bluetooth icon; the next action uses the secondary grey.
     var ST_ICON = "common/images/icons/IcnSbBluetooth";
     var ST_POP = "common/controls/Ump3/images/", ST_H = 52;
     var ST_L = Math.round(49 * ST_H / 86), ST_R = Math.round(99 * ST_H / 86);
@@ -654,9 +655,9 @@
         c.style.backgroundPosition = "left top, right top, " + ST_L + "px 0";
         c.style.backgroundSize = ST_L + "px " + ST_H + "px, " + ST_R + "px " + ST_H + "px, " + mid + "px " + ST_H + "px";
     }
-    function statusChip(kind, text, sub) {
-        return '<span class="tpmsChip ' + kind + '"><i style="background-image:url(' + ST_ICON +
-               (kind === "tpmsChipOk" ? "" : "_Ds") + '.png)"></i>' + text +
+    function statusChip(kind, text, sub, icon) {
+        return '<span class="tpmsChip ' + kind + '">' + (icon === false ? '' :
+               '<i style="background-image:url(' + ST_ICON + (kind === "tpmsChipOk" ? "" : "_Ds") + '.png)"></i>') + text +
                (sub ? '<em> · ' + sub + '</em>' : '') + '</span>';
     }
 
@@ -2137,17 +2138,18 @@
         var stHtml, stCls;
         var stUp = (state.rotating || !umpOn()) ? " tpmsStatusUp" : "";
         if (state.rotating && rot.saving) {
-            stHtml = T.saving;
+            stHtml = statusChip("tpmsHint", T.saving, "", false);
             stCls = "tpmsStatus tpmsStatusPick" + stUp;
         } else if (state.rotating && rot.uncertain) {
-            stHtml = T.saveUnknown;
+            stHtml = statusChip("tpmsHint", T.saveUnknown, "", false);
             stCls = "tpmsStatus tpmsStatusPick" + stUp;
         } else if (state.noteUntil > new Date().getTime()) {
-            stHtml = state.note;
+            stHtml = state.note ? statusChip("tpmsHint", state.note, "", false) : "";
             stCls = "tpmsStatus" + stUp;
         } else if (state.rotating) {
             // Keep guidance above the cells and their focus frames.
-            stHtml = '<span class="tpmsHint">' + (state.pick ? T.picked + ": " + T[state.pick] + " · " + T.pickNext : T.pick) + '</span>';
+            stHtml = statusChip("tpmsHint", state.pick ? T[state.pick] : T.pick,
+                                state.pick ? T.pickNext : T.pickSave, false);
             stCls = "tpmsStatus tpmsStatusPick" + stUp;
         } else if (ok) {
             // A state, not a message: see statusChip.
