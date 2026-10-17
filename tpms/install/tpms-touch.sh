@@ -111,7 +111,17 @@ if mkdir -p "$SAVE" 2>/dev/null; then
         done
         echo "--- processes"; ps 2>/dev/null | grep -E "bds|tpms|lua|tcpsvd|opera" | grep -v grep
         echo "--- mounts"; grep -E " / | /tmp/mnt/data | /tmp/mnt/data_persist " /proc/mounts 2>&1
+        # a head unit that restarted by itself: sm.conf resets the board when
+        # Opera (or any reset_board service) dies or stops answering, and
+        # exports its reports to /data first; smevents.txt is this boot's
+        echo "--- memory"; free 2>&1
+        for p in `pidof opera 2>/dev/null`; do echo "--- opera $p"; grep -E "VmRSS|VmSize|Threads" /proc/$p/status 2>&1; done
+        echo "--- ls /data"; ls -la /data 2>&1
+        echo "--- smevents (this boot, tail)"; tail -n 60 /tmp/smevents.txt 2>&1
     } > "$SAVE/diag.txt" 2>&1
+    for f in /data/*.out; do
+        [ -f "$f" ] && cp "$f" "$SAVE/sm-`basename "$f"`" 2>/dev/null
+    done
 fi
 [ -d "$SAVE" ] && log "logs saved to `basename "$SAVE"`"
 # FAT on a stick the owner pulls out without warning: write it down now

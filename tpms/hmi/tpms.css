@@ -477,6 +477,8 @@
  * the stock one. */
 .tpmsNat { position: absolute; left: 0; top: 64px; width: 800px; height: 416px; overflow: hidden; z-index: 10005; }
 .tpmsNat .tpmsNatBg { top: -64px; }
+/* while tpms.js builds it: Presto paints mid-script (natOpen) */
+.tpmsNat.tpmsNatBuild { opacity: 0; }
 .tpmsNat .CommonRightChrome, .tpmsNat .LeftBtnCtrl, .tpmsNat .TemplateWithStatusLeft { top: 0; }
 /* the stepper's - and +: always there (tpms.js natStepTap); still gone at the ends */
 .tpmsNat .List2Ctrl.normalItems.smallItemText .ListItem.styleStep .plus,

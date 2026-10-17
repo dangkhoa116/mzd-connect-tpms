@@ -497,6 +497,17 @@
         if (parent) { parent.appendChild(e); }
         return e;
     }
+    // render() runs on every poll for the whole drive: write a node only when
+    // what it shows changes. Presto re-parses innerHTML and restyles on every
+    // write, even of the same text, and ~60 of them every 2 s is churn the
+    // car's browser carries for hours (17 Oct 2026). Only render's own nodes
+    // go through putH: nothing else writes them.
+    function putH(e, html) {
+        if (e._tpmsH !== html) { e.innerHTML = html; e._tpmsH = html; }
+    }
+    function putC(e, c) {
+        if (e.className !== c) { e.className = c; }
+    }
 
     function tap(node, fn) {
         // The CMU delivers touch as mouse events; stop them reaching the HMI below.
@@ -1478,7 +1489,11 @@
     }
 
     function natOpen(page) {
-        var L = nat.layer = make("div", "tpmsNat", document.body);
+        // built unseen: Presto paints while a long script runs, so the half
+        // built layer showed at full strength, then dropped to the fade's
+        // start (nothing) and the tyre screen came back before Settings faded
+        // in - the flash on tapping Settings (17 Oct 2026)
+        var L = nat.layer = make("div", "tpmsNat tpmsNatBuild", document.body);
         make("div", "CommonBgImg tpmsNatBg", L);
         make("div", "CommonRightChrome tpmsNatChrome", L);
         nat.box = null;
@@ -1487,6 +1502,7 @@
         nat.from = { row: 0, top: 0 };
         natBuild("main", 0, 0);
         if (page && page !== "main") { natGo(page, nat.list, true); }
+        L.classList.remove("tpmsNatBuild");
         // from the tyre screen: it fades out, Settings in (see "motion");
         // it stays faded until Settings covers it, and then it is not drawn
         // at all (nat.covered): an alarm's pulsing glows went on being painted
@@ -1723,25 +1739,25 @@
         var on = umpOn();
         var old = [el.lang, el.reset, el.rotate, el.cancel, el.set];
         for (var i = 0; i < old.length; i++) { if (on) { old[i].style.display = "none"; } }
-        el.rotBar.className = "tpmsRotBar" + ((on && state.rotating) ? " tpmsShow" : "");
+        putC(el.rotBar, "tpmsRotBar" + ((on && state.rotating) ? " tpmsShow" : ""));
         if (on && state.rotating) {
-            el.rotBtn.cancel.innerHTML = T.cancel;
-            el.rotBtn.reset.innerHTML = T.reset;
-            el.rotBtn.done.innerHTML = T.done;
+            putH(el.rotBtn.cancel, T.cancel);
+            putH(el.rotBtn.reset, T.reset);
+            putH(el.rotBtn.done, T.done);
         }
         if (!on) { el.umpShow.className = "tpmsUmpShow"; reFx(el.umpShow); return; }
         if (!ump.ctrl) {
             if (state.open && !ump.loading) { umpLoad(); }
-            el.umpShow.className = "tpmsUmpShow";
+            putC(el.umpShow, "tpmsUmpShow");
             reFx(el.umpShow);
             return;
         }
         if (LANG !== ump.set) { ump.set = LANG; ump.ctrl.setUmpConfig(umpButtons()); }
         var up = state.open && !state.placing && !state.rotating && ump.up;
         if (up !== ump.shownUp) { ump.shownUp = up; ump.ctrl.setRetracted(!up); }
-        ump.layer.className = "tpmsUmp" + (onScreen() ? " tpmsShow" : "");
-        el.umpShow.className = "tpmsUmpShow" +
-            ((onScreen() && !up && !state.placing && !state.rotating) ? " tpmsShow" : "");
+        putC(ump.layer, "tpmsUmp" + (onScreen() ? " tpmsShow" : ""));
+        putC(el.umpShow, "tpmsUmpShow" +
+            ((onScreen() && !up && !state.placing && !state.rotating) ? " tpmsShow" : ""));
         reFx(ump.layer); reFx(el.umpShow);
     }
 
@@ -1865,17 +1881,17 @@
     // ------------------------------------------------------------ render
     function render() {
         T = pickText();
-        el.title.innerHTML = T.title;
-        el.lang.innerHTML = T.other;
+        putH(el.title, T.title);
+        putH(el.lang, T.other);
         el.lang.style.display = state.rotating ? "none" : "block";
-        el.reset.innerHTML = T.reset;
+        putH(el.reset, T.reset);
         el.reset.style.display = state.rotating ? "block" : "none";
-        el.rotate.innerHTML = state.rotating ? T.done : T.rotate;
+        putH(el.rotate, state.rotating ? T.done : T.rotate);
         el.set.style.display = state.rotating ? "none" : "block";
-        el.cancel.innerHTML = T.cancel;
+        putH(el.cancel, T.cancel);
         el.cancel.style.display = state.rotating ? "block" : "none";
-        el.rotate.className = "tpmsRotate" + (state.rotating ? " tpmsOn" : "");
-        el.setTxt.innerHTML = T.set;
+        putC(el.rotate, "tpmsRotate" + (state.rotating ? " tpmsOn" : ""));
+        putH(el.setTxt, T.set);
         var d = state.data;
         var ok = fresh(d);
         var limits = effLimits(d);
@@ -1890,9 +1906,9 @@
             var bad = ok ? problem(t, limits) : null;
             badMap[k] = bad;
             var c = el.cell[k];
-            c.name.innerHTML = T[k];
+            putH(c.name, T[k]);
             var ptext = fmtPU(t && t.p);
-            c.p.innerHTML = ptext + "<small>" + puLabel() + "</small>";
+            putH(c.p, ptext + "<small>" + puLabel() + "</small>");
             flashIfChanged(k, c.p, ptext);
             // Bar: 0 to 3.5 bar, slides to the new value (CSS transition).
             var frac = (t && typeof t.p === "number") ? Math.max(0, Math.min(1, t.p / 3.5)) : 0;
@@ -1900,14 +1916,14 @@
             // The warning goes on the temperature line, on the side facing the car.
             var note = bad ? '<span class="tpmsNote">' + T[bad] + '</span>' : "";
             var temp = fmtTD(t && t.temp) + " " + tuLabel();
-            c.temp.innerHTML = (k === "fl" || k === "rl") ? temp + note : note + temp;
+            putH(c.temp, (k === "fl" || k === "rl") ? temp + note : note + temp);
             var cls = (bad ? " tpmsBad" : "") + (ok ? "" : " tpmsOff");
             if (state.rotating) { cls += (state.pick === k) ? " tpmsPicked" : " tpmsPickable"; }
-            c.box.className = "tpmsCell tpmsCell_" + k + cls;
-            el.wheel[k].className = "tpmsWheel tpmsWheel_" + k + cls;
-            el.glow[k].className = "tpmsGlow tpmsGlow_" + k + (bad ? " tpmsBad" : "") + (ok ? "" : " tpmsOff");
-            el.tyre[k].className = "tpmsTyre tpmsTyre_" + k + (bad ? " tpmsBad" : "");
-            el.line[k].className = "tpmsLine tpmsLine_" + k + (bad ? " tpmsBad" : "") + (ok ? "" : " tpmsOff");
+            putC(c.box, "tpmsCell tpmsCell_" + k + cls);
+            putC(el.wheel[k], "tpmsWheel tpmsWheel_" + k + cls);
+            putC(el.glow[k], "tpmsGlow tpmsGlow_" + k + (bad ? " tpmsBad" : "") + (ok ? "" : " tpmsOff"));
+            putC(el.tyre[k], "tpmsTyre tpmsTyre_" + k + (bad ? " tpmsBad" : ""));
+            putC(el.line[k], "tpmsLine tpmsLine_" + k + (bad ? " tpmsBad" : "") + (ok ? "" : " tpmsOff"));
             if (bad) {
                 alarms.push(T[k] + ": " + T[bad] + (t && typeof t.p === "number" ? " " + fmtPU(t.p) + puLabel() : ""));
                 probs.push({ k: k, bad: bad, t: t });
@@ -1954,51 +1970,51 @@
 
         // Alerts panel.
         var pn = state.panel && !state.rotating;
-        el.panel.className = "tpmsPanel" + (pn ? " tpmsShow" : "");
+        putC(el.panel, "tpmsPanel" + (pn ? " tpmsShow" : ""));
         if (el.pView) { el.pView.style.display = (SKIN === "xray") ? "block" : "none"; }
         if (pn) {
-            el.pTitle.innerHTML = T.set;
+            putH(el.pTitle, T.set);
             var rl = (d && d.limits) ? d.limits : {};
             for (var j = 0; j < CFG_ROWS.length; j++) {
                 var ck = CFG_ROWS[j];
                 var isTemp = (ck === "temp");
-                el.rowLbl[ck].innerHTML = T[ck + "Row"];
-                el.rowVal[ck].innerHTML = (cfg[ck] === null)
+                putH(el.rowLbl[ck], T[ck + "Row"]);
+                putH(el.rowVal[ck], (cfg[ck] === null)
                     ? "–"
                     : (isTemp ? fmtTD(cfg[ck]) : fmtPU(cfg[ck])) +
-                      "<small>" + (isTemp ? " " + tuLabel() : puLabel()) + "</small>";
+                      "<small>" + (isTemp ? " " + tuLabel() : puLabel()) + "</small>");
                 var rv = rl[ck];
-                el.rowBox[ck].innerHTML = T.box + ": " +
-                    ((typeof rv === "number") ? (isTemp ? fmtTD(rv) : fmtPU(rv)) : "--");
+                putH(el.rowBox[ck], T.box + ": " +
+                    ((typeof rv === "number") ? (isTemp ? fmtTD(rv) : fmtPU(rv)) : "--"));
             }
             for (var sk = 0; sk < SW_ROWS.length; sk++) {
                 var sn = SW_ROWS[sk];
-                el.swLbl[sn].innerHTML = T[sn + "Row"];
-                el.swOn[sn].innerHTML = T.on;
-                el.swOff[sn].innerHTML = T.off;
-                el.swOn[sn].className = "tpmsPSeg" + (sw[sn] ? " tpmsOn" : "");
-                el.swOff[sn].className = "tpmsPSeg tpmsPSegOff" + (sw[sn] ? "" : " tpmsOn");
+                putH(el.swLbl[sn], T[sn + "Row"]);
+                putH(el.swOn[sn], T.on);
+                putH(el.swOff[sn], T.off);
+                putC(el.swOn[sn], "tpmsPSeg" + (sw[sn] ? " tpmsOn" : ""));
+                putC(el.swOff[sn], "tpmsPSeg tpmsPSegOff" + (sw[sn] ? "" : " tpmsOn"));
             }
-            el.cpLbl.innerHTML = T.cpRow;
-            el.cpSeg.off.innerHTML = T.off;
-            el.cpSeg.warn.innerHTML = T.cpWarn;
-            el.cpSeg.on.innerHTML = T.cpOn;
+            putH(el.cpLbl, T.cpRow);
+            putH(el.cpSeg.off, T.off);
+            putH(el.cpSeg.warn, T.cpWarn);
+            putH(el.cpSeg.on, T.cpOn);
             for (var cm in el.cpSeg) {
                 if (el.cpSeg.hasOwnProperty(cm)) { el.cpSeg[cm].className = "tpmsPSeg tpmsPCp" + (CP === cm ? " tpmsOn" : ""); }
             }
-            el.cpMove.innerHTML = T.cpMove;
-            el.pFoot.innerHTML = T.dashHint;
-            el.pFeed.innerHTML = "data: " + (state.feed || "-");
+            putH(el.cpMove, T.cpMove);
+            putH(el.pFoot, T.dashHint);
+            putH(el.pFeed, "data: " + (state.feed || "-"));
             var skBtns = el.pSkin.childNodes;
-            skBtns[0].innerHTML = T.skinSimple;
-            skBtns[1].innerHTML = T.skinXray;
-            skBtns[0].className = "tpmsPUnitBtn" + ((SKIN === "simple") ? " tpmsOn" : "");
-            skBtns[1].className = "tpmsPUnitBtn" + ((SKIN === "xray") ? " tpmsOn" : "");
+            putH(skBtns[0], T.skinSimple);
+            putH(skBtns[1], T.skinXray);
+            putC(skBtns[0], "tpmsPUnitBtn" + ((SKIN === "simple") ? " tpmsOn" : ""));
+            putC(skBtns[1], "tpmsPUnitBtn" + ((SKIN === "xray") ? " tpmsOn" : ""));
             var vBtns = el.pView.childNodes;
             for (var vb = 0; vb < vBtns.length; vb++) {
                 var vkey = vBtns[vb].getAttribute("data-v");
-                vBtns[vb].innerHTML = T["view" + vkey.charAt(0).toUpperCase() + vkey.slice(1)];
-                vBtns[vb].className = "tpmsPUnitBtn" + ((VIEW === vkey) ? " tpmsOn" : "");
+                putH(vBtns[vb], T["view" + vkey.charAt(0).toUpperCase() + vkey.slice(1)]);
+                putC(vBtns[vb], "tpmsPUnitBtn" + ((VIEW === vkey) ? " tpmsOn" : ""));
             }
             var uBtns = el.pUnit.childNodes;
             for (var u = 0; u < uBtns.length; u++) {
@@ -2007,28 +2023,28 @@
                 var isOn = (ub.textContent.charAt(0) === "\u00b0")
                     ? (ub.textContent === "\u00b0" + TUNIT)
                     : (ub.textContent === UNIT);
-                ub.className = "tpmsPUnitBtn" + (isOn ? " tpmsOn" : "");
+                putC(ub, "tpmsPUnitBtn" + (isOn ? " tpmsOn" : ""));
             }
         }
 
         scanTo(!ok);
         var vis = onScreen();
-        el.view.className = "tpmsView" + (vis ? " tpmsShow" : "") + (ok ? "" : " tpmsWait") +
+        putC(el.view, "tpmsView" + (vis ? " tpmsShow" : "") + (ok ? "" : " tpmsWait") +
                             ((SKIN === "xray") ? " tpmsXr" : "") + (prefsKnown() ? "" : " tpmsPrefWait") +
-                            (nat.covered ? " tpmsUnder" : "");
+                            (nat.covered ? " tpmsUnder" : ""));
         // the title waits for the saved language too (the status bar keeps its own until then)
-        el.title.className = "tpmsTitle" + ((vis && prefsKnown()) ? " tpmsShow" : "");
-        el.back.className = "tpmsBack" + ((fromHome() && vis) ? " tpmsShow" : "");
+        putC(el.title, "tpmsTitle" + ((vis && prefsKnown()) ? " tpmsShow" : ""));
+        putC(el.back, "tpmsBack" + ((fromHome() && vis) ? " tpmsShow" : ""));
         reFx(el.view); reFx(el.title); reFx(el.back);
 
         // Home-screen widget: four pressures at a glance, only on Home, and
         // only while it is turned on in Settings.
         var onHome = homeWanted();
         homeShown = onHome;
-        el.home.className = "tpmsHome" + (onHome ? " tpmsShow" : "") + ((onHome && !ok) ? " tpmsOff" : "");
+        putC(el.home, "tpmsHome" + (onHome ? " tpmsShow" : "") + ((onHome && !ok) ? " tpmsOff" : ""));
         if (onHome) {
-            el.homeTitle.innerHTML = "TPMS · " + UNIT + (last ? '<span class="tpmsHomeWhen">' + when(last.t) + "</span>" : "");
-            el.homeBtn.innerHTML = T.homeBtn;
+            putH(el.homeTitle, "TPMS · " + UNIT + (last ? '<span class="tpmsHomeWhen">' + when(last.t) + "</span>" : ""));
+            putH(el.homeBtn, T.homeBtn);
             var pos = HOME_POS[LANG] || HOME_POS.en;
             for (var m = 0; m < TYRES.length; m++) {
                 var mk = TYRES[m];
@@ -2036,10 +2052,10 @@
                 // Like the phone app: pressure plus temperature per tyre,
                 // with the unit in the title line.
                 var tmp = (mt && typeof mt.temp === "number") ? fmtTD(mt.temp) : "--";
-                el.homePos[mk].innerHTML = pos[mk];
-                el.homeVal[mk].innerHTML = fmtPU(mt && mt.p) +
-                                           "<small>" + tmp + "°</small>";
-                el.homeVal[mk].className = "tpmsHomeVal" + ((ok && problem(mt, limits)) ? " tpmsBad" : "");
+                putH(el.homePos[mk], pos[mk]);
+                putH(el.homeVal[mk], fmtPU(mt && mt.p) +
+                                           "<small>" + tmp + "°</small>");
+                putC(el.homeVal[mk], "tpmsHomeVal" + ((ok && problem(mt, limits)) ? " tpmsBad" : ""));
             }
         }
         renderCp(ok, d, last, limits, probs);
@@ -2057,31 +2073,31 @@
     function renderCp(ok, d, last, limits, probs) {
         var on = cpWanted(ok, last, probs);
         cpCtx = !!CP_CTX[where()];
-        el.cpEdit.className = "tpmsCpEdit" + (state.placing ? " tpmsShow" : "");
+        putC(el.cpEdit, "tpmsCpEdit" + (state.placing ? " tpmsShow" : ""));
         if (state.placing) {
-            el.cpHint.innerHTML = T.cpHint;
-            el.cpDone.innerHTML = T.done;
-            el.cpUndo.innerHTML = T.cancel;
+            putH(el.cpHint, T.cpHint);
+            putH(el.cpDone, T.done);
+            putH(el.cpUndo, T.cancel);
         }
         var anyBad = false;
         if (on) {
             el.cp.style.left = CPX + "px";
             el.cp.style.top = CPY + "px";
             var pos = HOME_POS[LANG] || HOME_POS.en;
-            el.cpTitle.innerHTML = "TPMS<span>" + ((!ok && last) ? when(last.t) : UNIT) + "</span>";
+            putH(el.cpTitle, "TPMS<span>" + ((!ok && last) ? when(last.t) : UNIT) + "</span>");
             for (var i = 0; i < TYRES.length; i++) {
                 var k = TYRES[i];
                 var t = (ok && d && d.tyres) ? d.tyres[k] : (last ? last.tyres[k] : null);
                 var bad = ok && !!problem(t, limits);
                 anyBad = anyBad || bad;
-                el.cpPos[k].innerHTML = pos[k];
-                el.cpVal[k].innerHTML = fmtPU(t && t.p) + "<small>" +
-                    ((t && typeof t.temp === "number") ? fmtTD(t.temp) : "--") + "°</small>";
-                el.cpCell[k].className = "tpmsCpCell tpmsCpCell_" + k + (bad ? " tpmsBad" : "");
+                putH(el.cpPos[k], pos[k]);
+                putH(el.cpVal[k], fmtPU(t && t.p) + "<small>" +
+                    ((t && typeof t.temp === "number") ? fmtTD(t.temp) : "--") + "°</small>");
+                putC(el.cpCell[k], "tpmsCpCell tpmsCpCell_" + k + (bad ? " tpmsBad" : ""));
             }
         }
-        el.cp.className = "tpmsCp" + (on ? " tpmsShow" : "") + ((on && !ok) ? " tpmsOff" : "") +
-                          (anyBad ? " tpmsCpAlarm" : "") + (state.placing ? " tpmsCpMoving" : "");
+        putC(el.cp, "tpmsCp" + (on ? " tpmsShow" : "") + ((on && !ok) ? " tpmsOff" : "") +
+                          (anyBad ? " tpmsCpAlarm" : "") + (state.placing ? " tpmsCpMoving" : ""));
     }
 
     // A short flash on a pressure that changed while the screen is open.
@@ -2254,9 +2270,25 @@
         (document.getElementsByTagName("head")[0] || document.body).appendChild(s);
     }
 
+    // Nothing of ours on screen (the tyre screen, Settings, the home widget,
+    // the box over CarPlay): a poll every IDLE_POLL_MS is enough for the
+    // status-bar warning, and a third of the work for a browser that runs
+    // all drive long. Fast again until a feed has worked, and on any screen
+    // of ours.
+    var IDLE_POLL_MS = 6000, lastPoll = 0;
+    function idle() {
+        return !!state.seqAt && !state.open && !nat.layer && !state.panel && !homeWanted() &&
+               !(CP !== "off" && CP_CTX[where()]);
+    }
+    function tick() {
+        if (idle() && new Date().getTime() - lastPoll < IDLE_POLL_MS - 200) { return; }
+        poll();
+    }
+
     function poll() {
         if (feed.busy) { return; }
         feed.busy = true;
+        lastPoll = new Date().getTime();
         var name = FEEDS[feed.i % FEEDS.length];
         var now = new Date().getTime();
         var got = function (d, why) {
@@ -2309,7 +2341,7 @@
         render();
         hmiLog("hmi start " + location.href);
         poll();
-        setInterval(poll, POLL_MS);
+        setInterval(tick, POLL_MS);
         setTimeout(render, PREF_WAIT_MS + 50);   // no data by then: the defaults
         watch();
     }
