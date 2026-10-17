@@ -50,7 +50,7 @@
     var TEXT = {
         vi: {
             item: "Cảm biến lốp (TPMS)", title: "Cảm biến lốp", other: "English",
-            rotate: "Đảo lốp", done: "Xong", pick: "Chạm 2 lốp để đổi chỗ · Xong để lưu", picked: "Đã chọn",
+            rotate: "Đảo lốp", done: "Xong", pick: "Chọn 2 lốp · Xong để lưu", picked: "Đã chọn", pickNext: "Chọn lốp cần đổi",
             saving: "Đang lưu…", saved: "Đã lưu vị trí lốp", saveUnknown: "Chưa xác nhận được. Nhấn Xong để thử lại",
             swapped: "Đã đổi chỗ", saveFail: "Không lưu được (bộ TPMS chưa chạy?)",
             reset: "Đặt lại", wasReset: "Lốp về vị trí gốc",
@@ -78,7 +78,7 @@
         },
         en: {
             item: "Tyre pressure (TPMS)", title: "Tyre pressure", other: "Tiếng Việt",
-            rotate: "Rotate tyres", done: "Done", pick: "Tap two tyres to swap · Done to save", picked: "Selected",
+            rotate: "Rotate tyres", done: "Done", pick: "Choose two tyres · Done to save", picked: "Selected", pickNext: "Choose the other tyre",
             saving: "Saving…", saved: "Tyre positions saved", saveUnknown: "Save not confirmed. Press Done to retry",
             swapped: "Swapped", saveFail: "Could not save (is the TPMS service running?)",
             reset: "Reset", wasReset: "Tyres back to the receiver's positions",
@@ -868,12 +868,19 @@
             (function (id, fn) {
                 var b = make("div", "tpmsRotBtn", el.rotBar);
                 b.style.backgroundImage = "url(" + ROT_IMG + ".png)";
-                b.addEventListener("mousedown", function () { b.style.backgroundImage = "url(" + ROT_IMG + "_Hit.png)"; }, false);
-                b.addEventListener("mouseout", function () { b.style.backgroundImage = "url(" + ROT_IMG + ".png)"; }, false);
-                tap(b, function () { b.style.backgroundImage = "url(" + ROT_IMG + ".png)"; return fn(); });
+                b.addEventListener("mousedown", function () { if (!rot.saving) { rot.pressed = id; render(); } }, false);
+                b.addEventListener("mouseout", function () { if (rot.pressed === id) { rot.pressed = null; render(); } }, false);
+                tap(b, function () { rot.pressed = null; var r = fn(); render(); return r; });
                 el.rotBtn[id] = b;
             })(rb[i][0], rb[i][1]);
         }
+        // Stock mouse events do not always announce touchActive. Capture
+        // before the native bar's callbacks too, so opening by touch has
+        // no commander highlight. Never consume the event.
+        document.addEventListener("mousedown", rotationTouch, true);
+        document.addEventListener("mouseup", function () {
+            if (rot.pressed) { rot.pressed = null; if (state.rotating) { render(); } }
+        }, true);
 
         // Alerts panel, over the stage: the values to warn at.
         el.panel = make("div", "tpmsPanel", el.view);
@@ -1106,7 +1113,11 @@
     // down if it is up, out of rotating, else back to where it was opened,
     // as Fuel Economy goes back to the Applications list.
     function tyreBack() {
-        if (state.rotating) { return cancelRotation(); }
+        if (state.rotating) {
+            if (rot.saving) { return false; }
+            if (state.pick) { state.pick = null; state.note = ""; state.noteUntil = 0; render(); return; }
+            return cancelRotation();
+        }
         if (ump.up) { ump.up = false; render(); return; }
         show(false, true);
     }
@@ -1672,10 +1683,13 @@
         if (c._tpmsKnob) { return true; }
         var origKnob = c.handleControllerEvent;
         c.handleControllerEvent = function (ev, first) {
+            if (ev === "touchActive") { rot.controller = false; }
+            else if (/^(controllerActive|cw|ccw|up|down|left|right|select)(Start)?$/.test(ev)) { rot.controller = true; }
             if (nat.layer) {
                 try { natKnob(ev, first); } catch (e) { /* keep the knob alive */ }
                 return;
             }
+            if (state.open && state.rotating) { rotationKnob(ev, first); return; }
             // Back on the tyre screen closes it, back on the list it was
             // opened from (as Fuel Economy's does), not the list too
             if (ev === "goBack" && state.open && !state.placing) {
@@ -1780,6 +1794,14 @@
             putH(el.rotBtn.cancel, T.cancel);
             putH(el.rotBtn.reset, T.reset);
             putH(el.rotBtn.done, rot.saving ? T.saving : T.done);
+            var ids = ["cancel", "reset", "done"];
+            for (var j = 0; j < ids.length; j++) {
+                var id = ids[j], b = el.rotBtn[id];
+                var focused = rot.controller && rot.focus === id && !rot.saving;
+                putC(b, "tpmsRotBtn" + (focused ? " tpmsFocus" : ""));
+                var image = "url(" + ROT_IMG + (rot.pressed === id && !rot.saving ? "_Hit" : (focused ? "_Focus" : "")) + ".png)";
+                if (b._tpmsImage !== image) { b._tpmsImage = image; b.style.backgroundImage = image; }
+            }
         }
         if (!on) { el.umpShow.className = "tpmsUmpShow"; reFx(el.umpShow); return; }
         if (!ump.ctrl) {
@@ -1819,7 +1841,61 @@
     // transport as the car's working data feed, with no file:// XHR/CORS
     // dependency. Keep a confirmed preview until the daemon echoes it.
     var rot = { from: null, draft: null, preview: null, saving: false, uncertain: false,
-                target: null, before: null, echoChanged: false, serial: 0, timer: null, cancel: null, message: "", quiet: false };
+                target: null, before: null, echoChanged: false, serial: 0, timer: null, cancel: null, message: "", quiet: false,
+                focus: "fl", controller: false, pressed: null, ignoreSelect: false };
+    function rotationOrder() {
+        // Follow the visible corners, including the reversed front X-ray.
+        var v = (SKIN === "simple") ? VIEWS.top : (VIEWS[VIEW] || VIEWS.top);
+        var corners = ["TL", "TR", "BL", "BR"], order = [];
+        for (var i = 0; i < corners.length; i++) {
+            for (var j = 0; j < TYRES.length; j++) {
+                if (v.cell[TYRES[j]] === corners[i]) { order.push(TYRES[j]); }
+            }
+        }
+        return order.concat(["cancel", "reset", "done"]);
+    }
+    function rotationTouch(e) {
+        var changed = rot.controller, node = e.target, i;
+        rot.controller = false;
+        if (!state.rotating) { return; }
+        while (node && node !== document) {
+            for (i = 0; i < TYRES.length; i++) {
+                if (node === el.cell[TYRES[i]].box || node === el.wheel[TYRES[i]]) { rot.focus = TYRES[i]; }
+            }
+            for (var id in el.rotBtn) {
+                if (el.rotBtn.hasOwnProperty(id) && node === el.rotBtn[id]) { rot.focus = id; }
+            }
+            node = node.parentNode;
+        }
+        if (changed) { render(); }
+    }
+    function rotationKnob(ev, first) {
+        if (ev === "goBack") { tyreBack(); return; }
+        if (first && ev === "selectStart") { rot.ignoreSelect = true; }
+        if (ev === "touchActive" || ev === "controllerActive" || first) { render(); return; }
+        if (rot.saving) { return; }
+        var order = rotationOrder(), i = order.indexOf(rot.focus), next = i;
+        if (i < 0) { i = next = 0; }
+        if (ev === "selectStart") { rot.ignoreSelect = false; rot.pressed = rot.focus; render(); return; }
+        if (ev === "selectCancel") { rot.ignoreSelect = true; rot.pressed = null; render(); return; }
+        if (ev === "select") {
+            if (rot.ignoreSelect) { rot.ignoreSelect = false; return; }
+            rot.pressed = null;
+            if (rot.focus === "cancel") { cancelRotation(); }
+            else if (rot.focus === "reset") { resetMap(); }
+            else if (rot.focus === "done") { toggleRotate(); }
+            else { pickTyre(rot.focus)(); }
+            render(); return;
+        }
+        if (ev === "cw") { next = Math.min(6, i + 1); }
+        else if (ev === "ccw") { next = Math.max(0, i - 1); }
+        else if (ev === "left") { next = i < 4 ? i - i % 2 : Math.max(4, i - 1); }
+        else if (ev === "right") { next = i < 4 ? i + (1 - i % 2) : Math.min(6, i + 1); }
+        else if (ev === "up") { next = i < 4 ? Math.max(i % 2, i - 2) : (i === 6 ? 3 : 2); }
+        else if (ev === "down") { next = i < 2 ? i + 2 : (i < 4 ? (i === 2 ? 4 : 6) : i); }
+        else { return; }
+        rot.focus = order[next]; rot.pressed = null; render();
+    }
     function validMap(m) {
         if (typeof m !== "string" || !/^(fl|fr|rl|rr)( (fl|fr|rl|rr)){3}$/.test(m)) { return null; }
         var a = m.split(" ");
@@ -1897,6 +1973,9 @@
         state.rotating = true;
         state.pick = null;
         rot.from = rot.draft = m;
+        rot.focus = rotationOrder()[0];
+        rot.pressed = null;
+        rot.ignoreSelect = false;
         state.note = "";
         state.noteUntil = 0;
         render();
@@ -2028,7 +2107,7 @@
             var bad = ok ? problem(t, limits) : null;
             badMap[k] = bad;
             var c = el.cell[k];
-            putH(c.name, T[k]);
+            putH(c.name, (state.rotating && state.pick === k ? '<img class="tpmsPickMark" src="common/controls/Button/images/IcnButtonCheckBox_Checked.png">' : "") + T[k]);
             var ptext = fmtPU(t && t.p);
             putH(c.p, ptext + "<small>" + puLabel() + "</small>");
             flashIfChanged(k, c.p, ptext);
@@ -2041,7 +2120,8 @@
             putH(c.temp, (k === "fl" || k === "rl") ? temp + note : note + temp);
             var cls = (bad ? " tpmsBad" : "") + (ok ? "" : " tpmsOff");
             if (state.rotating) { cls += (state.pick === k) ? " tpmsPicked" : " tpmsPickable"; }
-            putC(c.box, "tpmsCell tpmsCell_" + k + cls);
+            var focused = state.rotating && rot.controller && rot.focus === k && !rot.saving;
+            putC(c.box, "tpmsCell tpmsCell_" + k + cls + (focused ? " tpmsFocus" : ""));
             putC(el.wheel[k], "tpmsWheel tpmsWheel_" + k + cls);
             putC(el.glow[k], "tpmsGlow tpmsGlow_" + k + (bad ? " tpmsBad" : "") + (ok ? "" : " tpmsOff"));
             putC(el.tyre[k], "tpmsTyre tpmsTyre_" + k + (bad ? " tpmsBad" : ""));
@@ -2066,8 +2146,8 @@
             stHtml = state.note;
             stCls = "tpmsStatus" + stUp;
         } else if (state.rotating) {
-            // in a dark pill of its own: the picked tyre's red frame reaches up here
-            stHtml = '<span class="tpmsHint">' + (state.pick ? T.picked + ": " + T[state.pick] + " · " : "") + T.pick + '</span>';
+            // Keep guidance above the cells and their focus frames.
+            stHtml = '<span class="tpmsHint">' + (state.pick ? T.picked + ": " + T[state.pick] + " · " + T.pickNext : T.pick) + '</span>';
             stCls = "tpmsStatus tpmsStatusPick" + stUp;
         } else if (ok) {
             // A state, not a message: see statusChip.
