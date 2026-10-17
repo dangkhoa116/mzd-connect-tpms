@@ -197,7 +197,7 @@ make_root_ro() {
 
 abort_on() {
     rm -f "$SO_DST" "$SO_DST".new "$REAL" "$BDS".new 2>/dev/null
-    rm -f "$CNT" "$MODE" "$ERRM" "$BTS_DST" "$BTS_DST".new /data_persist/tpms/v3.when 2>/dev/null
+    rm -f "$CNT" "$MODE" "$ERRM" "$BTS_DST" "$BTS_DST".new /tmp/tpms/v3.when /data_persist/tpms/v3.when 2>/dev/null
     rm -f "$HCI_DST" "$HCI_DST".new "$FW_DST" "$FW_DST".new /data_persist/tpms/hci.done 2>/dev/null
     make_root_ro
     if [ -e "$SO_DST" ] || [ -e "$REAL" ]; then
@@ -404,7 +404,7 @@ on|on-scan|on-connect|on-norf|on-lecheck|on-simul|on-bts|on-btsask|on-btsone|on-
     mv "$SO_DST".new "$SO_DST"
     rm -f "$CNT"
     for F in v3.log v3b.log v3.pulse v3.mute; do rm -f "$LIVE/$F" "$SAVED/$F" "$SAVED/$F.new"; done
-    rm -f /data_persist/tpms/v3.when
+    rm -f /tmp/tpms/v3.when /data_persist/tpms/v3.when
     # stage (or clear) the spliced service pack. Copy then verify, so a
     # half-written file can never be the thing bds downloads into the radio.
     rm -f "$BTS_DST" "$BTS_DST".new
@@ -466,7 +466,9 @@ on|on-scan|on-connect|on-norf|on-lecheck|on-simul|on-bts|on-btsask|on-btsone|on-
 # bds crash, the service manager's retries reach a clean start within
 # seconds and the board can never reset-loop.
 CNT=/data_persist/tpms/v3.count
-TS=/data_persist/tpms/v3.when
+# Only compare starts from this boot. Uptime repeats after a power cycle;
+# a timestamp on flash made the next drive look like a rapid bds restart.
+TS=/tmp/tpms/v3.when
 # the library's log lives in /tmp (RAM) since trip 14b; this wrapper's notes
 # go in the same file, and the keeper below saves it all to flash
 LOG=/tmp/tpms/v3.log
@@ -1036,7 +1038,7 @@ if [ "$cmd" = "off" ]; then
         root_writable || die "cannot make / writable - bds NOT restored, run this again"
         put_back "$BACKUP/bds" || { make_root_ro; die "restore copy failed - backup kept, run: sh $0 off"; }
         cmp -s "$BDS" "$BACKUP/bds" || { make_root_ro; die "restore does not match - backup kept, run: sh $0 off"; }
-        rm -f "$REAL" "$SO_DST" "$CNT" "$MODE" "$ERRM" "$BTS_DST" /data_persist/tpms/v3.when
+        rm -f "$REAL" "$SO_DST" "$CNT" "$MODE" "$ERRM" "$BTS_DST" /tmp/tpms/v3.when /data_persist/tpms/v3.when
         rm -f "$HCI_DST" "$FW_DST" /data_persist/tpms/hci.done
         make_root_ro
         note "bds restored to stock (wrapper and preload removed)"
@@ -1044,7 +1046,7 @@ if [ "$cmd" = "off" ]; then
         root_writable || die "cannot make / writable - bds NOT restored, run this again"
         put_back "$REAL" || { make_root_ro; die "restore copy failed - bds.real kept, run: sh $0 off"; }
         cmp -s "$BDS" "$REAL" || { make_root_ro; die "restore does not match - bds.real kept, run: sh $0 off"; }
-        rm -f "$REAL" "$SO_DST" "$CNT" "$MODE" "$ERRM" "$BTS_DST" /data_persist/tpms/v3.when
+        rm -f "$REAL" "$SO_DST" "$CNT" "$MODE" "$ERRM" "$BTS_DST" /tmp/tpms/v3.when /data_persist/tpms/v3.when
         rm -f "$HCI_DST" "$FW_DST" /data_persist/tpms/hci.done
         make_root_ro
         note "bds restored from bds.real (no backup folder was found)"
