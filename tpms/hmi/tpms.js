@@ -657,10 +657,15 @@
                (sub ? '<em> · ' + sub + '</em>' : '') + '</span>';
     }
 
-    // What's wrong with one tyre, if anything: the receiver's limits first,
-    // then its own alarm bit, then a flat sensor battery.
+    // What's wrong with one tyre, if anything: the limits (Settings', else
+    // the receiver's) first, then the receiver's own alarm bit, then a flat
+    // sensor battery. The alarm bit is the box judging by ITS limits, so it
+    // counts only while there is no low limit to judge the pressure by:
+    // otherwise a limit set in Settings changed nothing (owner, 17 Oct
+    // 2026: "the low limit seems stuck at 2.1").
     function problem(tyre, limits) {
         if (!tyre) { return null; }
+        var judged = !!limits && typeof tyre.p === "number" && typeof limits.low === "number";
         if (limits && typeof tyre.p === "number") {
             if (typeof limits.low === "number" && tyre.p < limits.low) { return "low"; }
             if (typeof limits.high === "number" && tyre.p > limits.high) { return "high"; }
@@ -668,7 +673,7 @@
         if (limits && typeof tyre.temp === "number" && typeof limits.temp === "number" && tyre.temp > limits.temp) {
             return "hot";
         }
-        if (tyre.alarm) { return "alarm"; }
+        if (tyre.alarm && !judged) { return "alarm"; }
         if (tyre.batt === 0) { return "batt"; }
         return null;
     }
