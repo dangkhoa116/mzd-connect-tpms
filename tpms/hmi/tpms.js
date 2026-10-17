@@ -545,25 +545,42 @@
     //                                  the Back arc and chrome stay (List ->
     //                                  List, "Slide Left / Right YY")
     //   the yes/no question            fades in and out in 200 ms (Fadeover)
-    // A class comes off by a timer, not on animationend, so a change of
-    // screen halfway through leaves nothing half done: fxEnd finishes it.
+    // A class comes off by a timer, so a change of screen halfway through
+    // leaves nothing half done: fxEnd finishes it. With "atEnd" it comes off
+    // when the animation really ends (animationend, as Transitions.js
+    // cleans up) and the timer is only the watchdog: on the car's CPU an
+    // animation can start well after the script that set it, and a timer
+    // then ended it halfway - Settings still see-through while the tyre
+    // screen under it was already back at full strength, the flash on
+    // opening Settings (car, 17 Oct 2026).
     var fxOn = [];
-    function fxRun(node, cls, ms, done) {
+    var FX_EVENTS = ["animationend", "oanimationend", "oAnimationEnd"];
+    function fxRun(node, cls, ms, done, atEnd) {
         if (!node) { return; }
         fxEnd(node);
         node.classList.add(cls);
         var f = { node: node, cls: cls, done: done || null };
+        if (atEnd) {
+            f.ev = function (e) { if (e.target === node) { fxEnd(node); } };
+            for (var i = 0; i < FX_EVENTS.length; i++) { node.addEventListener(FX_EVENTS[i], f.ev, false); }
+            ms += 600;
+        }
         f.t = setTimeout(function () { fxEnd(node); }, ms);
         fxOn.push(f);
     }
     // finish what is running on node ("all": everywhere): class off, then its done
     function fxEnd(node) {
-        for (var i = fxOn.length - 1; i >= 0; i--) {
-            if (i >= fxOn.length) { continue; }
-            var f = fxOn[i];
-            if (node !== "all" && f.node !== node) { continue; }
-            fxOn.splice(i, 1);
+        // taken off the list first: a done may end other nodes' runs
+        var ending = [], i, f;
+        for (i = fxOn.length - 1; i >= 0; i--) {
+            if (node === "all" || fxOn[i].node === node) { ending.push(fxOn.splice(i, 1)[0]); }
+        }
+        for (i = 0; i < ending.length; i++) {
+            f = ending[i];
             clearTimeout(f.t);
+            if (f.ev) {
+                for (var k = 0; k < FX_EVENTS.length; k++) { f.node.removeEventListener(FX_EVENTS[k], f.ev, false); }
+            }
             try { f.node.classList.remove(f.cls); } catch (e) { /* gone */ }
             if (f.done) { try { f.done(); } catch (e2) { /* the rest still ends */ } }
         }
@@ -1512,13 +1529,21 @@
         // under the opaque Settings, and on the car's Presto that made the
         // whole screen stall (17 Oct 2026)
         if (onScreen()) {
-            fxRun(L, "Transitions_fadeIn_200_200", 400);
-            var n = tyreNodes();
+            // the tyre screen stays faded out (fill-mode) until Settings has
+            // really finished fading in over it; only then is it let go,
+            // under an opaque layer, and no longer drawn
+            var n = tyreNodes(), under = [];
             for (var i = 0; i < n.length; i++) {
                 if (n[i] === el.title) { continue; }
-                fxRun(n[i], "Transitions_fadeOut_0_300", 450,
-                      n[i] === el.view ? function () { if (nat.layer) { nat.covered = true; render(); } } : null);
+                fxRun(n[i], "Transitions_fadeOut_0_300", 2000);
+                under.push(n[i]);
             }
+            fxRun(L, "Transitions_fadeIn_200_200", 400, function () {
+                if (nat.layer !== L) { return; }
+                nat.covered = true;
+                render();
+                for (var j = 0; j < under.length; j++) { fxEnd(under[j]); }
+            }, true);
         } else {
             nat.covered = true;
         }
@@ -1572,7 +1597,7 @@
             if (layer.parentNode) { layer.parentNode.removeChild(layer); }
         }
         if (fade && state.open) {
-            fxRun(layer, "Transitions_fadeOut_0_300", 300, gone);
+            fxRun(layer, "Transitions_fadeOut_0_300", 300, gone, true);
             var n = tyreNodes();
             for (var i = 0; i < n.length; i++) { if (n[i] !== el.title) { fxRun(n[i], "Transitions_fadeIn_300_300", 600); } }
         } else {
