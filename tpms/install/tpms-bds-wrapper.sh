@@ -43,7 +43,11 @@ SO=/jci/bds/libtpms-v3.so
 # path, so /data_persist is the right home for it: one less rootfs file.
 BTS=$D/ble.bts
 CNT=$D/bds-fails          # consecutive bad starts
-TS=$D/bds-when            # uptime at the last start
+# uptime at the last start, THIS boot only: /tmp is empty at every boot.
+# It was on /data_persist until 17 Oct 2026, and since bds always starts
+# ~24 s after power-up, every second drive after an install read as "restarted
+# 0 s after the last start" and switched the add-on off for good.
+TS=/tmp/tpms/bds-when
 OFF=$D/bds-off            # the owner's or our own kill switch
 DISABLED=$D/disabled      # the add-on's own switch, which tpms-boot.sh obeys
 REAL=/jci/bds/bds.real
@@ -113,7 +117,8 @@ case "$N" in ''|*[!0-9]*) N=0 ;; esac
 # Restarting fast means bds is crashing or being killed, not working. Trip 5
 # cost five minutes of no Bluetooth because the count was the only brake and
 # it took five starts to bite. A second start within FAST_S of the one before
-# says it is happening again, so stop now rather than at FAILS_MAX.
+# IN THE SAME BOOT says it is happening again, so stop now rather than at
+# FAILS_MAX. Across boots the bad-start counter (on flash) is the brake.
 U=${TPMS_NOW:-`cut -d. -f1 /proc/uptime 2>/dev/null`}
 W=`cat "$TS" 2>/dev/null`
 case "$U" in ''|*[!0-9]*) U= ;; esac

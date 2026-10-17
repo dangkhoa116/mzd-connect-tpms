@@ -113,6 +113,11 @@ class Car:
     def uptime(self, secs):
         self.write("proc/uptime", ("%d.00 900.00\n" % secs).encode())
 
+    def reboot(self):
+        """A power-up: /tmp is empty again, /data_persist keeps everything."""
+        shutil.rmtree(os.path.join(self.t, "tmp"), ignore_errors=True)
+        os.makedirs(os.path.join(self.t, "tmp"), exist_ok=True)
+
     def started(self):
         return (self.read("started.txt") or b"").decode()
 
@@ -208,7 +213,7 @@ def main():
 
     for junk, name in ((b"abc", "garbage"), (b"", "empty")):
         c = Car()
-        c.write("data_persist/tpms/bds-when", junk)
+        c.write("tmp/tpms/bds-when", junk)
         rc, out = c.run()
         check("a %s restart clock does not stop bds starting" % name,
               "args=" in c.started() and rc == 0, c.started() + out)
@@ -296,6 +301,23 @@ def main():
     c.uptime(1200); c.run()                # 200 s later: a normal restart
     check("a restart after 90 s is left alone",
           c.started().count("libtpms-v3.so") == 2, c.started())
+
+    # The car starts bds ~24 s after every power-up, so the next drive starts
+    # it at the SAME uptime as the last. That is a new boot, not a restart:
+    # the rule must not fire (17 Oct 2026, on the car: every second drive after
+    # an install switched the add-on off for good).
+    c = Car()
+    c.uptime(24); c.run()
+    for drive in range(3):
+        c.write("data_persist/tpms/bds-fails", b"0\n")   # a good drive: the helper cleared it at 120 s
+        c.reboot()
+        c.uptime(24 + drive % 2); c.run()
+    check("a new boot at the same uptime is not a fast restart",
+          c.started().count("libtpms-v3.so") == 4 and c.read("data_persist/tpms/bds-off") is None,
+          c.started() + (c.log() or ""))
+    c.uptime(40); c.run()                  # and in the same boot it still bites
+    check("a fast restart inside one boot still switches it off",
+          c.started().splitlines()[-1].startswith("pre=none"), c.started())
 
     # ----------------------------------------------------------- the watchdog
     # A bds that hangs never increments anything, so the counter cannot save
