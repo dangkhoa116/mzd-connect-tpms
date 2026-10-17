@@ -83,7 +83,7 @@ done
 # the one before), the wrapper's notes, a watchdog's evidence, and the
 # install and rollback logs. None of them carries Bluetooth payload bytes.
 SAVE="$HERE/tpms-logs-`date +%Y%m%d-%H%M%S 2>/dev/null`"
-for f in /tmp/tpms/v3.log /tmp/tpms/v3b.log /tmp/tpms/v3.pulse /tmp/tpms/boot.log \
+for f in /tmp/tpms/v3.log /tmp/tpms/v3b.log /tmp/tpms/v3.pulse /tmp/tpms/boot.log /tmp/tpms/mem.log \
          /tmp/tpms/data.json /tmp/tpms/data.js /tmp/tpms/hmi.log /tmp/tpms/tpmsd.log "$DIR"/log/* "$DIR/wrapper.log" "$DIR/v3-watchdog.log" \
          /data_persist/tpms-install.log /data_persist/tpms-rollback.log; do
     [ -f "$f" ] || continue

@@ -508,6 +508,9 @@
     function putC(e, c) {
         if (e.className !== c) { e.className = c; }
     }
+    function putD(e, d) {
+        if (e.style.display !== d) { e.style.display = d; }
+    }
 
     function tap(node, fn) {
         // The CMU delivers touch as mouse events; stop them reaching the HMI below.
@@ -1092,7 +1095,7 @@
     var SCAN_MS = 2400, FADE_MS = 300;
     var scan = { on: false, at: 0, timers: [], fading: false };
     function scanClass() {
-        el.scan.className = "tpmsScan" + (scan.on ? " tpmsScanOn" : "") + (scan.fading ? " tpmsScanFade" : "");
+        putC(el.scan, "tpmsScan" + (scan.on ? " tpmsScanOn" : "") + (scan.fading ? " tpmsScanFade" : ""));
     }
     function scanStop() {
         while (scan.timers.length) { clearTimeout(scan.timers.pop()); }
@@ -1738,7 +1741,7 @@
     function umpRender() {
         var on = umpOn();
         var old = [el.lang, el.reset, el.rotate, el.cancel, el.set];
-        for (var i = 0; i < old.length; i++) { if (on) { old[i].style.display = "none"; } }
+        for (var i = 0; i < old.length; i++) { if (on) { putD(old[i], "none"); } }
         putC(el.rotBar, "tpmsRotBar" + ((on && state.rotating) ? " tpmsShow" : ""));
         if (on && state.rotating) {
             putH(el.rotBtn.cancel, T.cancel);
@@ -1883,13 +1886,15 @@
         T = pickText();
         putH(el.title, T.title);
         putH(el.lang, T.other);
-        el.lang.style.display = state.rotating ? "none" : "block";
+        // umpRender hides these behind the stock bar: decided here, written once
+        var umpUp = umpOn();
+        putD(el.lang, (state.rotating || umpUp) ? "none" : "block");
         putH(el.reset, T.reset);
-        el.reset.style.display = state.rotating ? "block" : "none";
+        putD(el.reset, (state.rotating && !umpUp) ? "block" : "none");
         putH(el.rotate, state.rotating ? T.done : T.rotate);
-        el.set.style.display = state.rotating ? "none" : "block";
+        putD(el.set, (state.rotating || umpUp) ? "none" : "block");
         putH(el.cancel, T.cancel);
-        el.cancel.style.display = state.rotating ? "block" : "none";
+        putD(el.cancel, (state.rotating && !umpUp) ? "block" : "none");
         putC(el.rotate, "tpmsRotate" + (state.rotating ? " tpmsOn" : ""));
         putH(el.setTxt, T.set);
         var d = state.data;
@@ -1957,13 +1962,16 @@
 
         // only when it changes: rebuilding it every poll (2 s) re-laid the
         // balloon each time, and on the car it twitched
-        var stKey = stCls + "|" + onScreen() + "|" + stHtml;
+        // and the balloon is measured on screen only (hidden it has no
+        // width): once after each change, on the first render that shows it
+        var stKey = stCls + "|" + stHtml;
         if (stKey !== state.stKey) {
             el.status.innerHTML = stHtml;
             el.status.className = stCls;
-            // measured while hidden it has no width: again on the next render
-            state.stKey = statusBalloon() === false ? null : stKey;
+            state.stKey = stKey;
+            state.stFit = false;
         }
+        if (!state.stFit && onScreen()) { state.stFit = statusBalloon() !== false; }
         state.probs = probs;
         notify(probs);
         window.TPMS_3D = { ok: ok, bad: badMap };   // read by tpms3d.js when present

@@ -250,11 +250,11 @@ fi
 [ "$N" -gt 1 ] && KEEPON="the start before did not last"
 [ -n "$KEEPON" ] && note "keeping logs on flash this start: $KEEPON"
 [ -n "$KEEPON" ] && ( mkdir -p "$LD" 2>/dev/null
-  for F in v3.log v3b.log v3.pulse v3.mute boot.log; do
+  for F in v3.log v3b.log v3.pulse v3.mute boot.log mem.log; do
       [ -f "$LD/$F" ] && mv -f "$LD/$F" "$LD/$F.prev" 2>/dev/null
   done
   keep() {
-      for F in v3.log v3b.log v3.pulse v3.mute boot.log; do
+      for F in v3.log v3b.log v3.pulse v3.mute boot.log mem.log; do
           [ -f "/tmp/tpms/$F" ] || continue
           cmp -s "/tmp/tpms/$F" "$LD/$F" 2>/dev/null && continue
           cat "/tmp/tpms/$F" > "$LD/$F.new" 2>/dev/null && mv -f "$LD/$F.new" "$LD/$F" 2>/dev/null

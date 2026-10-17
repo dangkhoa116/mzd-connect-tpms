@@ -83,6 +83,35 @@ else
     log "no tcpsvd: tyre rotation can't be saved"
 fi
 
+# Memory, once a minute, for a head unit that restarts by itself: sm.conf
+# resets the board when Opera (or bds, or ~30 others) dies, and Opera runs
+# the add-on all drive long. One line: uptime, free and cached kB, then the
+# resident kB of opera and bds. /tmp only; the wrapper's keeper takes it to
+# flash with the other logs, so the drive before a restart is still there.
+(
+    MEM="$RUN/mem.log"
+    # by /proc/*/comm, read by the shell itself (no pidof needed, no forks)
+    rss() {
+        for P in /proc/[0-9]*; do
+            read N < "$P/comm" 2>/dev/null || continue
+            [ "$N" = "$1" ] || continue
+            sed -n 's/^VmRSS: *\([0-9]*\).*/\1/p' "$P/status" 2>/dev/null
+            return
+        done
+        echo -
+    }
+    while [ ! -f "$DIR/disabled" ]; do
+        F=`sed -n 's/^MemFree: *\([0-9]*\).*/\1/p' /proc/meminfo 2>/dev/null`
+        C=`sed -n 's/^Cached: *\([0-9]*\).*/\1/p' /proc/meminfo 2>/dev/null`
+        echo "`cut -d' ' -f1 /proc/uptime 2>/dev/null` free $F cached $C opera `rss opera` bds `rss bds.real`" >> "$MEM"
+        # four hours of it at most
+        if [ `wc -l < "$MEM" 2>/dev/null || echo 0` -gt 300 ]; then
+            tail -n 240 "$MEM" > "$MEM.new" 2>/dev/null && mv -f "$MEM.new" "$MEM"
+        fi
+        sleep 60
+    done
+) > /dev/null 2>&1 &
+
 # The daemon, restarted if it ever stops.
 while [ ! -f "$DIR/disabled" ]; do
     "$LUA" "$DIR/tpmsd.lua" --dev "$SRC" --out "$RUN/data.json" --map "$DIR/map" 2>> "$LOG"
