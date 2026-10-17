@@ -158,6 +158,21 @@ def map_tests():
                     ("map: empty", "")]:
         code, _ = run_cmd(m, "GET /map?m=" + q + " HTTP/1.1")
         check(name, code == 400 and open(m).read().strip() == "rr fr rl fl", code)
+    code, body = run_cmd(m, "GET /map?m=rl,fr,rr,fl&_=1792253744000 HTTP/1.1")
+    check("map: image fallback", code == 200 and body == "rl fr rr fl", (code, body))
+    code2, body2 = run_cmd(m, "GET /map?m=rl,fr,rr,fl&_=1792253744001 HTTP/1.1")
+    check("map: retry is idempotent", code2 == 200 and body2 == body, (code2, body2))
+    code, _ = run_cmd(m, "GET /map?m=fl,fr,rl,rr&extra=1 HTTP/1.1")
+    check("map: unexpected query refused", code == 400 and open(m).read().strip() == "rl fr rr fl", code)
+    code, body, head = run_cmd(m, "GET /map.js?m=rr,rl,fr,fl&id=7&_=123 HTTP/1.1", headers=True)
+    check("map.js: confirms write", code == 200 and "TPMS_MAP(7,true)" in body
+          and "javascript" in head and "no-store" in head
+          and open(m).read().strip() == "rr rl fr fl", (code, body))
+    code, body = run_cmd(m, "GET /map.js?m=fl,fl,rl,rr&id=8 HTTP/1.1")
+    check("map.js: refuses bad map", code == 200 and "TPMS_MAP(8,false)" in body
+          and open(m).read().strip() == "rr rl fr fl", (code, body))
+    code, _ = run_cmd(m, "GET /map.js?m=fl,fr,rl,rr&id=alert(1) HTTP/1.1")
+    check("map.js: fixed callback only", code == 400 and open(m).read().strip() == "rr rl fr fl", code)
     return failed
 
 

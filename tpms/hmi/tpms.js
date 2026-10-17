@@ -13,8 +13,9 @@
  * the receiver is back. A small box with the four pressures can also sit
  * over CarPlay and Android Auto (see CARPLAY BOX), where the driver drags it.
  *
- * Tyre rotation: "Rotate tyres", then tap two tyres to swap them. The swap is
- * saved by tpms-cmd.lua (127.0.0.1:8766) in /data_persist, and the daemon
+ * Tyre rotation: tap two tyres for an immediate preview, Done to save the
+ * whole map once, Cancel to discard it. tpms-cmd.lua (127.0.0.1:8766)
+ * saves it in /data_persist, and the daemon
  * then reports the tyres at their new positions, so it survives a restart.
  *
  * Alerts: "Alerts" opens a panel with the values to warn at (low/high
@@ -49,7 +50,8 @@
     var TEXT = {
         vi: {
             item: "Cảm biến lốp (TPMS)", title: "Cảm biến lốp", other: "English",
-            rotate: "Đảo lốp", done: "Xong", pick: "Chạm vào 2 lốp để đổi chỗ",
+            rotate: "Đảo lốp", done: "Xong", pick: "Chạm 2 lốp để đổi chỗ · Xong để lưu", picked: "Đã chọn",
+            saving: "Đang lưu…", saved: "Đã lưu vị trí lốp", saveUnknown: "Chưa xác nhận được. Nhấn Xong để thử lại",
             swapped: "Đã đổi chỗ", saveFail: "Không lưu được (bộ TPMS chưa chạy?)",
             reset: "Đặt lại", wasReset: "Lốp về vị trí gốc",
             cancel: "Hủy", cancelled: "Đã hủy, lốp về như trước",
@@ -76,7 +78,8 @@
         },
         en: {
             item: "Tyre pressure (TPMS)", title: "Tyre pressure", other: "Tiếng Việt",
-            rotate: "Rotate tyres", done: "Done", pick: "Tap two tyres to swap them",
+            rotate: "Rotate tyres", done: "Done", pick: "Tap two tyres to swap · Done to save", picked: "Selected",
+            saving: "Saving…", saved: "Tyre positions saved", saveUnknown: "Save not confirmed. Press Done to retry",
             swapped: "Swapped", saveFail: "Could not save (is the TPMS service running?)",
             reset: "Reset", wasReset: "Tyres back to the receiver's positions",
             cancel: "Cancel", cancelled: "Cancelled, tyres as they were",
@@ -867,7 +870,7 @@
                 b.style.backgroundImage = "url(" + ROT_IMG + ".png)";
                 b.addEventListener("mousedown", function () { b.style.backgroundImage = "url(" + ROT_IMG + "_Hit.png)"; }, false);
                 b.addEventListener("mouseout", function () { b.style.backgroundImage = "url(" + ROT_IMG + ".png)"; }, false);
-                tap(b, function () { b.style.backgroundImage = "url(" + ROT_IMG + ".png)"; fn(); });
+                tap(b, function () { b.style.backgroundImage = "url(" + ROT_IMG + ".png)"; return fn(); });
                 el.rotBtn[id] = b;
             })(rb[i][0], rb[i][1]);
         }
@@ -1103,7 +1106,7 @@
     // down if it is up, out of rotating, else back to where it was opened,
     // as Fuel Economy goes back to the Applications list.
     function tyreBack() {
-        if (state.rotating) { toggleRotate(); return; }
+        if (state.rotating) { return cancelRotation(); }
         if (ump.up) { ump.up = false; render(); return; }
         show(false, true);
     }
@@ -1772,11 +1775,11 @@
         var on = umpOn();
         var old = [el.lang, el.reset, el.rotate, el.cancel, el.set];
         for (var i = 0; i < old.length; i++) { if (on) { putD(old[i], "none"); } }
-        putC(el.rotBar, "tpmsRotBar" + ((on && state.rotating) ? " tpmsShow" : ""));
+        putC(el.rotBar, "tpmsRotBar" + ((on && state.rotating) ? " tpmsShow" : "") + (rot.saving ? " tpmsSaving" : ""));
         if (on && state.rotating) {
             putH(el.rotBtn.cancel, T.cancel);
             putH(el.rotBtn.reset, T.reset);
-            putH(el.rotBtn.done, T.done);
+            putH(el.rotBtn.done, rot.saving ? T.saving : T.done);
         }
         if (!on) { el.umpShow.className = "tpmsUmpShow"; reFx(el.umpShow); return; }
         if (!ump.ctrl) {
@@ -1810,6 +1813,75 @@
     }
 
     // ------------------------------------------------------------ rotation
+    // A draft is local: tapping tyres must not wait for flash writes, the
+    // daemon's 3 s map refresh, or a data poll. Done saves one absolute map,
+    // so a retry cannot swap a pair twice. Its script reply uses the same
+    // transport as the car's working data feed, with no file:// XHR/CORS
+    // dependency. Keep a confirmed preview until the daemon echoes it.
+    var rot = { from: null, draft: null, preview: null, saving: false, uncertain: false,
+                target: null, before: null, echoChanged: false, serial: 0, timer: null, cancel: null, message: "", quiet: false };
+    function validMap(m) {
+        if (typeof m !== "string" || !/^(fl|fr|rl|rr)( (fl|fr|rl|rr)){3}$/.test(m)) { return null; }
+        var a = m.split(" ");
+        for (var i = 0; i < TYRES.length; i++) { if (a.indexOf(TYRES[i]) < 0) { return null; } }
+        return m;
+    }
+    function rotationMap() { return rot.preview || validMap(state.data && state.data.map); }
+    function rotationTarget() { return (state.open && state.rotating) ? rot.draft : rot.preview; }
+    function remapTyres(tyres, from, to) {
+        if (!tyres || !validMap(from) || !validMap(to) || from === to) { return tyres; }
+        var a = from.split(" "), b = to.split(" "), out = {};
+        for (var i = 0; i < TYRES.length; i++) { out[TYRES[i]] = tyres[TYRES[a.indexOf(b[i])]]; }
+        return out;
+    }
+    function rotationData(d) {
+        var target = rotationTarget();
+        if (!d || !target || d.map === target) { return d; }
+        var out = {}, k;
+        for (k in d) { if (d.hasOwnProperty(k)) { out[k] = d[k]; } }
+        out.tyres = remapTyres(d.tyres, d.map, target);
+        return out;
+    }
+    function rotationLast(last, d) {
+        if (!last) { return last; }
+        return { t: last.t, tyres: remapTyres(last.tyres, last.map || (d && d.map), rotationTarget()) };
+    }
+    function rotationFinish(target, message) {
+        clearTimeout(rot.timer);
+        rot.saving = rot.uncertain = false;
+        rot.cancel = null;
+        rot.preview = (state.data && state.data.map === target) ? null : target;
+        rot.from = rot.draft = null;
+        state.rotating = false;
+        state.pick = null;
+        rot.quiet = true;
+        note(message || "");
+        rot.quiet = false;
+    }
+    function rotationRead(d) {
+        var m = validMap(d && d.map);
+        if (!m) { return; }
+        if (rot.preview === m) { rot.preview = null; }
+        if (m !== rot.before) { rot.echoChanged = true; }
+        // If the save reply was lost, a changed map echoed by the daemon
+        // is also confirmation; an old, matching sample alone proves nothing.
+        if (rot.uncertain && rot.echoChanged && m === rot.target) { rotationFinish(m, rot.message); }
+    }
+    function rotationSend(target, id, done) {
+        var s = document.createElement("script"), over = false;
+        function clean() {
+            window.TPMS_MAP = null;
+            if (s.parentNode) { s.parentNode.removeChild(s); }
+        }
+        function end(ok) { if (over) { return; } over = true; clean(); done(ok); }
+        window.TPMS_MAP = function (n, ok) { if (n === id) { end(ok === true); } };
+        s.onerror = function () { end(null); };   // the write may have happened
+        s.onload = function () { setTimeout(function () { end(null); }, 0); };
+        s.src = CMD + "map.js?m=" + target.split(" ").join(",") + "&id=" + id + "&_=" + new Date().getTime();
+        try { (document.getElementsByTagName("head")[0] || document.body).appendChild(s); }
+        catch (e) { end(false); }
+        return function () { if (!over) { over = true; clean(); } };
+    }
     function note(text) {
         state.note = text;
         state.noteUntil = new Date().getTime() + 4000;
@@ -1817,59 +1889,74 @@
     }
 
     function toggleRotate() {
-        state.rotating = !state.rotating;
+        if (rot.saving) { return false; }
+        if (state.rotating) { return saveRotation(rot.draft, T.saved); }
+        if (rot.uncertain) { state.rotating = true; render(); return; }   // resume an unconfirmed save
+        var m = rotationMap();
+        if (!m) { note(T.waiting); return false; }
+        state.rotating = true;
         state.pick = null;
-        // what Cancel goes back to: the map as this round of swaps starts
-        state.rotFrom = (state.rotating && state.data && typeof state.data.map === "string") ? state.data.map : null;
-        state.rotChanged = false;
+        rot.from = rot.draft = m;
+        state.note = "";
+        state.noteUntil = 0;
         render();
+    }
+
+    function saveRotation(target, message) {
+        if (rot.saving || !validMap(target)) { return false; }
+        if (target === rot.from && !rot.uncertain) { rotationFinish(target, ""); return; }
+        var id = ++rot.serial, wasUncertain = rot.uncertain;
+        rot.saving = rot.uncertain = true;
+        rot.target = target;
+        rot.before = validMap(state.data && state.data.map);
+        rot.echoChanged = rot.before !== target;
+        rot.message = message;
+        state.pick = null;
+        rot.timer = setTimeout(function () {
+            if (!rot.saving || id !== rot.serial) { return; }
+            if (rot.cancel) { rot.cancel(); }
+            rot.saving = false;
+            note(T.saveUnknown);     // the write may have happened; retry is idempotent
+        }, 10000);
+        render();
+        rot.cancel = rotationSend(target, id, function (ok) {
+            if (id !== rot.serial || !rot.saving) { return; }
+            if (ok === true) { rotationFinish(target, message); poll(); }
+            else if (ok === false) {
+                clearTimeout(rot.timer);
+                rot.saving = false;
+                rot.uncertain = wasUncertain;
+                note(T.saveFail);     // keep the draft, so Done can retry
+            } else { poll(); }        // lost reply: wait for rotationRead
+        });
     }
 
     function cancelRotation() {
-        var from = state.rotFrom;
-        state.rotating = false;
-        state.pick = null;
-        state.rotFrom = null;
-        var now = (state.data && typeof state.data.map === "string") ? state.data.map : null;
-        var changed = state.rotChanged;
-        state.rotChanged = false;
-        // a swap sent a moment ago is not in data.json yet (the daemon reads
-        // the map every 3 s): rotChanged covers that
-        if (from && (changed || from !== now) && /^(fl|fr|rl|rr)( (fl|fr|rl|rr)){3}$/.test(from)) {
-            cmdSend("map?m=" + from.split(" ").join(","), function (ok) {
-                if (ok === false) { note(T.saveFail); return; }
-                note(T.cancelled);
-                setTimeout(poll, 3500);     // the daemon re-reads the map every 3 s
-            });
-        }
-        render();
+        if (rot.saving) { return false; }
+        if (rot.uncertain) { return saveRotation(rot.from, T.cancelled); }
+        rotationFinish(rot.from, rot.draft !== rot.from ? T.cancelled : "");
     }
 
     function resetMap() {
+        if (!state.rotating || rot.saving || rot.uncertain) { return false; }
         state.pick = null;
-        state.rotChanged = true;
-        cmdSend("reset", function (ok) {
-            if (ok === false) { note(T.saveFail); return; }
-            note(T.wasReset);
-            setTimeout(poll, 3500);     // the daemon re-reads the map every 3 s
-        });
-        render();
+        rot.draft = TYRES.join(" ");
+        note(T.wasReset);
     }
 
     function pickTyre(k) {
         return function () {
-            if (!state.rotating) { return false; }
+            if (!state.rotating || rot.saving || rot.uncertain) { return false; }
+            state.note = "";
+            state.noteUntil = 0;
             if (state.pick === null) { state.pick = k; render(); return; }
             var a = state.pick;
             state.pick = null;
             if (a === k) { render(); return; }
-            state.rotChanged = true;
-            cmdSend("swap?a=" + a + "&b=" + k, function (ok) {
-                if (ok === false) { note(T.saveFail); return; }
-                note(T.swapped + ": " + T[a] + " – " + T[k]);
-                setTimeout(poll, 3500);     // the daemon re-reads the map every 3 s
-            });
-            render();
+            var m = rot.draft.split(" "), i = TYRES.indexOf(a), j = TYRES.indexOf(k), tmp = m[i];
+            m[i] = m[j]; m[j] = tmp;
+            rot.draft = m.join(" ");
+            note(T.swapped + ": " + T[a] + " – " + T[k]);
         };
     }
 
@@ -1921,18 +2008,18 @@
         putD(el.lang, (state.rotating || umpUp) ? "none" : "block");
         putH(el.reset, T.reset);
         putD(el.reset, (state.rotating && !umpUp) ? "block" : "none");
-        putH(el.rotate, state.rotating ? T.done : T.rotate);
+        putH(el.rotate, state.rotating ? (rot.saving ? T.saving : T.done) : T.rotate);
         putD(el.set, (state.rotating || umpUp) ? "none" : "block");
         putH(el.cancel, T.cancel);
         putD(el.cancel, (state.rotating && !umpUp) ? "block" : "none");
         putC(el.rotate, "tpmsRotate" + (state.rotating ? " tpmsOn" : ""));
         putH(el.setTxt, T.set);
-        var d = state.data;
+        var d = rotationData(state.data);
         var ok = fresh(d);
         var limits = effLimits(d);
         var alarms = [];
         var probs = [];
-        var last = ok ? null : lastSeen(d);
+        var last = ok ? null : rotationLast(lastSeen(d), d);
         var badMap = {};                      // also feeds the 3D view (tpms3d.js)
 
         for (var i = 0; i < TYRES.length; i++) {
@@ -1969,12 +2056,18 @@
         // (the rotation row, or the add-on's own buttons when there is no bar)
         var stHtml, stCls;
         var stUp = (state.rotating || !umpOn()) ? " tpmsStatusUp" : "";
-        if (state.noteUntil > new Date().getTime()) {
+        if (state.rotating && rot.saving) {
+            stHtml = T.saving;
+            stCls = "tpmsStatus tpmsStatusPick" + stUp;
+        } else if (state.rotating && rot.uncertain) {
+            stHtml = T.saveUnknown;
+            stCls = "tpmsStatus tpmsStatusPick" + stUp;
+        } else if (state.noteUntil > new Date().getTime()) {
             stHtml = state.note;
             stCls = "tpmsStatus" + stUp;
         } else if (state.rotating) {
             // in a dark pill of its own: the picked tyre's red frame reaches up here
-            stHtml = '<span class="tpmsHint">' + T.pick + '</span>';
+            stHtml = '<span class="tpmsHint">' + (state.pick ? T.picked + ": " + T[state.pick] + " · " : "") + T.pick + '</span>';
             stCls = "tpmsStatus tpmsStatusPick" + stUp;
         } else if (ok) {
             // A state, not a message: see statusChip.
@@ -2142,7 +2235,7 @@
     function flashIfChanged(k, node, text) {
         var before = el.last[k];
         el.last[k] = text;
-        if (!state.open || before === undefined || before === text || text === "--") { return; }
+        if (!state.open || state.rotating || rot.preview || rot.quiet || before === undefined || before === text || text === "--") { return; }
         node.className = "tpmsP";
         setTimeout(function () { node.className = "tpmsP tpmsFlash"; }, 20);
         setTimeout(function () { node.className = "tpmsP"; }, 1200);
@@ -2158,7 +2251,7 @@
     // A write when what is shown changes (at most once a minute), else every
     // SAVE_IDLE_MS: a few small writes an hour.
     var SAVE_MIN_MS = 60 * 1000, SAVE_IDLE_MS = 5 * 60 * 1000;
-    var saved = { at: 0, key: "" };
+    var saved = { at: 0, key: "", map: null };
     state.live = null;      // { t: ms, tyres } from this start
     state.liveAt = 0;
 
@@ -2221,7 +2314,7 @@
                                 temp: typeof v[1] === "number" ? v[1] : null };
             any = any || typeof v[0] === "number";
         }
-        return any ? { t: l.t * 1000, tyres: tyres } : null;
+        return any ? { t: l.t * 1000, tyres: tyres, map: d.map } : null;
     }
 
     function keepLive(d) {
@@ -2238,12 +2331,15 @@
             key += p + "," + c + " ";
         }
         if (!any) { return; }   // the box is there but its sensors asleep
-        state.live = { t: now, tyres: tyres };
+        state.live = { t: now, tyres: tyres, map: d.map };
         state.liveAt = now;
-        var due = (key !== saved.key) ? now - saved.at >= SAVE_MIN_MS : now - saved.at >= SAVE_IDLE_MS;
+        // A confirmed rotation must also update the saved readings' positions.
+        var due = (validMap(d.map) && d.map !== saved.map) ||
+                  ((key !== saved.key) ? now - saved.at >= SAVE_MIN_MS : now - saved.at >= SAVE_IDLE_MS);
         if (!due) { return; }
         saved.at = now;
         saved.key = key;
+        saved.map = d.map;
         cmdSend("last?t=" + Math.floor(now / 1000) + q, function () { /* best effort */ });
     }
 
@@ -2334,7 +2430,7 @@
             // new = a seq we have not seen (or no seq at all: the simulator)
             var isNew = d && (typeof d.seq !== "number" || d.seq !== state.seq);
             if (d && d.seq !== state.seq) { state.seq = d.seq; state.seqAt = new Date().getTime(); }
-            if (d) { state.data = d; state.fails = 0; adoptCfg(d.cfg); }
+            if (d) { state.data = d; state.fails = 0; adoptCfg(d.cfg); rotationRead(d); }
             if (d && fresh(d)) { keepLive(d); }
             else if (++state.fails >= 3) { state.data = { connected: false }; }
             if (isNew) {

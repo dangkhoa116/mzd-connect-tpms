@@ -513,6 +513,7 @@
  * panels, in the stock dialog button's picture (165x80) scaled down. */
 .tpmsRotBar { display: none; position: absolute; left: 182px; top: 362px; width: 356px; height: 50px; z-index: 8; }
 .tpmsRotBar.tpmsShow { display: block; }
+.tpmsRotBar.tpmsSaving .tpmsRotBtn { opacity: 0.55; }
 .tpmsRotBtn {
     float: left; width: 112px; height: 50px; margin: 0 3px; line-height: 50px; text-align: center;
     background-repeat: no-repeat; background-position: center;
