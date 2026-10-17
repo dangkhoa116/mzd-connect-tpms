@@ -568,7 +568,7 @@ def touch_tests(bds_ok):
     rc, out = trun(c)
     ok, why = bds_ok(c)
     check("touch: CAI DAT installs (%s)" % why,
-          rc == 0 and ok and why.startswith("wrapper"), out + tlog(c))
+          rc == 75 and ok and why.startswith("wrapper"), out + tlog(c))
     check("touch: ...the software route", (c.read("data_persist/tpms/route") or b"").strip() == b"sw")
     check("touch: ...after the car check passed", "running tpms-precheck.sh" in tlog(c), tlog(c))
     check("touch: ...says so, then restarts with Mazda's SafeReboot",
@@ -585,7 +585,7 @@ def touch_tests(bds_ok):
     check("touch: an installed car shows INSTALLED and its tyres",
           "DA CAI / INSTALLED" in c.stublog() and "FL 2.5" in c.stublog(), c.stublog())
     check("touch: GO BO puts the stock bds back",
-          rc == 0 and c.read("jci/bds/bds") == STOCK_BDS, out + tlog(c))
+          rc == 75 and c.read("jci/bds/bds") == STOCK_BDS, out + tlog(c))
     check("touch: ...and restarts too", c.stublog().count("SafeReboot") == 2, c.stublog())
 
     # Logs: every insertion takes them home, even one that is cancelled.
@@ -616,7 +616,7 @@ def touch_tests(bds_ok):
     ok, why = bds_ok(c)
     check("touch: an armed trial is switched off first", "v3 off" in c.stublog(), c.stublog())
     check("touch: ...then installed (%s)" % why,
-          rc == 0 and ok and why.startswith("wrapper"), out + tlog(c))
+          rc == 75 and ok and why.startswith("wrapper"), out + tlog(c))
 
     # The car check refuses (a stray bds.real): nothing is installed.
     c = touch_car([0])
@@ -631,7 +631,7 @@ def touch_tests(bds_ok):
     c = touch_car([0])
     c.write("dbus-fails", b"")
     rc, out = trun(c)
-    check("touch: SafeReboot refused -> plain reboot", rc == 0 and "SafeReboot" in c.stublog()
+    check("touch: SafeReboot refused -> plain reboot", rc == 75 and "SafeReboot" in c.stublog()
           and "\nreboot" in "\n" + c.stublog(), c.stublog())
 
     # A kit file missing from the stick: say so, change nothing.
@@ -642,8 +642,9 @@ def touch_tests(bds_ok):
     check("touch: a missing kit file changes nothing", rc != 0 and c.tree() == before, out + tlog(c))
     check("touch: ...and names it", "ble.bts" in c.stublog(), c.stublog())
 
-    # One stick, two touch kits: the launcher asks which.
-    c = touch_car([1])
+    # One stick, two touch kits: the launcher asks which (and confirms
+    # before the CarPlay kit, which restarts the unit itself).
+    c = touch_car([1, 0])
     c.write("usb/wcp-touch.sh", ('#!/bin/sh\necho "wcp payload" >> "%s/stub.log"\n' % c.t).encode())
     before = c.tree()
     rc, out = trun(c)
@@ -653,6 +654,14 @@ def touch_tests(bds_ok):
     rc, out = trun(c)
     check("touch: TPMS then HUY changes nothing", c.tree() == before and "tpms-touch" in tlog(c),
           c.stublog() + tlog(c))
+    # TPMS installs and restarts the unit: the launcher offers nothing more.
+    c.write("stub.log", b"")
+    c.write("dialog.seq", b"0\n0\n0\n")
+    rc, out = trun(c)
+    ok, why = bds_ok(c)
+    check("touch: TPMS + CarPlay stick: install, restart, no other kit after it",
+          rc == 0 and ok and "SafeReboot" in c.stublog() and "LAM TIEP" not in c.stublog()
+          and "wcp payload" not in c.stublog(), c.stublog())
 
 
 if __name__ == "__main__":

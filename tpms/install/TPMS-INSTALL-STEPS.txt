@@ -11,7 +11,7 @@ TAT NGUON THAT = tat may, MO CUA, cho man hinh TOI HAN, them 30 giay.
 CACH 1 - CHAM (khong can ban phim)
 -----------------------------------------------------------------
 1. Cam USB. Hop thoai cap nhat cua Mazda hien ra -> bam cai dat.
-2. Chon TPMS (neu hoi TPMS / CARPLAY).
+2. Chon TPMS (neu hoi chon kit: TPMS / CARPLAY / VIETNAV).
 3. Man hinh trang thai -> bam CAI DAT. Doi chu "Da cai TPMS".
    (Neu ban thu con bat, no tu tat truoc. Neu xe khong dat kiem
    tra, no dung lai va khong doi gi.)
@@ -56,7 +56,7 @@ Real power-down = ignition off, door open, screen fully dark, 30 s
 
 WAY 1 - TOUCH (no keyboard)
 1. Insert the USB. Mazda's update dialog appears -> tap install.
-2. Choose TPMS (if it asks TPMS / CARPLAY).
+2. Choose TPMS (if it asks which kit: TPMS / CARPLAY / VIETNAV).
 3. Status screen -> CAI DAT (install). Wait for "TPMS installed".
    (An armed trial is switched off first. If the car check fails it
    stops and changes nothing.)

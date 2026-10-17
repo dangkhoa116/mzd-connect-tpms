@@ -19,8 +19,9 @@
 #   Done, it restarts the car's screen (owner, 16 Oct 2026), as the CarPlay
 #   touch kit does: Mazda's own SafeReboot over D-Bus, plain reboot only if
 #   that is not there. The wrapper and the BLE service pack take effect at
-#   bds's next start, which a reboot is. Anything that did not finish
-#   restarts nothing, and says so. If TPMS or Bluetooth does not come back
+#   bds's next start, which a reboot is. It then exits 75, which tells the
+#   shared launcher the unit is restarting, so it offers no other kit.
+#   Anything that did not finish restarts nothing, and says so. If TPMS or Bluetooth does not come back
 #   after the restart, a real power-down is the next step (the card).
 #
 # Everything it changes is what those scripts change, with their backups,
@@ -232,4 +233,5 @@ else
     sync
     reboot
 fi
-exit 0
+# 75: the unit is restarting - the shared launcher ends the session here.
+exit 75
