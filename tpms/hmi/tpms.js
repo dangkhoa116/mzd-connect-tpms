@@ -40,7 +40,7 @@
 
     // Equal to tpms/VERSION (build-kit.py refuses a kit where they differ);
     // shown in Settings > About and on the touch installer's dialog.
-    var TPMS_VERSION = "0.9.2";
+    var TPMS_VERSION = "0.9.3";
 
     // Set by the loader (tpms-loader.js) on the car; the defaults are the old
     // index.html layout.
@@ -873,9 +873,9 @@
             (function (id, fn) {
                 var b = make("div", "tpmsRotBtn", el.rotBar);
                 b.style.backgroundImage = "url(" + ROT_IMG + ".png)";
-                b.addEventListener("mousedown", function () { if (!rot.saving) { rot.pressed = id; render(); } }, false);
-                b.addEventListener("mouseout", function () { if (rot.pressed === id) { rot.pressed = null; render(); } }, false);
-                tap(b, function () { rot.pressed = null; var r = fn(); render(); return r; });
+                b.addEventListener("mousedown", function () { if (!rot.saving) { rot.pressed = id; umpRender(); } }, false);
+                b.addEventListener("mouseout", function () { if (rot.pressed === id) { rot.pressed = null; umpRender(); } }, false);
+                tap(b, function () { rot.pressed = null; var r = fn(); if (r === false) { umpRender(); } return r; });
                 el.rotBtn[id] = b;
             })(rb[i][0], rb[i][1]);
         }
@@ -884,7 +884,7 @@
         // no commander highlight. Never consume the event.
         document.addEventListener("mousedown", rotationTouch, true);
         document.addEventListener("mouseup", function () {
-            if (rot.pressed) { rot.pressed = null; if (state.rotating) { render(); } }
+            if (rot.pressed) { rot.pressed = null; if (state.rotating) { umpRender(); } }
         }, true);
 
         // Alerts panel, over the stage: the values to warn at.
@@ -1883,16 +1883,24 @@
         if (rot.saving) { return; }
         var order = rotationOrder(), i = order.indexOf(rot.focus), next = i;
         if (i < 0) { i = next = 0; }
-        if (ev === "selectStart") { rot.ignoreSelect = false; rot.pressed = rot.focus; render(); return; }
-        if (ev === "selectCancel") { rot.ignoreSelect = true; rot.pressed = null; render(); return; }
+        if (ev === "selectStart") {
+            rot.ignoreSelect = false;
+            rot.pressed = TYRES.indexOf(rot.focus) < 0 ? rot.focus : null;
+            if (rot.pressed) { umpRender(); }
+            return;
+        }
+        if (ev === "selectCancel") { rot.ignoreSelect = true; rot.pressed = null; umpRender(); return; }
         if (ev === "select") {
             if (rot.ignoreSelect) { rot.ignoreSelect = false; return; }
             rot.pressed = null;
-            if (rot.focus === "cancel") { cancelRotation(); }
-            else if (rot.focus === "reset") { resetMap(); }
-            else if (rot.focus === "done") { toggleRotate(); }
-            else { pickTyre(rot.focus)(); }
-            render(); return;
+            var result;
+            if (rot.focus === "cancel") { result = cancelRotation(); }
+            else if (rot.focus === "reset") { result = resetMap(); }
+            else if (rot.focus === "done") { result = toggleRotate(); }
+            else { result = pickTyre(rot.focus)(); }
+            // Each action owns its render. A refusal only releases the button.
+            if (result === false) { umpRender(); }
+            return;
         }
         if (ev === "cw") { next = Math.min(6, i + 1); }
         else if (ev === "ccw") { next = Math.max(0, i - 1); }
@@ -2126,6 +2134,9 @@
         }
     }
     function renderNow() {
+        var vis = onScreen(), paintTyres = vis && !nat.covered;
+        if (!paintTyres && state.tyresPainted) { el.last = {}; }
+        state.tyresPainted = paintTyres;
         T = pickText();
         putH(el.title, T.title);
         putH(el.lang, T.other);
@@ -2143,7 +2154,6 @@
         var d = rotationData(state.data);
         var ok = fresh(d);
         var limits = effLimits(d);
-        var alarms = [];
         var probs = [];
         var last = ok ? null : rotationLast(lastSeen(d), d);
         var badMap = {};                      // also feeds the 3D view (tpms3d.js)
@@ -2153,6 +2163,8 @@
             var t = (ok && d.tyres) ? d.tyres[k] : (last ? last.tyres[k] : null);
             var bad = ok ? problem(t, limits) : null;
             badMap[k] = bad;
+            if (bad) { probs.push({ k: k, bad: bad, t: t }); }
+            if (!paintTyres) { continue; }
             var c = el.cell[k];
             putH(c.name, (state.rotating && state.pick === k ? '<img class="tpmsPickMark" src="common/controls/Button/images/IcnButtonCheckBox_Checked.png">' : "") + T[k]);
             var ptext = fmtPU(t && t.p);
@@ -2160,7 +2172,8 @@
             flashIfChanged(k, c.p, ptext);
             // Bar: 0 to 3.5 bar, slides to the new value (CSS transition).
             var frac = (t && typeof t.p === "number") ? Math.max(0, Math.min(1, t.p / 3.5)) : 0;
-            c.bar.firstChild.style.width = Math.round(frac * 100) + "%";
+            var width = Math.round(frac * 100) + "%";
+            if (c.bar.firstChild.style.width !== width) { c.bar.firstChild.style.width = width; }
             // The warning goes on the temperature line, on the side facing the car.
             var note = bad ? '<span class="tpmsNote">' + T[bad] + '</span>' : "";
             var temp = fmtTD(t && t.temp) + " " + tuLabel();
@@ -2173,56 +2186,53 @@
             putC(el.glow[k], "tpmsGlow tpmsGlow_" + k + (bad ? " tpmsBad" : "") + (ok ? "" : " tpmsOff"));
             putC(el.tyre[k], "tpmsTyre tpmsTyre_" + k + (bad ? " tpmsBad" : ""));
             putC(el.line[k], "tpmsLine tpmsLine_" + k + (bad ? " tpmsBad" : "") + (ok ? "" : " tpmsOff"));
-            if (bad) {
-                alarms.push(T[k] + ": " + T[bad] + (t && typeof t.p === "number" ? " " + fmtPU(t.p) + puLabel() : ""));
-                probs.push({ k: k, bad: bad, t: t });
+        }
+
+        if (paintTyres) {
+            // under the ring; at the top while something else holds the bottom
+            // (the rotation row, or the add-on's own buttons when there is no bar)
+            var stHtml, stCls;
+            var stUp = (state.rotating || !umpOn()) ? " tpmsStatusUp" : "";
+            if (state.rotating && rot.saving) {
+                stHtml = statusChip("tpmsHint", T.saving, "", false);
+                stCls = "tpmsStatus tpmsStatusPick" + stUp;
+            } else if (state.rotating && rot.uncertain) {
+                stHtml = statusChip("tpmsHint", T.saveUnknown, "", false);
+                stCls = "tpmsStatus tpmsStatusPick" + stUp;
+            } else if (state.noteUntil > new Date().getTime()) {
+                stHtml = state.note ? statusChip("tpmsHint", state.note, "", false) : "";
+                stCls = "tpmsStatus" + stUp;
+            } else if (state.rotating) {
+                // Keep guidance above the cells and their focus frames.
+                stHtml = statusChip("tpmsHint", state.pick ? T[state.pick] : T.pick,
+                                    state.pick ? T.pickNext : T.pickSave, false);
+                stCls = "tpmsStatus tpmsStatusPick" + stUp;
+            } else if (ok) {
+                // A state, not a message: see statusChip.
+                // no time until the car has said what time it is (see wallMs)
+                stHtml = statusChip("tpmsChipOk", T.ok,
+                                                 clockOk(state.liveAt) ? T.updated + " " + when(state.liveAt) : "");
+                stCls = "tpmsStatus" + stUp;
+            } else {
+                // Waiting and lost are states too, greyed icon, plus when the
+                // values shown (greyed) were last seen.
+                stHtml = statusChip(d ? "tpmsChipBad" : "tpmsChipWait", d ? T.noData : T.waiting,
+                                                 last ? T.lastAt + " " + when(last.t) : "");
+                stCls = "tpmsStatus" + stUp;
+            }
+
+            // only when it changes: rebuilding it every poll (2 s) re-laid the
+            // balloon each time, and on the car it twitched
+            // and the balloon is measured on screen only (hidden it has no
+            // width): once after each change, on the first render that shows it
+            var stKey = stCls + "|" + stHtml;
+            if (stKey !== state.stKey) {
+                el.status.innerHTML = stHtml;
+                el.status.className = stCls;
+                state.stKey = stKey;
+                state.stFit = false;
             }
         }
-
-        // under the ring; at the top while something else holds the bottom
-        // (the rotation row, or the add-on's own buttons when there is no bar)
-        var stHtml, stCls;
-        var stUp = (state.rotating || !umpOn()) ? " tpmsStatusUp" : "";
-        if (state.rotating && rot.saving) {
-            stHtml = statusChip("tpmsHint", T.saving, "", false);
-            stCls = "tpmsStatus tpmsStatusPick" + stUp;
-        } else if (state.rotating && rot.uncertain) {
-            stHtml = statusChip("tpmsHint", T.saveUnknown, "", false);
-            stCls = "tpmsStatus tpmsStatusPick" + stUp;
-        } else if (state.noteUntil > new Date().getTime()) {
-            stHtml = state.note ? statusChip("tpmsHint", state.note, "", false) : "";
-            stCls = "tpmsStatus" + stUp;
-        } else if (state.rotating) {
-            // Keep guidance above the cells and their focus frames.
-            stHtml = statusChip("tpmsHint", state.pick ? T[state.pick] : T.pick,
-                                state.pick ? T.pickNext : T.pickSave, false);
-            stCls = "tpmsStatus tpmsStatusPick" + stUp;
-        } else if (ok) {
-            // A state, not a message: see statusChip.
-            // no time until the car has said what time it is (see wallMs)
-            stHtml = statusChip("tpmsChipOk", T.ok,
-                                             clockOk(state.liveAt) ? T.updated + " " + when(state.liveAt) : "");
-            stCls = "tpmsStatus" + stUp;
-        } else {
-            // Waiting and lost are states too, greyed icon, plus when the
-            // values shown (greyed) were last seen.
-            stHtml = statusChip(d ? "tpmsChipBad" : "tpmsChipWait", d ? T.noData : T.waiting,
-                                             last ? T.lastAt + " " + when(last.t) : "");
-            stCls = "tpmsStatus" + stUp;
-        }
-
-        // only when it changes: rebuilding it every poll (2 s) re-laid the
-        // balloon each time, and on the car it twitched
-        // and the balloon is measured on screen only (hidden it has no
-        // width): once after each change, on the first render that shows it
-        var stKey = stCls + "|" + stHtml;
-        if (stKey !== state.stKey) {
-            el.status.innerHTML = stHtml;
-            el.status.className = stCls;
-            state.stKey = stKey;
-            state.stFit = false;
-        }
-        if (!state.stFit && onScreen()) { state.stFit = statusBalloon() !== false; }
         state.probs = probs;
         notify(probs);
         window.TPMS_3D = { ok: ok, bad: badMap };   // read by tpms3d.js when present
@@ -2230,7 +2240,7 @@
         // Alerts panel.
         var pn = state.panel && !state.rotating;
         putC(el.panel, "tpmsPanel" + (pn ? " tpmsShow" : ""));
-        if (el.pView) { el.pView.style.display = (SKIN === "xray") ? "block" : "none"; }
+        if (el.pView) { putD(el.pView, (SKIN === "xray") ? "block" : "none"); }
         if (pn) {
             putH(el.pTitle, T.set);
             var rl = (d && d.limits) ? d.limits : {};
@@ -2287,7 +2297,6 @@
         }
 
         scanTo(!ok);
-        var vis = onScreen();
         putC(el.view, "tpmsView" + (vis ? " tpmsShow" : "") + (ok ? "" : " tpmsWait") +
                             ((SKIN === "xray") ? " tpmsXr" : "") + (prefsKnown() ? "" : " tpmsPrefWait") +
                             (nat.covered ? " tpmsUnder" : ""));
@@ -2295,6 +2304,8 @@
         putC(el.title, "tpmsTitle" + ((vis && prefsKnown()) ? " tpmsShow" : ""));
         putC(el.back, "tpmsBack" + ((fromHome() && vis) ? " tpmsShow" : ""));
         reFx(el.view); reFx(el.title); reFx(el.back);
+        // Measure only after the view is displayed, including the first open.
+        if (paintTyres && !state.stFit) { state.stFit = statusBalloon() !== false; }
 
         // Home-screen widget: four pressures at a glance, only on Home, and
         // only while it is turned on in Settings.
@@ -2340,8 +2351,8 @@
         }
         var anyBad = false;
         if (on) {
-            el.cp.style.left = CPX + "px";
-            el.cp.style.top = CPY + "px";
+            if (el.cp.style.left !== CPX + "px") { el.cp.style.left = CPX + "px"; }
+            if (el.cp.style.top !== CPY + "px") { el.cp.style.top = CPY + "px"; }
             var pos = HOME_POS[LANG] || HOME_POS.en;
             putH(el.cpTitle, "TPMS<span>" + ((!ok && last) ? when(last.t) : UNIT) + "</span>");
             for (var i = 0; i < TYRES.length; i++) {
@@ -2363,7 +2374,7 @@
     function flashIfChanged(k, node, text) {
         var before = el.last[k];
         el.last[k] = text;
-        if (!state.open || state.rotating || rot.preview || rot.quiet || before === undefined || before === text || text === "--") { return; }
+        if (!state.open || !onScreen() || nat.covered || state.rotating || rot.preview || rot.quiet || before === undefined || before === text || text === "--") { return; }
         node.className = "tpmsP";
         setTimeout(function () { node.className = "tpmsP tpmsFlash"; }, 20);
         setTimeout(function () { node.className = "tpmsP"; }, 1200);
@@ -2491,7 +2502,7 @@
     // empty screen after every start.
     var DATA_JS = DATA.replace(/\.json$/, ".js");
     var FEEDS = window.TPMS_FEEDS || ["script-http", "xhr-http", "xhr-file", "script-file"];
-    var feed = { i: 0, miss: 0, busy: false, ok: {}, said: {} };
+    var feed = { i: 0, miss: 0, busy: false, ok: {}, said: {}, stable: 0, key: null };
 
     function hmiLog(m) {
         if (feed.said[m]) { return; }      // each news once per start
@@ -2542,15 +2553,21 @@
     // Nothing of ours on screen (the tyre screen, Settings, the home widget,
     // the box over CarPlay): a poll every IDLE_POLL_MS is enough for the
     // status-bar warning, and a third of the work for a browser that runs
-    // all drive long. Fast again until a feed has worked, and on any screen
-    // of ours.
-    var IDLE_POLL_MS = 6000, lastPoll = 0;
+    // all drive long. A visible surface can use 4 s after stable samples;
+    // startup, editing and visible alarms retain the 2 s cadence.
+    var IDLE_POLL_MS = 6000, CALM_POLL_MS = 4000, lastPoll = 0;
     function idle() {
         return !!state.seqAt && !state.open && !nat.layer && !state.panel && !homeWanted() &&
                !(CP !== "off" && CP_CTX[where()]);
     }
     function tick() {
-        if (idle() && new Date().getTime() - lastPoll < IDLE_POLL_MS - 200) { return; }
+        // Four identical fresh samples allow nominal 4 s polls on visible
+        // surfaces. Editing, visible alarms and recovery keep 2 s; the
+        // existing fully hidden 6 s cadence is unchanged.
+        var period = idle() ? IDLE_POLL_MS :
+            (feed.stable >= 3 && !state.rotating && !nat.layer && !state.panel && !state.probs.length ? CALM_POLL_MS : POLL_MS);
+        var elapsed = new Date().getTime() - lastPoll;
+        if (elapsed >= 0 && elapsed < period - 200) { return; }
         poll();
     }
 
@@ -2565,6 +2582,11 @@
             // new = a seq we have not seen (or no seq at all: the simulator)
             var isNew = d && (typeof d.seq !== "number" || d.seq !== state.seq);
             if (d && d.seq !== state.seq) { state.seq = d.seq; state.seqAt = new Date().getTime(); }
+            if (d && isNew && fresh(d)) {
+                var key = JSON.stringify([d.connected, d.map, d.tyres, d.limits, d.cfg, d.last]);
+                feed.stable = key === feed.key ? Math.min(3, feed.stable + 1) : 0;
+                feed.key = key;
+            } else { feed.stable = 0; feed.key = null; }
             if (d) { state.data = d; state.fails = 0; adoptCfg(d.cfg); rotationRead(d); }
             if (d && fresh(d)) { keepLive(d); }
             else if (++state.fails >= 3) { state.data = { connected: false }; }
