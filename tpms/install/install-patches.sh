@@ -2,7 +2,7 @@
 # install-patches.sh - the shared touch launcher for this stick.
 # Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
 # SPDX-License-Identifier: MIT
-# mzd-touch-launcher: 7
+# mzd-touch-launcher: 8
 #
 # TouchTune's update trigger (github.com/Miatafy/TouchTune, GPL-3.0, by
 # Miatafy) runs a file of this name from the stick root, as root, when
@@ -101,7 +101,7 @@ desc() {
         tpms)    echo "TPMS (ap suat lop): `state tpms`" ;;
         wcp)     echo "CARPLAY (khong day): `state wcp`" ;;
         vietnav) echo "VIETNAV (HUD): `state vietnav`" ;;
-        *)       echo "SpeedMap (canh bao giao thong)" ;;
+        *)       echo "SpeedMap (canh bao giao thong / traffic alerts)" ;;
     esac
 }
 
@@ -131,7 +131,7 @@ legend() {
     i=1
     while [ "$i" -le "$N" ]; do
         eval "k=\$K$i"
-        [ "$k" = other ] && TEXT="${TEXT}SpeedMap (canh bao giao thong)\\n"
+        [ "$k" = other ] && TEXT="${TEXT}SpeedMap (canh bao giao thong / traffic alerts)\\n"
         i=$((i + 1))
     done
 }
@@ -161,28 +161,28 @@ say() { # a note with one OK button; waits for the tap
 
 # Dedicated collection entry. Never enter a kit or change the watchdog on
 # this route. The progress dialog is replaced only after collection returns.
-ask3 "CAI DAT = chon bo cai.\\nLog = lay log CMU, TPMS va SpeedMap.\\nHUY = thoat." "CAI DAT" "Log" "HUY"
+ask3 "CAI DAT = chon bo cai / choose a kit.\\nLog = lay log / collect logs.\\nCMU + TPMS + SpeedMap.\\nHUY = thoat / cancel." "CAI DAT" "Log" "HUY"
 case "$?" in
     0) ;;
     1)
         if [ ! -f "$HERE/cmu-logs.sh" ]; then
-            say "USB thieu cmu-logs.sh.\\nChep lai bo Log vao USB."
+            say "USB thieu tep / Missing file:\\ncmu-logs.sh\\nChep lai bo Log / Copy the Log kit again."
             exit 1
         fi
         killall -q jci-dialog 2>/dev/null || true
         "$DIALOG" --info --title="USB: Log" \
-            --text="Dang lay log...\\nDoi thong bao xong roi rut USB.\\nCollecting diagnostics... Please wait." --no-cancel > /dev/null 2>&1 &
+            --text="Dang lay log... / Collecting logs...\\nCMU + TPMS + SpeedMap.\\nDung rut USB / Do not remove USB.\\nDoi bao xong / Wait for completion." --no-cancel > /dev/null 2>&1 &
         if sh "$HERE/cmu-logs.sh" "$HERE" >> "$HERE/cmu-logs-menu.log" 2>&1; then
             sync
-            say "Da luu log vao cmu-logs-* tren USB.\\nGom CMU, TPMS va SpeedMap.\\nCo the rut USB va mang ve may."
+            say "Da luu log / Logs saved.\\nCMU + TPMS + SpeedMap.\\nThu muc / Folder: cmu-logs-*\\nBam OK, rut USB / Tap OK, remove USB.\\nMang ve may / Bring USB to your PC."
             exit 0
         fi
         sync
-        say "Lay log chua hoan tat.\\nMang USB ve may de kiem tra.\\nXem cmu-logs-menu.log."
+        say "Lay log chua xong / Collection incomplete.\\nMang USB ve may / Bring USB to your PC.\\nXem / See: cmu-logs-menu.log."
         exit 1 ;;
     *) exit 0 ;;
 esac
-[ "$N" = 0 ] && { say "Khong co bo cai tren USB."; exit 0; }
+[ "$N" = 0 ] && { say "Khong co bo cai / No kits on this USB."; exit 0; }
 [ "$N" = 1 ] && exec sh "$HERE/$K1-touch.sh"
 
 # settle: a payload may end on an --info box left running in the

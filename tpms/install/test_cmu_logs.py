@@ -174,11 +174,11 @@ exit 0
 
         (usb / "cmu-logs.sh").unlink()
         r = run("1\n")
-        assert r.returncode == 1 and "USB thieu cmu-logs.sh" in calls.read_text()
+        assert r.returncode == 1 and "Missing file:" in calls.read_text() and "cmu-logs.sh" in calls.read_text()
         assert "payload" not in calls.read_text()
         put("usb/cmu-logs.sh", "#!/bin/sh\nexit 1\n", True)
         r = run("1\n")
-        assert r.returncode == 1 and "chua hoan tat" in calls.read_text()
+        assert r.returncode == 1 and "Collection incomplete" in calls.read_text()
         assert "Da luu log" not in calls.read_text() and "payload" not in calls.read_text()
         print("PASS: missing/failing collector reports failure and runs no kit")
 

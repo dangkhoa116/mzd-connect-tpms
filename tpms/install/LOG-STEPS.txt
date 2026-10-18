@@ -17,7 +17,8 @@ Khong bat them ghi log nen; chi doc bang chung hien co. File thieu la
 binh thuong. Nhat ky cu co the thuoc lan khoi dong truoc.
 Van ban duoc an thong tin rieng tu va gioi han dung luong; manifest.txt
 ghi tep nguon va pham vi. Khong chep UART, core dump hay du lieu ban do.
-Neu bao "chua hoan tat", mang USB ve de kiem tra cmu-logs-menu.log.
+Neu bao "chua xong / Collection incomplete", mang USB ve de kiem tra
+cmu-logs-menu.log.
 
 ENGLISH
 =======
