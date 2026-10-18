@@ -96,7 +96,12 @@ def data_tests():
     with open(log, "a") as f:
         f.write("x" * 17000 + "\n")
     run_cmd(m, "GET /log?m=more HTTP/1.1", extra=ex)
-    check("log: capped", "more" not in open(log).read())
+    new, old = open(log).read(), open(log + ".1").read()
+    check("log: full file rolls to .1, newest kept",
+          new.endswith(" more\n") and len(new) < 100 and "x" * 17000 in old and "more" not in old,
+          (len(new), len(old)))
+    run_cmd(m, "GET /log?m=again HTTP/1.1", extra=ex)
+    check("log: then appends again", open(log).read().count("\n") == 2)
     check("map untouched", not os.path.exists(m))
     return failed
 

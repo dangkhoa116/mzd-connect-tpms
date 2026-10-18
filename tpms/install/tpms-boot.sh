@@ -83,19 +83,31 @@ else
     log "no tcpsvd: tyre rotation can't be saved"
 fi
 
-# Memory, once a minute, for a head unit that restarts by itself: sm.conf
-# resets the board when Opera (or bds, or ~30 others) dies, and Opera runs
-# the add-on all drive long. One line: uptime, free and cached kB, then the
-# resident kB of opera and bds. /tmp only; the wrapper's keeper takes it to
-# flash with the other logs, so the drive before a restart is still there.
+# Memory, every 10 s, for a head unit that restarts by itself: sm.conf
+# resets the board when Opera (or bds, or ~30 others) dies or hangs, and
+# Opera runs the add-on all drive long. One line: uptime, free and cached kB,
+# opera's resident and virtual kB, bds's resident kB. Every 10 s because
+# Opera went from 110 MB to ~400 MB in the two minutes before a reset (18 Oct
+# 2026, rotating tyres with the knob), between two once-a-minute lines.
+# /tmp only; the wrapper's keeper takes it to flash with the other logs.
+# The same loop keeps the screen's own log (hmi.log, from tpms-cmd.lua) on
+# flash when it changes, and the last start's as .prev: what the screen did
+# just before a freeze survives the restart.
 (
     MEM="$RUN/mem.log"
-    # by /proc/*/comm, read by the shell itself (no pidof needed, no forks)
-    rss() {
+    LD="$DIR/log"
+    mkdir -p "$LD" 2>/dev/null
+    rm -f "$LD/hmi.log.prev" "$LD/hmi.log.1.prev"
+    for H in hmi.log hmi.log.1; do
+        [ -f "$LD/$H" ] && mv -f "$LD/$H" "$LD/$H.prev" 2>/dev/null
+    done
+    # by /proc/*/comm, read by the shell itself (no pidof needed, no forks):
+    # vm FIELD NAME [OTHER-NAME]
+    vm() {
         for P in /proc/[0-9]*; do
             read N < "$P/comm" 2>/dev/null || continue
-            [ "$N" = "$1" ] || [ "$N" = "${2:-$1}" ] || continue
-            R=`sed -n 's/^VmRSS:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$P/status" 2>/dev/null`
+            [ "$N" = "$2" ] || [ "$N" = "${3:-$2}" ] || continue
+            R=`sed -n "s/^$1:[[:space:]]*\([0-9][0-9]*\).*/\1/p" "$P/status" 2>/dev/null`
             [ -n "$R" ] || continue     # the process may have exited
             echo "$R"
             return
@@ -106,12 +118,16 @@ fi
         F=`sed -n 's/^MemFree:[[:space:]]*\([0-9][0-9]*\).*/\1/p' /proc/meminfo 2>/dev/null`
         C=`sed -n 's/^Cached:[[:space:]]*\([0-9][0-9]*\).*/\1/p' /proc/meminfo 2>/dev/null`
         # bds renames its main thread after startup; its wrapper shells are "bds".
-        echo "`cut -d' ' -f1 /proc/uptime 2>/dev/null` free $F cached $C opera `rss opera` bds `rss BdsMainThread bds.real`" >> "$MEM"
-        # four hours of it at most
-        if [ `wc -l < "$MEM" 2>/dev/null || echo 0` -gt 300 ]; then
-            tail -n 240 "$MEM" > "$MEM.new" 2>/dev/null && mv -f "$MEM.new" "$MEM"
+        echo "`cut -d' ' -f1 /proc/uptime 2>/dev/null` free $F cached $C opera `vm VmRSS opera` vsz `vm VmSize opera` bds `vm VmRSS BdsMainThread bds.real`" >> "$MEM"
+        # an hour of it at most
+        if [ `wc -l < "$MEM" 2>/dev/null || echo 0` -gt 400 ]; then
+            tail -n 360 "$MEM" > "$MEM.new" 2>/dev/null && mv -f "$MEM.new" "$MEM"
         fi
-        sleep 60
+        for H in hmi.log hmi.log.1; do
+            [ -f "$RUN/$H" ] || continue
+            [ "`wc -c < "$RUN/$H"`" = "`wc -c < "$LD/$H" 2>/dev/null`" ] || cp -f "$RUN/$H" "$LD/$H" 2>/dev/null
+        done
+        sleep 10
     done
 ) > /dev/null 2>&1 &
 

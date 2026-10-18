@@ -180,8 +180,10 @@ local function read_data()
     return s
 end
 
--- A line from the screen: only plain printable text, one line, bounded, and
--- the file never past 16 kB (it is in /tmp, gone at power-off).
+-- A line from the screen: only plain printable text, one line, bounded. At
+-- 16 kB the file becomes hmi.log.1 and a new one starts, so the newest lines
+-- (what happened before a freeze) are always kept; /tmp, gone at power-off,
+-- and tpms-boot.sh copies both to flash.
 local function hmi_log(q)
     local m = (q:match("^m=([^&]*)") or ""):gsub("%%(%x%x)", function (h)
         return string.char(tonumber(h, 16))
@@ -189,7 +191,7 @@ local function hmi_log(q)
     local f = io.open(opt.log, "r")
     local size = f and f:seek("end") or 0
     if f then f:close() end
-    if size > 16384 then return 200, "full" end
+    if size > 16384 then os.rename(opt.log, opt.log .. ".1") end
     f = io.open(opt.log, "a")
     if not f then return 500, "cannot log" end
     local up = io.open("/proc/uptime", "r")

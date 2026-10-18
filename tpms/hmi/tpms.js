@@ -40,7 +40,7 @@
 
     // Equal to tpms/VERSION (build-kit.py refuses a kit where they differ);
     // shown in Settings > About and on the touch installer's dialog.
-    var TPMS_VERSION = "0.9.1";
+    var TPMS_VERSION = "0.9.2";
 
     // Set by the loader (tpms-loader.js) on the car; the defaults are the old
     // index.html layout.
@@ -2007,6 +2007,7 @@
         rot.ignoreSelect = false;
         state.note = "";
         state.noteUntil = 0;
+        trace("rot start " + m + (rot.controller ? " knob" : " touch"));
         render();
     }
 
@@ -2020,6 +2021,7 @@
         rot.echoChanged = rot.before !== target;
         rot.message = message;
         state.pick = null;
+        trace("rot save " + target + " #" + id);
         rot.timer = setTimeout(function () {
             if (!rot.saving || id !== rot.serial) { return; }
             if (rot.cancel) { rot.cancel(); }
@@ -2029,6 +2031,7 @@
         render();
         rot.cancel = rotationSend(target, id, function (ok) {
             if (id !== rot.serial || !rot.saving) { return; }
+            trace("rot saved #" + id + " " + ok);
             if (ok === true) { rotationFinish(target, message); poll(); }
             else if (ok === false) {
                 clearTimeout(rot.timer);
@@ -2042,6 +2045,7 @@
     function cancelRotation() {
         if (rot.saving) { return false; }
         if (rot.uncertain) { return saveRotation(rot.from, T.cancelled); }
+        trace("rot cancel");
         rotationFinish(rot.from, rot.draft !== rot.from ? T.cancelled : "");
     }
 
@@ -2049,6 +2053,7 @@
         if (!state.rotating || rot.saving || rot.uncertain) { return false; }
         state.pick = null;
         rot.draft = TYRES.join(" ");
+        trace("rot reset");
         note(T.wasReset);
     }
 
@@ -2057,13 +2062,14 @@
             if (!state.rotating || rot.saving || rot.uncertain) { return false; }
             state.note = "";
             state.noteUntil = 0;
-            if (state.pick === null) { state.pick = k; render(); return; }
+            if (state.pick === null) { state.pick = k; trace("rot pick " + k); render(); return; }
             var a = state.pick;
             state.pick = null;
             if (a === k) { render(); return; }
             var m = rot.draft.split(" "), i = TYRES.indexOf(a), j = TYRES.indexOf(k), tmp = m[i];
             m[i] = m[j]; m[j] = tmp;
             rot.draft = m.join(" ");
+            trace("rot swap " + a + " " + k + " = " + rot.draft);
             note(T.swapped + ": " + T[a] + " – " + T[k]);
         };
     }
@@ -2107,7 +2113,19 @@
     }
 
     // ------------------------------------------------------------ render
+    // A render slower than the car's own screen changes is worth a line
+    // (at most one every 10 s).
+    var slowAt = 0;
     function render() {
+        var t0 = new Date().getTime();
+        renderNow();
+        var ms = new Date().getTime() - t0;
+        if (ms > 400 && t0 - slowAt > 10000) {
+            slowAt = t0;
+            trace("slow render " + ms + " ms" + (state.rotating ? " rotating" : ""));
+        }
+    }
+    function renderNow() {
         T = pickText();
         putH(el.title, T.title);
         putH(el.lang, T.other);
@@ -2478,6 +2496,13 @@
     function hmiLog(m) {
         if (feed.said[m]) { return; }      // each news once per start
         feed.said[m] = true;
+        trace(m);
+    }
+    // Every time, for the few actions worth a line (each one is a request,
+    // and on the car a Lua start): what the screen did before a freeze is
+    // in /data_persist/tpms/log/hmi.log after the restart (owner, 18 Oct
+    // 2026: the head unit froze on the third tyre picked with the knob).
+    function trace(m) {
         try { new Image().src = CMD + "log?m=" + encodeURIComponent(m) + "&_=" + new Date().getTime(); } catch (e) { /* no log */ }
     }
 
@@ -2584,6 +2609,13 @@
         build();
         render();
         hmiLog("hmi start " + location.href);
+        // A script error anywhere on the page, once per message: the HMI's
+        // own handler (if any) still runs.
+        var prevError = window.onerror;
+        window.onerror = function (msg, url, line) {
+            hmiLog("js error " + msg + " " + String(url || "").split("/").pop() + ":" + line);
+            return (typeof prevError === "function") ? prevError.apply(this, arguments) : false;
+        };
         poll();
         setInterval(tick, POLL_MS);
         setTimeout(render, PREF_WAIT_MS + 50);   // no data by then: the defaults
