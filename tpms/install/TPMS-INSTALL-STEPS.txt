@@ -11,7 +11,7 @@ TAT NGUON THAT = tat may, MO CUA, cho man hinh TOI HAN, them 30 giay.
 CACH 1 - CHAM (khong can ban phim)
 -----------------------------------------------------------------
 1. Cam USB. Hop thoai cap nhat cua Mazda hien ra -> bam cai dat.
-2. Chon TPMS (neu hoi chon kit: TPMS / CARPLAY / VIETNAV).
+2. Chon CAI DAT -> TPMS (TIEP de xem cac bo khac).
 3. Man hinh trang thai -> bam CAI DAT. Doi chu "Da cai TPMS".
    (Neu ban thu con bat, no tu tat truoc. Neu xe khong dat kiem
    tra, no dung lai va khong doi gi.)
@@ -21,8 +21,9 @@ CACH 1 - CHAM (khong can ban phim)
    BAT Bluetooth dien thoai: CarPlay len? Goi thu mot cuoc.
    CHUP MAN HINH.
 
-Go bo: cam USB -> TPMS -> GO BO -> xe tu khoi dong lai.
-Moi lan cam USB hop thoai deu hien: bam HUY neu chi muon nghe nhac.
+Go bo: cam USB -> CAI DAT -> TPMS -> GO BO -> xe tu khoi dong lai.
+Lay log: cam USB -> cai dat -> Log; doi thong bao xong roi rut USB.
+Thu muc cmu-logs-* gom CMU, TPMS va SpeedMap. HUY chi thoat.
 
 
 CACH 2 - TERMINAL (neu hop thoai khong hien)
@@ -56,7 +57,7 @@ Real power-down = ignition off, door open, screen fully dark, 30 s
 
 WAY 1 - TOUCH (no keyboard)
 1. Insert the USB. Mazda's update dialog appears -> tap install.
-2. Choose TPMS (if it asks which kit: TPMS / CARPLAY / VIETNAV).
+2. Choose CAI DAT -> TPMS (TIEP opens the other kits).
 3. Status screen -> CAI DAT (install). Wait for "TPMS installed".
    (An armed trial is switched off first. If the car check fails it
    stops and changes nothing.)
@@ -64,8 +65,9 @@ WAY 1 - TOUCH (no keyboard)
    TPMS or Bluetooth not back: one real power-down.
 5. Applications -> Tyre pressure (TPMS): four tyres with values.
    Phone Bluetooth ON: CarPlay up? One test call. PHOTO.
-Remove: insert the USB -> TPMS -> GO BO -> it restarts by itself.
-The dialog appears on every insertion: HUY if you only want music.
+Remove: insert the USB -> CAI DAT -> TPMS -> GO BO -> it restarts by itself.
+Logs: insert USB -> install -> Log; wait for completion before removal.
+cmu-logs-* includes CMU, TPMS and SpeedMap. HUY only exits.
 
 WAY 2 - TERMINAL (if no dialog appears)
 1. Trial still armed:  sh /tmp/mnt/sda1/tpms-v3.sh off

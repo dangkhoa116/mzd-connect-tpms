@@ -74,6 +74,8 @@ else:
 # tpms-install.sh / tpms-rollback.sh, and tpms-v3.sh to switch a trial off.
 LAUNCHER = os.path.join(HERE, "install-patches.sh")   # the launcher shared by all touch kits
 ROOT_FILES["tpms-touch.sh"] = os.path.join(HERE, "tpms-touch.sh")
+ROOT_FILES["cmu-logs.sh"] = os.path.join(HERE, "cmu-logs.sh")
+ROOT_FILES["LOG-STEPS.txt"] = os.path.join(HERE, "LOG-STEPS.txt")
 ROOT_FILES["tpms-v3.sh"] = os.path.join(TPMS, "tools", "tpms-v3.sh")
 ROOT_FILES["tpms-hci-probe.sh"] = os.path.join(TPMS, "tools", "tpms-hci-probe.sh")   # tpms-v3.sh on-hci
 # TouchTune's own trigger files (GPL-3.0, Miatafy) are not in this repo; they

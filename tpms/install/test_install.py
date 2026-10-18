@@ -544,6 +544,8 @@ def touch_tests(bds_ok):
         return (c.read("usb/tpms-touch.log") or b"").decode()
 
     def trun(c):
+        # Enter the dedicated install route before existing kit choices.
+        c.write("dialog.seq", b"0\n" + (c.read("dialog.seq") or b""))
         r = c.run("usb/install-patches.sh")
         time.sleep(1)            # the last popup is started in the background
         return r
@@ -554,7 +556,7 @@ def touch_tests(bds_ok):
     before = c.tree()
     rc, out = trun(c)
     check("touch: car not up yet - nothing done", rc == 0 and c.tree() == before, out + tlog(c))
-    check("touch: ...and the log says why", "not up" in tlog(c), tlog(c))
+    check("touch: ...and no payload is entered", not tlog(c), tlog(c))
 
     c = touch_car([2])
     before = c.tree()
@@ -592,25 +594,16 @@ def touch_tests(bds_ok):
           rc == 75 and c.read("jci/bds/bds") == STOCK_BDS, out + tlog(c))
     check("touch: ...and restarts too", c.stublog().count("SafeReboot") == 2, c.stublog())
 
-    # Logs: every insertion takes them home, even one that is cancelled.
+    # Cancel no longer collects diagnostic files; collection has its own entry.
     c.write("tmp/tpms/v3.log", b"# alive, state 5\n")
     c.write("data_persist/tpms/log/v3.log.prev", b"# the boot before\n")
     c.write("dialog.seq", b"2\n")
     trun(c)
-    saved = sorted((d for d in os.listdir(os.path.join(c.t, "usb")) if d.startswith("tpms-logs-")), reverse=True)
-    got = os.listdir(os.path.join(c.t, "usb", saved[0])) if saved else []
-    check("touch: the logs are copied to the stick",
-          "live-v3.log" in got and "flash-v3.log.prev" in got, repr(saved) + repr(got))
-    check("touch: ...with a diagnosis of what is in place",
-          "diag.txt" in got and b"tpms-loader" in (c.read("usb/%s/diag.txt" % saved[0]) or b""),
-          repr(got))
+    saved = [d for d in os.listdir(os.path.join(c.t, "usb"))
+             if d.startswith(("tpms-logs-", "cmu-logs-"))]
+    check("touch: HUY does not collect diagnostics", not saved, repr(saved))
     check("touch: every way out syncs the stick", "trap 'sync' EXIT" in
           open(os.path.join(HERE, "tpms-touch.sh")).read(), "")
-    check("touch: ...with the install's own log",
-          "tpms-rollback.log" in got or os.path.exists(os.path.join(c.t, "usb/tpms-rollback.log")),
-          repr(got))
-    check("the installer keeps what it printed on the stick",
-          b"DONE" in (c.read("usb/tpms-install.log") or b""), "")
 
     # A trial still armed: switched off first, then installed.
     c = touch_car([0])
