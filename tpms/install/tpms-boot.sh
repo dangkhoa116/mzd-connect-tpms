@@ -87,8 +87,9 @@ fi
 # resets the board when Opera (or bds, or ~30 others) dies or hangs, and
 # Opera runs the add-on all drive long. One line: uptime, free and cached kB,
 # opera's resident and virtual kB, bds's resident kB. Every 10 s because
-# Opera went from 110 MB to ~400 MB in the two minutes before a reset (18 Oct
-# 2026, rotating tyres with the knob), between two once-a-minute lines.
+# minute samples missed the final interval of a reported freeze (18 Oct
+# 2026). The old sm report is reused: its ~495 MB is VSZ, and ~400 MB
+# Active(anon) belongs to the whole system, not Opera's measured RSS.
 # /tmp only; the wrapper's keeper takes it to flash with the other logs.
 # The same loop keeps the screen's own log (hmi.log, from tpms-cmd.lua) on
 # flash when it changes, and the last start's as .prev: what the screen did
