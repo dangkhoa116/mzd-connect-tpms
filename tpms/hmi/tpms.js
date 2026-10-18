@@ -1144,12 +1144,16 @@
     }
     function scanTo(waiting) {
         if (!el.scan) { return; }
+        if (!onScreen() || nat.covered) {   // hidden: no spin or run-out timers
+            if (scan.on || scan.timers.length) {
+                scanStop();
+                scan.on = false;
+                scanClass();
+            }
+            return;
+        }
         var now = new Date().getTime();
-        if (!state.open) {                  // nothing to see: no run-out
-            scanStop();
-            scan.on = waiting;
-            scan.at = now;
-        } else if (waiting) {
+        if (waiting) {
             if (scan.timers.length) { scanStop(); }   // waiting again: keep turning
             if (!scan.on) { scan.on = true; scan.at = now; }
         } else if (scan.on && !scan.timers.length) {
@@ -1429,7 +1433,7 @@
     // what changed since last time, so a value being changed right now is not
     // pushed back.
     function natRender() {
-        if (!nat.list || nat.dialog) { return; }
+        if (!nat.layer || !nat.list || nat.dialog) { return; }
         var p = natPage(nat.page), was = nat.last, L = nat.list, i, k, a, b, redraw;
         if (!was || was.length !== p.items.length) { return; }
         for (i = 0; i < p.items.length; i++) {
@@ -1793,6 +1797,22 @@
     }
 
     function umpRender() {
+        var visible = onScreen() && !nat.covered && !state.placing;
+        if (!visible) {
+            if (!ump.painting) { return; }
+            ump.painting = false;
+            if (ump.ctrl && ump.shownUp) { ump.shownUp = false; ump.ctrl.setRetracted(true); }
+            // display:none cancels the stock slide's animationend. Finish
+            // it once before hiding, so it cannot resume on the next open.
+            if (ump.ctrl && ump.ctrl._inRetractTransition && typeof ump.ctrl._slideAnimationEnd === "function") {
+                ump.ctrl._slideAnimationEnd();
+            }
+            if (ump.layer) { putC(ump.layer, "tpmsUmp"); }
+            putC(el.umpShow, "tpmsUmpShow");
+            putC(el.rotBar, "tpmsRotBar");
+            return;
+        }
+        ump.painting = true;
         var on = umpOn();
         var old = [el.lang, el.reset, el.rotate, el.cancel, el.set];
         for (var i = 0; i < old.length; i++) { if (on) { putD(old[i], "none"); } }
@@ -1810,7 +1830,7 @@
                 if (b._tpmsImage !== image) { b._tpmsImage = image; b.style.backgroundImage = image; }
             }
         }
-        if (!on) { el.umpShow.className = "tpmsUmpShow"; reFx(el.umpShow); return; }
+        if (!on) { putC(el.umpShow, "tpmsUmpShow"); reFx(el.umpShow); return; }
         if (!ump.ctrl) {
             if (state.open && !ump.loading) { umpLoad(); }
             putC(el.umpShow, "tpmsUmpShow");
@@ -2135,34 +2155,35 @@
     }
     function renderNow() {
         var vis = onScreen(), paintTyres = vis && !nat.covered;
-        if (!paintTyres && state.tyresPainted) { el.last = {}; }
-        state.tyresPainted = paintTyres;
+        var wasPainted = state.tyresPainted;
+        if (!paintTyres && wasPainted) { el.last = {}; flashStop(); }
         T = pickText();
-        putH(el.title, T.title);
-        putH(el.lang, T.other);
-        // umpRender hides these behind the stock bar: decided here, written once
-        var umpUp = umpOn();
-        putD(el.lang, (state.rotating || umpUp) ? "none" : "block");
-        putH(el.reset, T.reset);
-        putD(el.reset, (state.rotating && !umpUp) ? "block" : "none");
-        putH(el.rotate, state.rotating ? (rot.saving ? T.saving : T.done) : T.rotate);
-        putD(el.set, (state.rotating || umpUp) ? "none" : "block");
-        putH(el.cancel, T.cancel);
-        putD(el.cancel, (state.rotating && !umpUp) ? "block" : "none");
-        putC(el.rotate, "tpmsRotate" + (state.rotating ? " tpmsOn" : ""));
-        putH(el.setTxt, T.set);
+        if (vis) { putH(el.title, T.title); }
+        if (paintTyres && !umpOn()) {
+            // Text buttons are only visible without the stock button bar.
+            putH(el.lang, T.other);
+            putD(el.lang, state.rotating ? "none" : "block");
+            putH(el.reset, T.reset);
+            putD(el.reset, state.rotating ? "block" : "none");
+            putH(el.rotate, state.rotating ? (rot.saving ? T.saving : T.done) : T.rotate);
+            putD(el.set, state.rotating ? "none" : "block");
+            putH(el.cancel, T.cancel);
+            putD(el.cancel, state.rotating ? "block" : "none");
+            putC(el.rotate, "tpmsRotate" + (state.rotating ? " tpmsOn" : ""));
+            putH(el.setTxt, T.set);
+        }
         var d = rotationData(state.data);
         var ok = fresh(d);
         var limits = effLimits(d);
         var probs = [];
         var last = ok ? null : rotationLast(lastSeen(d), d);
-        var badMap = {};                      // also feeds the 3D view (tpms3d.js)
+        var badMap = paintTyres ? {} : null;  // also feeds the optional 3D view
 
         for (var i = 0; i < TYRES.length; i++) {
             var k = TYRES[i];
             var t = (ok && d.tyres) ? d.tyres[k] : (last ? last.tyres[k] : null);
             var bad = ok ? problem(t, limits) : null;
-            badMap[k] = bad;
+            if (paintTyres) { badMap[k] = bad; }
             if (bad) { probs.push({ k: k, bad: bad, t: t }); }
             if (!paintTyres) { continue; }
             var c = el.cell[k];
@@ -2235,13 +2256,14 @@
         }
         state.probs = probs;
         notify(probs);
-        window.TPMS_3D = { ok: ok, bad: badMap };   // read by tpms3d.js when present
+        if (paintTyres) { window.TPMS_3D = { ok: ok, bad: badMap }; }
 
         // Alerts panel.
-        var pn = state.panel && !state.rotating;
-        putC(el.panel, "tpmsPanel" + (pn ? " tpmsShow" : ""));
-        if (el.pView) { putD(el.pView, (SKIN === "xray") ? "block" : "none"); }
+        var pn = paintTyres && state.panel && !state.rotating;
+        if (pn || state.panelShown) { putC(el.panel, "tpmsPanel" + (pn ? " tpmsShow" : "")); }
+        state.panelShown = pn;
         if (pn) {
+            if (el.pView) { putD(el.pView, (SKIN === "xray") ? "block" : "none"); }
             putH(el.pTitle, T.set);
             var rl = (d && d.limits) ? d.limits : {};
             for (var j = 0; j < CFG_ROWS.length; j++) {
@@ -2297,21 +2319,30 @@
         }
 
         scanTo(!ok);
-        putC(el.view, "tpmsView" + (vis ? " tpmsShow" : "") + (ok ? "" : " tpmsWait") +
+        if (paintTyres || wasPainted || vis !== !!state.viewShown) {
+            putC(el.view, "tpmsView" + (vis ? " tpmsShow" : "") + (ok ? "" : " tpmsWait") +
                             ((SKIN === "xray") ? " tpmsXr" : "") + (prefsKnown() ? "" : " tpmsPrefWait") +
                             (nat.covered ? " tpmsUnder" : ""));
-        // the title waits for the saved language too (the status bar keeps its own until then)
-        putC(el.title, "tpmsTitle" + ((vis && prefsKnown()) ? " tpmsShow" : ""));
-        putC(el.back, "tpmsBack" + ((fromHome() && vis) ? " tpmsShow" : ""));
-        reFx(el.view); reFx(el.title); reFx(el.back);
+            reFx(el.view);
+        }
+        if (vis || state.viewShown) {
+            // the title waits for the saved language too (the status bar keeps its own until then)
+            putC(el.title, "tpmsTitle" + ((vis && prefsKnown()) ? " tpmsShow" : ""));
+            putC(el.back, "tpmsBack" + ((fromHome() && vis) ? " tpmsShow" : ""));
+            reFx(el.title); reFx(el.back);
+        }
+        state.viewShown = vis;
+        state.tyresPainted = paintTyres;
         // Measure only after the view is displayed, including the first open.
         if (paintTyres && !state.stFit) { state.stFit = statusBalloon() !== false; }
 
         // Home-screen widget: four pressures at a glance, only on Home, and
         // only while it is turned on in Settings.
         var onHome = homeWanted();
+        if (onHome || homeShown) {
+            putC(el.home, "tpmsHome" + (onHome ? " tpmsShow" : "") + ((onHome && !ok) ? " tpmsOff" : ""));
+        }
         homeShown = onHome;
-        putC(el.home, "tpmsHome" + (onHome ? " tpmsShow" : "") + ((onHome && !ok) ? " tpmsOff" : ""));
         if (onHome) {
             putH(el.homeTitle, "TPMS · " + UNIT + (last ? '<span class="tpmsHomeWhen">' + when(last.t) + "</span>" : ""));
             putH(el.homeBtn, T.homeBtn);
@@ -2343,7 +2374,12 @@
     function renderCp(ok, d, last, limits, probs) {
         var on = cpWanted(ok, last, probs);
         cpCtx = !!CP_CTX[where()];
-        putC(el.cpEdit, "tpmsCpEdit" + (state.placing ? " tpmsShow" : ""));
+        if (state.placing || state.cpEditShown) {
+            putC(el.cpEdit, "tpmsCpEdit" + (state.placing ? " tpmsShow" : ""));
+        }
+        state.cpEditShown = state.placing;
+        if (!on && !state.cpShown) { return; }
+        state.cpShown = on;
         if (state.placing) {
             putH(el.cpHint, T.cpHint);
             putH(el.cpDone, T.done);
@@ -2371,13 +2407,26 @@
     }
 
     // A short flash on a pressure that changed while the screen is open.
+    var flashes = {};
+    function flashStop(k) {
+        for (var id in flashes) {
+            if (!flashes.hasOwnProperty(id) || (k && id !== k)) { continue; }
+            var f = flashes[id];
+            clearTimeout(f.start); clearTimeout(f.end);
+            putC(f.node, "tpmsP");
+            delete flashes[id];
+        }
+    }
     function flashIfChanged(k, node, text) {
         var before = el.last[k];
         el.last[k] = text;
         if (!state.open || !onScreen() || nat.covered || state.rotating || rot.preview || rot.quiet || before === undefined || before === text || text === "--") { return; }
-        node.className = "tpmsP";
-        setTimeout(function () { node.className = "tpmsP tpmsFlash"; }, 20);
-        setTimeout(function () { node.className = "tpmsP"; }, 1200);
+        flashStop(k);
+        putC(node, "tpmsP");
+        var f = { node: node };
+        flashes[k] = f;
+        f.start = setTimeout(function () { putC(node, "tpmsP tpmsFlash"); }, 20);
+        f.end = setTimeout(function () { putC(node, "tpmsP"); delete flashes[k]; }, 1200);
     }
 
     // ------------------------------------------------------------ last values
