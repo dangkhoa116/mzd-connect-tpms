@@ -73,6 +73,13 @@
     background-image: url(glow-bad.png);
     opacity: 0.9;
 }
+/* Reuse common.css's fade, used by Mazda's Wink and status bar. Reversing
+ * its 1.5 s fade gives a slow 3 s cycle on this bitmap alone. Text stays
+ * steady; hidden/covered screens have no warning animation. */
+.tpmsView.tpmsShow:not(.tpmsUnder) .tpmsGlow.tpmsBad:not(.tpmsOff) {
+    -o-animation: opacFullToZero 1.5s linear infinite alternate;
+    animation: opacFullToZero 1.5s linear infinite alternate;
+}
 .tpmsGlow.tpmsOff { opacity: 0.1; -o-animation: none; animation: none; }
 /* on the x-ray skin every wheel carries a soft silver ring (measured to its
  * render), so the four tyres read instantly; the alarm glow takes over red */
