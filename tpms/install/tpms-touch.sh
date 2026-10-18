@@ -102,7 +102,7 @@ log "status: $STATE"
 
 killall -q jci-dialog 2>/dev/null || true
 "$DIALOG" --3-button-dialog --title="$T" \
-    --text="Trang thai / Status:\n$ST\n\nCAI DAT = Install.  GO BO = Remove.  HUY = Cancel.\n\n- by dangkhoa116 -" \
+    --text="$ST\nCAI DAT = Install.  GO BO = Remove.\nHUY = Cancel." \
     --ok-label="CAI DAT" --cancel-label="GO BO" --button3-label="HUY" \
     > /dev/null 2>&1
 case "$?" in
