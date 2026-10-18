@@ -40,7 +40,7 @@
 
     // Equal to tpms/VERSION (build-kit.py refuses a kit where they differ);
     // shown in Settings > About and on the touch installer's dialog.
-    var TPMS_VERSION = "0.9.0";
+    var TPMS_VERSION = "0.9.1";
 
     // Set by the loader (tpms-loader.js) on the car; the defaults are the old
     // index.html layout.
@@ -74,7 +74,7 @@
             cpRow: "Trên CarPlay", cpWarn: "Cảnh báo", cpOn: "Luôn luôn", cpMove: "Di chuyển",
             cpHint: "Kéo ô lốp tới chỗ muốn đặt trên CarPlay",
             langName: "Tiếng Việt", unitRow: "Đơn vị áp suất", tunitRow: "Đơn vị nhiệt độ",
-            skinRow: "Hình xe", viewRow: "Góc nhìn", langRow: "Ngôn ngữ", aboutRow: "Thông tin",
+            skinRow: "Giao diện", viewRow: "Góc nhìn", langRow: "Ngôn ngữ", aboutRow: "Thông tin",
             feedRow: "Nguồn dữ liệu", authorRow: "Tác giả", boxRow: "Bộ thu", versionRow: "Phiên bản",
             useBox: "Dùng mặc định", ownVal: "Giá trị", cpMoveRow: "Di chuyển ô lốp",
             defaults: "Đặt lại mặc định", resetAsk: "Đặt lại mọi cài đặt TPMS về mặc định?",
@@ -102,7 +102,7 @@
             cpRow: "On CarPlay", cpWarn: "Warnings", cpOn: "Always", cpMove: "Move",
             cpHint: "Drag the tyre box to where it should sit on CarPlay",
             langName: "English", unitRow: "Pressure unit", tunitRow: "Temperature unit",
-            skinRow: "Car picture", viewRow: "View", langRow: "Language", aboutRow: "About",
+            skinRow: "Theme", viewRow: "View", langRow: "Language", aboutRow: "About",
             feedRow: "Data feed", authorRow: "Author", boxRow: "Receiver", versionRow: "Version",
             useBox: "Use the default", ownVal: "Value", cpMoveRow: "Move the box",
             defaults: "Reset to defaults", resetAsk: "Reset all TPMS settings to their defaults?",
