@@ -8,9 +8,10 @@
 # What it changes:
 #   1. /data_persist/tpms/                 the add-on's files (new folder)
 #   2. /data/integration/developer_mode_GuiConfig.js
-#                                          a 9-line loader. /jci/gui/index.html
-#                                          loads this optional file if it exists,
-#                                          so no HMI file is edited
+#                                          the marked tpms-loader block. /jci/gui/
+#                                          index.html loads this optional file if it
+#                                          exists, so no HMI file is edited. Other
+#                                          add-ons' lines in it are kept as they are
 #   3. /jci/scripts/stage_wifi.sh          ONE line added (the only root-fs change):
 #                                          starts tpms-boot.sh in the background
 #
@@ -107,7 +108,8 @@ if [ "$SW" = 1 ]; then
 fi
 grep -q "$CR" "$0" && fail "$0 has Windows line endings. Re-copy it."
 grep -q "$SIG" "$KIT/tpms-boot.sh" || fail "$KIT/tpms-boot.sh is not the kit's boot script"
-grep -q "$LSIG" "$KIT/tpms-loader.js" || fail "$KIT/tpms-loader.js is not the kit's loader"
+grep -q "^/\* $LSIG begin" "$KIT/tpms-loader.js" && grep -q "^/\* $LSIG end \*/" "$KIT/tpms-loader.js" \
+    || fail "$KIT/tpms-loader.js is not the kit's loader"
 
 [ -f "$STAGE" ] || fail "$STAGE missing - wrong unit or firmware"
 [ -x /usr/bin/lua ] || which lua > /dev/null 2>&1 || fail "no lua on this unit"
@@ -158,11 +160,39 @@ else
     TCP=no
 fi
 
+# The screen loader file is shared: other add-ons (speedmap) keep their own
+# "/* <name>-loader begin ... end */" block in it. Only our block, or the
+# unmarked loader older kits wrote (its "/* tpms-loader:" header down to its
+# tpms.js line), is ever taken out; every other line stays byte for byte.
+# loader_ok refuses a file where one of ours is not closed, so a half block
+# can never take another add-on's lines with it.
+loader_ok() {
+    awk '
+        /^\/\* tpms-loader begin/ { if (b) bad = 1; b = 1; next }
+        /^\/\* tpms-loader end \*\// { if (!b) bad = 1; b = 0; next }
+        b { next }
+        /^\/\* tpms-loader:/ { if (l) bad = 1; l = 1; next }
+        l && /TPMS_BASE [+] .tpms[.]js./ { l = 0 }
+        END { exit (bad || b || l) ? 1 : 0 }' "$1"
+}
+loader_strip() {
+    loader_ok "$1" || return 1
+    sed -e '/^\/\* tpms-loader begin/,/^\/\* tpms-loader end \*\//d' \
+        -e "/^\/\* tpms-loader:/,/TPMS_BASE [+] .tpms[.]js./d" "$1" > "$2"
+}
+# other add-ons' blocks, which must all be there after we write the file
+loader_others() {
+    [ -f "$1" ] || { echo 0; return; }
+    awk '/-loader begin/ && !/tpms-loader/ { n++ } END { print n + 0 }' "$1"
+}
+
 if grep -q "$SIG" "$STAGE"; then HOOKED=yes; else HOOKED=no; fi
 if [ ! -f "$DEVJS" ]; then
     DEVSTATE=absent
 elif grep -q "$LSIG" "$DEVJS"; then
     DEVSTATE=ours
+    loader_ok "$DEVJS" || fail "the TPMS loader in $DEVJS is not closed (a begin line without its end, or the
+   old loader without its tpms.js line). Nothing changed. Fix that file first."
 else
     DEVSTATE=foreign
 fi
@@ -186,7 +216,7 @@ echo "PLAN:"
 echo "  1. back up $STAGE`[ $DEVSTATE = foreign ] && echo " and $DEVJS"` -> $PBACKUP ${USB:+and $USB/tpms-backup}"
 echo "     (an existing backup is never overwritten)"
 echo "  2. copy the kit to $DIR"
-echo "  3. write the screen loader $DEVJS"
+echo "  3. put the screen loader block in $DEVJS (other lines in it kept)"
 if [ "$HOOKED" = yes ]; then
     echo "  4. stage_wifi.sh hook already there - root fs not touched"
 else
@@ -247,14 +277,30 @@ fi
 echo "2. kit copied to $DIR (route: `cat "$DIR/route"`)"
 
 # --- 3. the screen loader -------------------------------------------------------
+# What is there now, minus any loader of ours, then our block at the end.
 mkdir -p "`dirname "$DEVJS"`" || fail "cannot create `dirname "$DEVJS"`"
-{
-    # Keep what was there before (JCI's developer mode), then our loader.
-    [ -f "$PBACKUP/developer_mode_GuiConfig.js" ] && cat "$PBACKUP/developer_mode_GuiConfig.js" && echo ""
-    cat "$KIT/tpms-loader.js"
-} > "$DEVJS.new" && mv "$DEVJS.new" "$DEVJS" || fail "could not write $DEVJS"
+KEEP="$DEVJS.keep"
+rm -f "$KEEP" "$DEVJS.new" "$DEVJS.chk"
+if [ -f "$DEVJS" ]; then
+    loader_strip "$DEVJS" "$KEEP" || { rm -f "$KEEP"; fail "could not read $DEVJS - not changed"; }
+else
+    : > "$KEEP" || fail "could not write $KEEP"
+fi
+# a last line without its newline gets one, so our block starts a line
+[ -s "$KEEP" ] && [ -n "`tail -c 1 "$KEEP"`" ] && echo "" >> "$KEEP"
+cat "$KEEP" "$KIT/tpms-loader.js" > "$DEVJS.new" || { rm -f "$KEEP" "$DEVJS.new"; fail "could not write $DEVJS.new - $DEVJS not changed"; }
+# One block of ours, everyone else's blocks still there, and taking ours out
+# again gives back exactly the lines that were kept.
+N=`grep -c "^/\* $LSIG begin" "$DEVJS.new"`
+if [ "$N" != 1 ] || [ "`loader_others "$DEVJS"`" != "`loader_others "$DEVJS.new"`" ] \
+        || ! loader_strip "$DEVJS.new" "$DEVJS.chk" || ! cmp -s "$DEVJS.chk" "$KEEP"; then
+    rm -f "$KEEP" "$DEVJS.new" "$DEVJS.chk"
+    fail "$DEVJS.new check failed ($N blocks of ours) - $DEVJS not changed"
+fi
+rm -f "$KEEP" "$DEVJS.chk"
+mv "$DEVJS.new" "$DEVJS" || fail "could not write $DEVJS"
 grep -q "$LSIG" "$DEVJS" || fail "$DEVJS check failed"
-echo "3. screen loader in $DEVJS"
+echo "3. screen loader block in $DEVJS (`loader_others "$DEVJS"` other add-on block(s) kept)"
 
 # --- 4. the boot hook ---------------------------------------------------------------
 if [ "$HOOKED" = no ]; then

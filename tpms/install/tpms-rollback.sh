@@ -7,7 +7,9 @@
 #
 #   1. touch /data_persist/tpms/disabled (works even if the steps below fail)
 #   2. stops tpmsd.lua, tpms-cmd.lua and tpms-boot.sh
-#   3. removes the screen loader (or puts back JCI's developer-mode file)
+#   3. takes the screen loader block out of developer_mode_GuiConfig.js; other
+#      add-ons' lines stay, and a file left with nothing else in it is
+#      deleted (or JCI's own developer-mode file put back)
 #   4. takes the line out of /jci/scripts/stage_wifi.sh (restores the backup)
 #   5. puts the real bds back, if the software route was installed
 #
@@ -87,11 +89,42 @@ if [ "$OFF" = 1 ]; then
 fi
 
 # --- 3. screen loader -----------------------------------------------------------------
+# The file is shared, as in tpms-install.sh: only our block, or the unmarked
+# loader older kits wrote, comes out. Anything else in it is another add-on's
+# (speedmap) or JCI's and stays as it is. Only a file with nothing else left
+# goes, and then the backup goes back only if it really is JCI's own file,
+# not one that already held a loader.
+loader_ok() {
+    awk '
+        /^\/\* tpms-loader begin/ { if (b) bad = 1; b = 1; next }
+        /^\/\* tpms-loader end \*\// { if (!b) bad = 1; b = 0; next }
+        b { next }
+        /^\/\* tpms-loader:/ { if (l) bad = 1; l = 1; next }
+        l && /TPMS_BASE [+] .tpms[.]js./ { l = 0 }
+        END { exit (bad || b || l) ? 1 : 0 }' "$1"
+}
+loader_strip() {
+    loader_ok "$1" || return 1
+    sed -e '/^\/\* tpms-loader begin/,/^\/\* tpms-loader end \*\//d' \
+        -e "/^\/\* tpms-loader:/,/TPMS_BASE [+] .tpms[.]js./d" "$1" > "$2"
+}
+DEVBAK="$PBACKUP/developer_mode_GuiConfig.js"
 if [ -f "$DEVJS" ] && grep -q "$LSIG" "$DEVJS"; then
-    if [ -f "$PBACKUP/developer_mode_GuiConfig.js" ]; then
-        cp "$PBACKUP/developer_mode_GuiConfig.js" "$DEVJS" && echo "3. JCI's developer-mode file put back"
+    KEEP="$DEVJS.keep"
+    rm -f "$KEEP"
+    if ! loader_strip "$DEVJS" "$KEEP"; then
+        rm -f "$KEEP"
+        echo "!! the TPMS loader in $DEVJS is not closed - file left as it is" >&2
+        RC=1
+    elif grep -q '[^[:space:]]' "$KEEP"; then
+        mv "$KEEP" "$DEVJS" && echo "3. screen loader block taken out of $DEVJS (the rest kept)" \
+            || { rm -f "$KEEP"; echo "!! could not rewrite $DEVJS" >&2; RC=1; }
+    elif [ -f "$DEVBAK" ] && ! grep -q -e "$LSIG" -e "-loader begin" "$DEVBAK"; then
+        rm -f "$KEEP"
+        cp "$DEVBAK" "$DEVJS.new" && mv "$DEVJS.new" "$DEVJS" && echo "3. JCI's developer-mode file put back" \
+            || { echo "!! could not put $DEVBAK back" >&2; RC=1; }
     else
-        rm -f "$DEVJS" && echo "3. screen loader removed"
+        rm -f "$KEEP" "$DEVJS" && echo "3. screen loader removed"
     fi
 else
     echo "3. no screen loader (nothing to do)"
