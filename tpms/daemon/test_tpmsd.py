@@ -467,18 +467,12 @@ def sensor_tests():
     check("near follows rotation", near[TP630[0]]["wheel"] == "rr" and near[BR[0]]["wheel"] == "fl", near)
 
     timed_lines = [a_line(TP630, -71), a_line(BR, -66)]
-    got = run_lua(timed_lines, sensors_file=sf, times=[0, 600])
-    check("sensor live at boundary", got["tyres"]["fl"]["p"] == 2.3, got)
-    got = run_lua(timed_lines, sensors_file=sf, times=[0, 601])
-    empty = {"p": None, "temp": None, "batt": None, "alarm": False}
-    check("one stale, other live", got["connected"] is True and got["age"] == 0
-          and got["tyres"]["fl"] == empty and got["tyres"]["rr"]["p"] == 0.8, got)
+    got = run_lua(timed_lines, sensors_file=sf, times=[0, 3600])
+    check("retain previous wheel reading", got["connected"] is True and got["age"] == 0
+          and got["tyres"]["fl"]["p"] == 2.3 and got["tyres"]["rr"]["p"] == 0.8, got)
     got = run_lua(timed_lines + ["H scan -1 0"], sensors_file=sf, times=[0, 1, 3600])
-    check("all sensors stale", got["connected"] is False and got["age"] is None
-          and all(t == empty for t in got["tyres"].values()), got)
-    got = run_lua(timed_lines + [a_line(TP630, -70)], sensors_file=sf, times=[0, 1, 3600])
-    check("expired sensor returns", got["connected"] is True and got["tyres"]["fl"]["p"] == 2.3
-          and got["tyres"]["rr"] == empty, got)
+    check("retain readings while disconnected", got["connected"] is False and got["age"] == 3599
+          and got["tyres"]["fl"]["p"] == 2.3 and got["tyres"]["rr"]["p"] == 0.8, got)
 
     for bad in ("fl 80eaca108a78 fr 80eaca108a78 rl - rr -\n",     # one sensor twice
                 "fl 80eaca108a78 fr - rl -\n",                       # a wheel missing

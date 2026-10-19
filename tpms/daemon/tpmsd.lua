@@ -55,8 +55,8 @@ the learning API and JSON expose physical wheels through the rotation map.
 When it names any sensor, the
 tyres come from those sensors instead of the box, data.json says
 "src":"sensors" and "learned" (wheel -> id, null for none), "age" is the
-time since the newest live sensor was heard (null if none). Each wheel's
-readings expire independently after SENSOR_LIVE seconds. The
+time since the newest of them was heard. Previous readings are retained
+until the sensor reports again. The
 "limits" falls back to the THACO box's factory values (1.8 / 3.2 bar, 75 C),
 since a sensor has none of its own.
 ]]
@@ -517,7 +517,7 @@ local function to_json()
         tyres = {}
         for _, k in ipairs(TYRES) do
             local e = LEARN[k] and NEAR[LEARN[k]]
-            if e and e.brand ~= "?" and now - e.at <= SENSOR_LIVE then
+            if e and e.brand ~= "?" then
                 tyres[k] = { p = e.p, temp = e.temp, batt = e.batt, alarm = e.alarm and true or false }
                 if not newest or e.at > newest then newest = e.at end
             else
