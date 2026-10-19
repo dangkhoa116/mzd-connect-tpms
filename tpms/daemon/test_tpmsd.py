@@ -21,13 +21,38 @@ SCRIPT = os.path.join(HERE, "tpmsd.lua")
 CMD = os.path.join(HERE, "tpms-cmd.lua")
 
 
-def run_lua(lines, map_file=None, cfg_file=None, last_file=None, sensors_file=None):
+def run_lua(lines, map_file=None, cfg_file=None, last_file=None, sensors_file=None, times=None):
     """tpmsd.lua --once <file> -> parsed JSON."""
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, newline="\n") as f:
         f.write("\n".join(lines) + "\n")
         path = f.name
     try:
         rt = lua51.LuaRuntime()
+        if times is not None:
+            if len(times) != len(lines):
+                raise ValueError("one uptime per input line is required")
+            # Drive the real --once loop with a deterministic monotonic clock.
+            # Every line advances time; all uptime reads for that line agree.
+            rt.globals().test_times = rt.table_from(times)
+            rt.execute("""
+                local open, lines = io.open, io.lines
+                local now = 0
+                io.open = function(path, ...)
+                    if path == '/proc/uptime' then
+                        return {read = function() return now end, close = function() end}
+                    end
+                    return open(path, ...)
+                end
+                io.lines = function(path)
+                    local next_line, i = lines(path), 0
+                    return function()
+                        local line = next_line()
+                        i = i + 1
+                        if line then now = test_times[i] end
+                        return line
+                    end
+                end
+            """)
         out = []
         rt.globals().print = lambda *a: out.append(" ".join(str(x) for x in a))
         args = ["--once", path.replace("\\", "/")]
@@ -437,6 +462,23 @@ def sensor_tests():
         f.write("rr fr rl fl\n")
     got = run_lua(lines, sensors_file=sf, map_file=m)
     check("rotation applies", got["tyres"]["fl"]["p"] == 0.8 and got["tyres"]["rr"]["p"] == 2.3, got["tyres"])
+    check("learned follows rotation", got["learned"]["fl"] == BR[0] and got["learned"]["rr"] == TP630[0], got)
+    near = {n["id"]: n for n in got["near"]}
+    check("near follows rotation", near[TP630[0]]["wheel"] == "rr" and near[BR[0]]["wheel"] == "fl", near)
+
+    timed_lines = [a_line(TP630, -71), a_line(BR, -66)]
+    got = run_lua(timed_lines, sensors_file=sf, times=[0, 600])
+    check("sensor live at boundary", got["tyres"]["fl"]["p"] == 2.3, got)
+    got = run_lua(timed_lines, sensors_file=sf, times=[0, 601])
+    empty = {"p": None, "temp": None, "batt": None, "alarm": False}
+    check("one stale, other live", got["connected"] is True and got["age"] == 0
+          and got["tyres"]["fl"] == empty and got["tyres"]["rr"]["p"] == 0.8, got)
+    got = run_lua(timed_lines + ["H scan -1 0"], sensors_file=sf, times=[0, 1, 3600])
+    check("all sensors stale", got["connected"] is False and got["age"] is None
+          and all(t == empty for t in got["tyres"].values()), got)
+    got = run_lua(timed_lines + [a_line(TP630, -70)], sensors_file=sf, times=[0, 1, 3600])
+    check("expired sensor returns", got["connected"] is True and got["tyres"]["fl"]["p"] == 2.3
+          and got["tyres"]["rr"] == empty, got)
 
     for bad in ("fl 80eaca108a78 fr 80eaca108a78 rl - rr -\n",     # one sensor twice
                 "fl 80eaca108a78 fr - rl -\n",                       # a wheel missing
@@ -455,6 +497,7 @@ def sensor_tests():
 
     # tpms-cmd.lua /learn writes what the daemon reads
     os.remove(sf)
+    os.remove(m)
     ex = ("--sensors", sf)
     code, body = run_cmd(m, "GET /learn?w=fl&id=80EACA108A78 HTTP/1.1", extra=ex)
     check("learn fl", code == 200 and body == "fl 80eaca108a78 fr - rl - rr -"
@@ -477,6 +520,26 @@ def sensor_tests():
     got = run_lua(lines, sensors_file=sf)
     check("forgotten: box again", "src" not in got, got.get("src"))
     check("map untouched", not os.path.exists(m) or open(m).read() == "rr fr rl fl\n")
+
+    # Learning names the physical wheel even when an old rotation exists.
+    # A non-involutive permutation catches using the inverse the wrong way.
+    with open(m, "w") as f:
+        f.write("fr rr fl rl\n")
+    code, _ = run_cmd(m, "GET /learn?w=fl&id=%s HTTP/1.1" % TP630[0], extra=ex)
+    got = run_lua(lines, sensors_file=sf, map_file=m)
+    check("learn rotated physical wheel", code == 200 and got["learned"]["fl"] == TP630[0]
+          and got["tyres"]["fl"]["p"] == 2.3, got)
+    code, _ = run_cmd(m, "GET /swap?a=fl&b=rr HTTP/1.1")
+    got = run_lua(lines, sensors_file=sf, map_file=m)
+    check("rotate learned physical wheel", code == 200 and got["learned"]["rr"] == TP630[0]
+          and got["tyres"]["rr"]["p"] == 2.3, got)
+    code, _ = run_cmd(m, "GET /learn?w=fl&id=%s HTTP/1.1" % TP630[0], extra=ex)
+    got = run_lua(lines, sensors_file=sf, map_file=m)
+    check("reassign after rotation", code == 200 and got["learned"]["fl"] == TP630[0]
+          and got["learned"]["rr"] is None and got["tyres"]["fl"]["p"] == 2.3, got)
+    code, _ = run_cmd(m, "GET /learn?w=fl&id=- HTTP/1.1", extra=ex)
+    got = run_lua(lines, sensors_file=sf, map_file=m)
+    check("unlearn rotated physical wheel", code == 200 and "src" not in got, got)
     return failed
 
 

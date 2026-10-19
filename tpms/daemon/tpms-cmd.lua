@@ -234,7 +234,7 @@ local function handle_last(query)
     return 200, line
 end
 
--- Which broadcasting sensor is at each wheel: one line
+-- Which broadcasting sensor is at each source slot (before rotation): one line
 -- "fl <id> fr <id> rl <id> rr <id>", "-" for none, read by tpmsd.lua. An id
 -- is the sensor's address, 12 hex digits. One sensor at one wheel at most.
 local function read_sensors()
@@ -270,6 +270,10 @@ local function handle_learn(query)
         if id ~= "-" and not (#id == 12 and id:match("^%x+$")) then return 400, "bad id" end
         id = id:lower()
         l = read_sensors()
+        -- The screen names physical wheels; the file uses the same source
+        -- slots as the receiver, so later rotations still apply to both.
+        local map = read_map()
+        w = map[index_of(w)]
         if id ~= "-" then
             for _, k in ipairs(TYRES) do if l[k] == id then l[k] = "-" end end
         end

@@ -50,9 +50,13 @@ Learn sensors page; an advertiser the library let through that no decoder
 knows is listed as brand "?" and its raw data kept in unknown-tpms.log, so
 the next brand can be added from a real capture. The sensors file (written
 by tpms-cmd.lua /learn) is one line "fl <id> fr <id> rl <id> rr <id>", "-"
-for none, ids being the sensors' addresses. When it names any sensor, the
+for none, ids being the sensors' addresses. File keys are source slots;
+the learning API and JSON expose physical wheels through the rotation map.
+When it names any sensor, the
 tyres come from those sensors instead of the box, data.json says
-"src":"sensors" and "learned" (wheel -> id, null for none), "age" is the time since the newest of them was heard, and
+"src":"sensors" and "learned" (wheel -> id, null for none), "age" is the
+time since the newest live sensor was heard (null if none). Each wheel's
+readings expire independently after SENSOR_LIVE seconds. The
 "limits" falls back to the THACO box's factory values (1.8 / 3.2 bar, 75 C),
 since a sensor has none of its own.
 ]]
@@ -484,7 +488,12 @@ local function near_json(now)
     if #list == 0 then return "" end
     table.sort(list, function(a, b) return (a.e.rssi or -999) > (b.e.rssi or -999) end)
     local wheel = {}
-    if LEARN then for _, k in ipairs(TYRES) do if LEARN[k] then wheel[LEARN[k]] = k end end end
+    if LEARN then
+        for _, k in ipairs(TYRES) do
+            local id = LEARN[MAP[k]]
+            if id then wheel[id] = k end
+        end
+    end
     local out = {}
     for _, x in ipairs(list) do
         local e = x.e
@@ -508,7 +517,7 @@ local function to_json()
         tyres = {}
         for _, k in ipairs(TYRES) do
             local e = LEARN[k] and NEAR[LEARN[k]]
-            if e and e.brand ~= "?" then
+            if e and e.brand ~= "?" and now - e.at <= SENSOR_LIVE then
                 tyres[k] = { p = e.p, temp = e.temp, batt = e.batt, alarm = e.alarm and true or false }
                 if not newest or e.at > newest then newest = e.at end
             else
@@ -520,7 +529,8 @@ local function to_json()
         if limits.low == nil and limits.high == nil and limits.temp == nil then limits = SENSOR_LIMITS end
         local lj = {}
         for _, k in ipairs(TYRES) do
-            lj[#lj + 1] = string.format('"%s":%s', k, LEARN[k] and ('"' .. LEARN[k] .. '"') or "null")
+            local id = LEARN[MAP[k]]
+            lj[#lj + 1] = string.format('"%s":%s', k, id and ('"' .. id .. '"') or "null")
         end
         extra = ',"src":"sensors","learned":{' .. table.concat(lj, ",") .. "}"
     end
