@@ -18,7 +18,7 @@
  *          our commands, our replies, our advertising reports, our
  *          connection's ACL traffic, and our share of the credit events
  *                                                          |
- *                     F/H/A lines --> /tmp/tpms/tpms.fifo --> tpmsd.lua
+ *                   F/H/A/B lines --> /tmp/tpms/tpms.fifo --> tpmsd.lua
  *                                 --> /tmp/tpms/data.json --> tpms.js
  *
  * STAGES, each one gated on the one before:
@@ -960,14 +960,35 @@ static int tpms_like(const unsigned char *d, unsigned n)
     return 0;
 }
 
-/* "A <addr> <rssi> <hex ad>\n": one advertising report of a sensor, the
- * address most significant byte first, as phones show it */
-static void emit_adv(const unsigned char *addr, signed char rssi,
+/* 70mai T01/T02 receiver: four wheel records in AD 0xff. The company
+ * number is not known from a hardware capture yet. Require the embedded
+ * MAC to match the advertiser and a complete, bounded payload instead of
+ * guessing a company ID or forwarding every manufacturer's data. This
+ * also works when the name is only in an unrequested scan response. */
+static int mai_like(const unsigned char *d, unsigned n, const unsigned char *addr)
+{
+    unsigned i = 0;
+    while (i < n) {
+        unsigned len = d[i];
+        if (!len || i + 1 + len > n) return 0;
+        if (d[i + 1] == 0xff && len >= 25 && len <= 28) {
+            unsigned k;
+            for (k = 0; k < 6 && d[i + 4 + k] == addr[k]; k++) {}
+            if (k == 6) return 1;
+        }
+        i += len + 1;
+    }
+    return 0;
+}
+
+/* A = individual sensor, B = candidate 70mai receiver. Addresses are
+ * most significant byte first, as phones show them, FIFO only. */
+static void emit_adv(char tag, const unsigned char *addr, signed char rssi,
                      const unsigned char *d, unsigned n)
 {
     char buf[112];
     unsigned o = 0, i;
-    buf[o++] = 'A'; buf[o++] = ' ';
+    buf[o++] = tag; buf[o++] = ' ';
     for (i = 0; i < 6; i++) o = put_hex8(buf, o, sizeof buf, addr[5 - i]);
     buf[o++] = ' ';
     if (rssi < 0) { buf[o++] = '-'; o = put_u(buf, o, sizeof buf, (unsigned long)(-rssi)); }
@@ -1003,7 +1024,8 @@ static void log_report(const unsigned char *r, unsigned n)
     tpms = !match && tpms_like(data, dlen);
     n_reports++;
     seen_add(h);
-    if (tpms) emit_adv(addr, rssi, data, dlen);
+    if (tpms) emit_adv('A', addr, rssi, data, dlen);
+    else if (!match && mai_like(data, dlen, addr)) emit_adv('B', addr, rssi, data, dlen);
 
     /* remember the first connectable match: that is what D connects to.
      * The address stays in memory and is never written to the log. */

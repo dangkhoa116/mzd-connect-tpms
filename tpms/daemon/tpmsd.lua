@@ -19,6 +19,7 @@ Lines (see ../v3/v3.c):
   I <text>                     information, copied to the log
   A <addr> <rssi> <hex ad>     the advertising data of a TPMS sensor that
                                broadcasts its own readings (no box)
+  B <addr> <rssi> <hex ad>     candidate 70mai receiver advertising (four wheels)
 
 Plain Lua 5.1 (the CMU's /usr/bin/lua): no C modules, no bit library.
 
@@ -354,6 +355,7 @@ local SENSOR_LIVE = 600     -- s: a learned sensor heard this recently is "there
 local NEAR_SHOW = 600       -- s: how long a sensor stays on the Learn list
 local NEAR_MAX = 16
 local NEAR = {}
+local RECEIVERS = {}
 local UNKNOWN = opt.dir .. "/unknown-tpms.log"
 -- the THACO box's factory limits: what "Default" means with no box
 local SENSOR_LIMITS = { low = 1.8, high = 3.2, temp = 75 }
@@ -423,14 +425,44 @@ local BRANDS = {
       end },
 }
 
-local function near_put(id, e)
-    NEAR[id] = e
+local function near_put(id, e, cache)
+    cache = cache or NEAR
+    cache[id] = e
     local n, oldest, oid = 0, nil, nil
-    for k, v in pairs(NEAR) do
+    for k, v in pairs(cache) do
         n = n + 1
         if not oldest or v.at < oldest then oldest, oid = v.at, k end
     end
-    if n > NEAR_MAX then NEAR[oid] = nil end
+    if n > NEAR_MAX then cache[oid] = nil end
+end
+
+-- APK-derived 70mai T01/T02 receiver format; experimental until captured
+-- on real hardware. B lines are separate from individual A-line sensors.
+local function receiver_line(rest)
+    local id, rssi, hex = rest:match("^(%x+) (%-?%d+) (%x*)$")
+    if not id or #id ~= 12 or #hex % 2 ~= 0 then return false end
+    id = id:lower()
+    local m = ad_parse(hex_bytes(hex)).mfr
+    if not m or #m < 24 or #m > 27 then return false end
+    local embedded = {}
+    for i = 8, 3, -1 do embedded[#embedded + 1] = string.format("%02x", m[i]) end
+    if table.concat(embedded) ~= id then return false end
+    local e = { tyres = {}, at = uptime(), rssi = tonumber(rssi) }
+    -- Wire order is FL, FR, RR, RL.
+    for i, k in ipairs({ "fl", "fr", "rr", "rl" }) do
+        local o = 9 + (i - 1) * 4
+        local flags, alarms = m[o + 2], m[o + 3]
+        local invalid = bit(flags, 3)
+        local t = m[o + 1]
+        if t >= 128 then t = t - 256 end
+        e.tyres[k] = { p = not invalid and m[o] / 10 or nil,
+            temp = not invalid and t or nil, batt = nil,
+            alarm = not invalid and (bit(flags, 1) or bit(alarms, 3) or bit(alarms, 4)
+                or bit(alarms, 5) or bit(alarms, 6) or bit(alarms, 7)) or false,
+            low_batt = not invalid and bit(flags, 2) or false }
+    end
+    near_put(id, e, RECEIVERS)
+    return true
 end
 
 local function sensor_line(rest)
@@ -459,6 +491,8 @@ read_sensors = function()
     if not f then return nil end
     local line = f:read("*l") or ""
     f:close()
+    local receiver = line:match("^70mai (%x+)$")
+    if receiver and #receiver == 12 then return { receiver = receiver:lower() } end
     local w, l, seen, any, n = {}, {}, {}, false, 0
     for t in line:gmatch("%S+") do w[#w + 1] = t end
     if #w ~= 8 then return nil end
@@ -488,7 +522,7 @@ local function near_json(now)
     if #list == 0 then return "" end
     table.sort(list, function(a, b) return (a.e.rssi or -999) > (b.e.rssi or -999) end)
     local wheel = {}
-    if LEARN then
+    if LEARN and not LEARN.receiver then
         for _, k in ipairs(TYRES) do
             local id = LEARN[MAP[k]]
             if id then wheel[id] = k end
@@ -505,6 +539,20 @@ local function near_json(now)
     return ',"near":[' .. table.concat(out, ",") .. "]"
 end
 
+local function receivers_json(now)
+    local out, ids = {}, {}
+    for id, e in pairs(RECEIVERS) do
+        if now - e.at <= NEAR_SHOW then ids[#ids + 1] = id end
+    end
+    table.sort(ids)
+    for _, id in ipairs(ids) do
+        local e = RECEIVERS[id]
+        out[#out + 1] = string.format('{"id":"%s","brand":"70mai","age":%s,"rssi":%s}',
+            id, num(math.floor(now - e.at)), num(e.rssi))
+    end
+    return ',"receivers":[' .. table.concat(out, ",") .. "]"
+end
+
 local function to_json()
     refresh_map()
     refresh_cfg()
@@ -512,7 +560,17 @@ local function to_json()
     local tyres, limits, extra = S.tyres, S.limits, ""
     local connected = S.bridge == "up" and S.have_frame
     local age = S.have_frame and S.age or nil
-    if LEARN then
+    if LEARN and LEARN.receiver then
+        local e = RECEIVERS[LEARN.receiver]
+        tyres = {}
+        for _, k in ipairs(TYRES) do
+            tyres[k] = e and e.tyres[k] or { alarm = false }
+        end
+        age = e and math.floor((now - e.at) * 10 + 0.5) / 10 or nil
+        connected = age ~= nil and age <= SENSOR_LIVE
+        limits = SENSOR_LIMITS
+        extra = ',"src":"70mai","receiver":"' .. LEARN.receiver .. '"'
+    elseif LEARN then
         local newest = nil
         tyres = {}
         for _, k in ipairs(TYRES) do
@@ -537,16 +595,17 @@ local function to_json()
     local parts = {}
     for _, k in ipairs(TYRES) do
         local t = tyres[MAP[k]]
-        parts[#parts + 1] = string.format('"%s":{"p":%s,"temp":%s,"batt":%s,"alarm":%s}',
-            k, num(t.p), num(t.temp), num(t.batt), t.alarm and "true" or "false")
+        parts[#parts + 1] = string.format('"%s":{"p":%s,"temp":%s,"batt":%s,"alarm":%s%s}',
+            k, num(t.p), num(t.temp), num(t.batt), t.alarm and "true" or "false",
+            t.low_batt ~= nil and (',"low_batt":' .. bool(t.low_batt)) or "")
     end
     return string.format(
-        '{"connected":%s,"age":%s,"tyres":{%s},"limits":{"low":%s,"high":%s,"temp":%s},"cfg":{"low":%s,"high":%s,"temp":%s,"home":%s,"notify":%s%s},"bridge":"%s","rssi":%s,"map":"%s %s %s %s","seq":%d%s%s%s}',
+        '{"connected":%s,"age":%s,"tyres":{%s},"limits":{"low":%s,"high":%s,"temp":%s},"cfg":{"low":%s,"high":%s,"temp":%s,"home":%s,"notify":%s%s},"bridge":"%s","rssi":%s,"map":"%s %s %s %s","seq":%d%s%s%s%s}',
         connected and "true" or "false", num(age), table.concat(parts, ","),
         num(limits.low), num(limits.high), num(limits.temp),
         num(CFG.low), num(CFG.high), num(CFG.temp), bool(CFG.home), bool(CFG.notify), choices_json(),
         S.bridge, num(S.rssi),
-        MAP.fl, MAP.fr, MAP.rl, MAP.rr, S.seq, last_json(), extra, near_json(now))
+        MAP.fl, MAP.fr, MAP.rl, MAP.rr, S.seq, last_json(), extra, near_json(now), receivers_json(now))
 end
 
 -- Write via a temp file and rename, so the HMI never reads half a file.
@@ -592,6 +651,8 @@ local function process_line(line)
         return true
     elseif tag == "A" then
         return sensor_line(rest)
+    elseif tag == "B" then
+        return receiver_line(rest)
     elseif tag == "I" then
         log("bridge: " .. rest)
         return false

@@ -75,7 +75,8 @@
             defaults: "Đặt lại mặc định", resetAsk: "Đặt lại mọi cài đặt TPMS về mặc định?",
             yes: "Có", no: "Không", hide: "Ẩn nút",
             learnRow: "Học cảm biến", learnNone: "Chưa nghe thấy cảm biến nào", unknownB: "Chưa rõ hãng",
-            notUsed: "Không dùng", forget: "Quên tất cả",
+            receiverRow: "Bộ thu 70mai (thử nghiệm)", receiverNone: "Chưa thấy bộ thu 70mai",
+            receiverDefault: "Dùng bộ thu THACO", notUsed: "Không dùng", forget: "Quên tất cả",
             forgetAsk: "Quên mọi cảm biến đã học? Màn hình sẽ lấy số từ bộ thu."
         },
         en: {
@@ -105,7 +106,8 @@
             defaults: "Reset to defaults", resetAsk: "Reset all TPMS settings to their defaults?",
             yes: "Yes", no: "No", hide: "Hide buttons",
             learnRow: "Learn sensors", learnNone: "No sensors heard yet", unknownB: "Unknown brand",
-            notUsed: "Not used", forget: "Forget all",
+            receiverRow: "70mai receiver (experimental)", receiverNone: "No 70mai receiver heard yet",
+            receiverDefault: "Use THACO receiver", notUsed: "Not used", forget: "Forget all",
             forgetAsk: "Forget every learned sensor? The screen goes back to the receiver."
         }
     };
@@ -545,7 +547,7 @@
             return "hot";
         }
         if (tyre.alarm) { return "alarm"; }
-        if (tyre.batt === 0) { return "batt"; }
+        if (tyre.batt === 0 || tyre.low_batt === true) { return "batt"; }
         return null;
     }
 
@@ -555,7 +557,7 @@
     function fresh(d) {
         // sensors that broadcast are heard now and then, not five times a
         // second like the box: the daemon says how old their newest reading is
-        var lim = (d && d.src === "sensors") ? SENSOR_STALE_S : STALE_S;
+        var lim = (d && (d.src === "sensors" || d.src === "70mai")) ? SENSOR_STALE_S : STALE_S;
         if (!(d && d.connected && typeof d.age === "number" && d.age <= lim)) { return false; }
         if (typeof d.seq === "number" && new Date().getTime() - state.seqAt > STALE_S * 1000) { return false; }
         return true;
@@ -1210,6 +1212,7 @@
                 { itemStyle: "styleOnOff", text1: T.notifyRow, value: sw.notify ? 1 : 2, appData: "notify", hasCaret: false },
                 { itemStyle: "style06", text1: T.cpRow, label1: cpText(CP), appData: "cp", hasCaret: true },
                 { itemStyle: "style06", text1: T.learnRow, label1: learnCount(), appData: "learn", hasCaret: true },
+                { itemStyle: "style06", text1: T.receiverRow, label1: "", appData: "receivers", hasCaret: true },
                 { itemStyle: "style06", text1: T.langRow, label1: T.langName, appData: "lang", hasCaret: true },
                 { itemStyle: "style06", text1: T.aboutRow, label1: "", appData: "about", hasCaret: true },
                 { itemStyle: "style01", text1: T.defaults, appData: "reset", hasCaret: false }
@@ -1251,6 +1254,27 @@
             for (i = 0; i < o.length; i++) {
                 p.items.push({ itemStyle: "style03", image1: "radio", checked: LANG === o[i], text1: TEXT[o[i]].langName,
                                appData: { lang: o[i] }, hasCaret: false });
+            }
+        } else if (page === "receivers") {
+            p.title = T.receiverRow;
+            var receiver = state.data && state.data.receiver;
+            var heard = (state.data && state.data.receivers) || [], listed = {}, rs = [], ri;
+            for (ri = 0; ri < heard.length; ri++) {
+                if (heard[ri] && typeof heard[ri].id === "string" && !listed[heard[ri].id]) {
+                    listed[heard[ri].id] = true; rs.push(heard[ri].id);
+                }
+            }
+            if (receiver && !listed[receiver]) { rs.push(receiver); }
+            rs.sort();
+            p.sig = rs.join(",") + ":" + (receiver || "");
+            p.items.push({ itemStyle: "style03", image1: "radio", checked: !(state.data && state.data.src),
+                           text1: T.receiverDefault, appData: { receiver: "default" }, hasCaret: false });
+            for (ri = 0; ri < rs.length; ri++) {
+                p.items.push({ itemStyle: "style03", image1: "radio", checked: receiver === rs[ri],
+                               text1: "70mai " + rs[ri].toUpperCase(), appData: { receiver: rs[ri] }, hasCaret: false });
+            }
+            if (!rs.length) {
+                p.items.push({ itemStyle: "style01", text1: T.receiverNone, disabled: true, appData: "none", hasCaret: false });
             }
         } else if (page === "learn") {
             // every sensor heard lately, and every learned one even if asleep
@@ -1324,10 +1348,10 @@
     function natRender() {
         if (!nat.list || nat.dialog) { return; }
         var p = natPage(nat.page), was = nat.last, L = nat.list, i, k, a, b, redraw;
-        if (nat.page === "learn" && p.sig !== nat.sig) {
+        if ((nat.page === "learn" || nat.page === "receivers") && p.sig !== nat.sig) {
             var fi = 0;
             try { fi = L._getFocussedIndex(); } catch (e) { fi = 0; }
-            natBuild("learn", Math.max(0, Math.min(fi, p.items.length - 1)), L._topItem || 0);
+            natBuild(nat.page, Math.max(0, Math.min(fi, p.items.length - 1)), L._topItem || 0);
             return;
         }
         if (!was || was.length !== p.items.length) { return; }
@@ -1371,7 +1395,14 @@
         else if (a === "reset") { natAsk(T.resetAsk, resetAll, "main"); }
         else if (a === "move") { placeStart(); }
         else if (a === "unit" || a === "skin" || a === "cp" || a === "lang" || a === "about" ||
-                 a === "low" || a === "high" || a === "temp" || a === "learn") { natGo(a, ctrl); }
+                 a === "low" || a === "high" || a === "temp" || a === "learn" || a === "receivers") { natGo(a, ctrl); }
+        else if (a && a.receiver) {
+            var path = a.receiver === "default" ? "learn?clear=1" : "receiver?id=" + a.receiver;
+            cmdSend(path, function (ok) {
+                if (ok === false) { note(T.saveFail); }
+                else { setTimeout(poll, 3500); }
+            });
+        }
         else if (a === "forget") { natAsk(T.forgetAsk, function () { learnForget(); }, "learn"); }
         else if (a && a.near) {
             var r;

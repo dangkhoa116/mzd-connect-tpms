@@ -15,7 +15,7 @@ import lupa.lua51 as lua51
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-from decoder import Decoder, decode_adv, frame  # noqa: E402
+from decoder import Decoder, decode_adv, decode_70mai, frame  # noqa: E402
 
 SCRIPT = os.path.join(HERE, "tpmsd.lua")
 CMD = os.path.join(HERE, "tpms-cmd.lua")
@@ -537,6 +537,81 @@ def sensor_tests():
     return failed
 
 
+def receiver_tests():
+    """APK-derived synthetic records, not claimed to be a radio capture."""
+    failed = 0
+    d = tempfile.mkdtemp()
+    sf, m = os.path.join(d, "sensors"), os.path.join(d, "map")
+    address = "a1b2c3d4e5f6"
+    # Company ID is a placeholder; embedded MAC little endian; FL/FR/RR/RL.
+    payload = bytes.fromhex("3412f6e5d4c3b2a1 171e0000 18fb0401 19200202 1a210803")
+    def adv(p):
+        return bytes([len(p) + 1, 0xff]) + p
+    data = adv(payload)
+    line = "B %s -65 %s" % (address, data.hex())
+    def check(name, ok, detail=""):
+        nonlocal failed
+        print("%-22s %s%s" % (name, "ok" if ok else "FAIL", "" if ok else "  " + repr(detail)))
+        failed += not ok
+
+    got = run_lua([line])
+    check("70mai discovered, not selected", got["connected"] is False and "src" not in got
+          and got["receivers"][0]["id"] == address and "near" not in got, got)
+    for query in ("/receiver", "/receiver?id=bad", "/receiver?id=" + address + "&id=" + address):
+        code, _ = run_cmd(m, "GET %s HTTP/1.1" % query, extra=("--sensors", sf))
+        check("70mai rejects bad selection", code == 400 and not os.path.exists(sf))
+    code, body = run_cmd(m, "GET /receiver?id=%s HTTP/1.1" % address.upper(), extra=("--sensors", sf))
+    check("70mai selection persisted", code == 200 and body == "70mai " + address
+          and open(sf).read() == body + "\n", body)
+    got = run_lua([line], sensors_file=sf)
+    check("70mai matches reference", got["tyres"] == decode_70mai(data, address)
+          and got["src"] == "70mai" and got["receiver"] == address and got["connected"], got)
+    check("70mai order, negative temperature", got["tyres"]["rr"]["p"] == 2.5
+          and got["tyres"]["fr"]["temp"] == -5 and got["tyres"]["rl"]["p"] is None, got)
+    check("70mai low battery not percent", got["tyres"]["fr"]["low_batt"] is True
+          and got["tyres"]["fr"]["batt"] is None and got["tyres"]["rr"]["alarm"], got)
+    for size in range(24, 28):
+        extended = payload + bytes([90, 0x70, 1][:size - 24])
+        got = run_lua(["B %s -65 %s" % (address, adv(extended).hex())], sensors_file=sf)
+        check("70mai optional receiver fields", got["tyres"] == decode_70mai(adv(extended), address), got)
+    for bad in (payload[:23], payload + b"1234", payload[:2] + b"xxxxxx" + payload[8:]):
+        got = run_lua(["B %s -65 %s" % (address, adv(bad).hex())], sensors_file=sf)
+        check("70mai rejects wrong payload", not got["connected"] and not got["receivers"], got)
+    got = run_lua(["B %s -65 1aff00" % address], sensors_file=sf)
+    check("70mai rejects truncated AD", not got["connected"], got)
+    other = "010203040506"
+    got = run_lua([line.replace(address, other)], sensors_file=sf)
+    check("70mai rejects wrong MAC", not got["connected"] and not got["receivers"], got)
+    other_payload = payload[:2] + bytes.fromhex(other)[::-1] + payload[8:]
+    other_line = "B %s -40 %s" % (other, adv(other_payload).hex())
+    got = run_lua([other_line], sensors_file=sf)
+    check("70mai ignores unselected receiver", not got["connected"] and got["receiver"] == address
+          and got["receivers"][0]["id"] == other, got)
+    got = run_lua([line, other_line], sensors_file=sf, times=[0, 601])
+    check("70mai other receiver cannot refresh selected", not got["connected"] and got["age"] == 601, got)
+    got = run_lua([line, "B %s -65 1aff00" % address], sensors_file=sf)
+    check("70mai partial frame keeps last result", got["connected"] and got["tyres"]["fl"]["p"] == 2.3, got)
+    got = run_lua([line, "H scan -1 0"], sensors_file=sf, times=[0, 601])
+    check("70mai retains old readings", not got["connected"] and got["age"] == 601
+          and got["tyres"]["fl"]["p"] == 2.3 and not got["receivers"], got)
+    got = run_lua(["H scan -1 0"], sensors_file=sf)
+    check("70mai selected before wake", not got["connected"] and got["receiver"] == address, got)
+    with open(m, "w") as f:
+        f.write("rr fr rl fl\n")
+    got = run_lua([line, "F 55AA9723122A5000"], sensors_file=sf, map_file=m)
+    check("70mai rotates and ignores box limits", got["tyres"]["fl"]["p"] == 2.5
+          and got["limits"] == {"low": 1.8, "high": 3.2, "temp": 75}, got)
+    code, _ = run_cmd(m, "GET /learn?w=fl&id=%s HTTP/1.1" % TP630[0], extra=("--sensors", sf))
+    got = run_lua([line, a_line(TP630, -60)], sensors_file=sf, map_file=m)
+    check("70mai switches to learned sensor", code == 200 and got["src"] == "sensors"
+          and got["tyres"]["fl"]["p"] == 2.3, got)
+    run_cmd(m, "GET /receiver?id=%s HTTP/1.1" % address, extra=("--sensors", sf))
+    code, _ = run_cmd(m, "GET /learn?clear=1 HTTP/1.1", extra=("--sensors", sf))
+    got = run_lua([line, "H up 0 -60", "F 55AA001117171617"], sensors_file=sf)
+    check("70mai switches back to THACO", code == 200 and "src" not in got and got["connected"], got)
+    return failed
+
+
 def main():
     failed = 0
     for name, frames in CASES:
@@ -573,6 +648,7 @@ def main():
     failed += map_tests()
     failed += last_tests()
     failed += sensor_tests()
+    failed += receiver_tests()
 
     print("FAILED %d" % failed if failed else "all tests passed")
     return 1 if failed else 0

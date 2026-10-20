@@ -19,6 +19,9 @@ HERE=`dirname "$0"`
 W=${TPMS_WORK:-/tmp/tpms-v3-build}
 CC=${CC:-gcc}
 ARMCC=${ARMCC:-arm-linux-gnueabi-gcc}
+# Optional flags for a CMU-compatible sysroot/libdl when cross-compiling.
+ARM_CFLAGS=${ARM_CFLAGS:-}
+ARM_LDFLAGS=${ARM_LDFLAGS:-}
 LUA=${LUA:-lua5.1}
 WARN="-Wall -Wextra"
 fails=0
@@ -153,8 +156,8 @@ fi
 if [ "${1:-}" = "--arm" ]; then
     step "car library (ARM, GNU gcc)"
     if command -v "$ARMCC" > /dev/null 2>&1; then
-        $ARMCC -shared -fPIC -O2 $WARN -s -fno-stack-protector \
-            -o "$W/libtpms-v3.so" "$HERE/v3.c" -ldl 2> "$W/cc-arm.txt" \
+        $ARMCC -shared -fPIC -O2 $WARN -s -fno-stack-protector $ARM_CFLAGS \
+            -o "$W/libtpms-v3.so" "$HERE/v3.c" $ARM_LDFLAGS -ldl 2> "$W/cc-arm.txt" \
             || bad "arm build failed"
         [ -s "$W/cc-arm.txt" ] && { cat "$W/cc-arm.txt"; bad "arm build had warnings"; }
         ls -l "$W/libtpms-v3.so" 2>/dev/null
@@ -186,12 +189,17 @@ if [ "${1:-}" = "--arm" ]; then
             echo "glibc versions:   `$RE -V "$W/libtpms-v3.so" | grep -oE 'GLIBC_[0-9.]+' | sort -u | tr '\n' ' '`"
             relof "$V1" > "$W/r1.txt"; relof "$W/libtpms-v3.so" > "$W/r3.txt"
             undof "$V1" > "$W/u1.txt"; undof "$W/libtpms-v3.so" > "$W/u3.txt"
+            $RE -V "$V1" | grep -oE 'GLIBC_[0-9.]+' | sort -u > "$W/g1.txt"
+            $RE -V "$W/libtpms-v3.so" | grep -oE 'GLIBC_[0-9.]+' | sort -u > "$W/g3.txt"
             NEWREL=`comm -13 "$W/r1.txt" "$W/r3.txt"`
             NEWSYM=`comm -13 "$W/u1.txt" "$W/u3.txt"`
+            NEWVER=`comm -13 "$W/g1.txt" "$W/g3.txt"`
             [ -z "$NEWREL" ] && echo "no relocation type v1 did not already use" \
                              || bad "new relocation types: $NEWREL"
             [ -z "$NEWSYM" ] && echo "no libc symbol v1 did not already need" \
                              || bad "new libc symbols: $NEWSYM"
+            [ -z "$NEWVER" ] && echo "no glibc version v1 did not already need" \
+                             || bad "new glibc versions: $NEWVER"
             F1=`$RE -h "$V1" | grep Flags`
             F3=`$RE -h "$W/libtpms-v3.so" | grep Flags`
             [ "$F1" = "$F3" ] && echo "same ELF flags as v1:$F3" \

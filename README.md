@@ -60,6 +60,30 @@ box never hears sensors. The scan runs 15 ms in every 320 ms, so a sensor is
 heard at most about once per scan window. None of this has been tried on the
 car yet.
 
+### 70mai T01/T02 receivers (experimental)
+
+**Settings → 70mai receiver (experimental)** lists candidate receivers heard
+recently. Select the receiver's MAC once; it is saved across restarts. One
+receiver provides all four wheels, so do not assign it as an individual
+sensor in Learn sensors. **Use THACO receiver** clears that selection (and
+any learned individual sensors). Learning an individual sensor switches back
+to the individual-sensor source. Tyre rotation works for each source.
+
+This implementation reads manufacturer advertising data only; it never
+connects to, binds, configures or updates the 70mai receiver. Use the official
+app to pair the valves. Old readings are retained when reception stops.
+The existing THACO connection behavior is unchanged: once connected to a
+THACO box, the radio stops scanning and cannot discover 70mai receivers.
+
+The format was recovered from the user-provided 70mai Android app 4.4.0
+(device names `70mai_t01_` / `70mai_t02_`). Fixtures are **synthetic**, not
+captures. No real receiver or CMU trial has been performed. Since the
+manufacturer ID is not yet known from a capture, detection requires a
+24–27-byte manufacturer payload whose embedded MAC matches the advertiser;
+this is a candidate signature, not proof of brand. If the receiver only
+puts the complete data in a scan response, our passive scan will not see
+it. See [the format and trial notes](tpms/70MAI.md).
+
 ## Safety
 
 - The bds wrapper switches itself off after 3 bad starts in a row, so the car

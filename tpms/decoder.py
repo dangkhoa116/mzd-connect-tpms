@@ -115,6 +115,28 @@ def decode_adv(data):
     return "?", {}
 
 
+def decode_70mai(data, address):
+    """Experimental T01/T02 receiver advertising, recovered from APK 4.4.0.
+
+    Synthetic fixtures only; company ID and radio behavior need a capture.
+    One receiver carries four wheels, unlike decode_adv's single sensors.
+    """
+    m = ad_parse(bytes(data))["mfr"]
+    if m is None or not 24 <= len(m) <= 27 or len(address) != 12:
+        return None
+    if m[2:8][::-1].hex() != address.lower():
+        return None
+    tyres = {}
+    for i, wheel in enumerate(("fl", "fr", "rr", "rl")):
+        p, t, flags, alarms = m[8 + 4 * i:12 + 4 * i]
+        valid = not flags & 8
+        tyres[wheel] = {"p": p / 10 if valid else None,
+                        "temp": (t - 256 if t >= 128 else t) if valid else None,
+                        "batt": None, "low_batt": bool(valid and flags & 4),
+                        "alarm": bool(valid and (flags & 2 or alarms & 0xf8))}
+    return tyres
+
+
 def frame(text):
     """'55 AA 00 11 17 17 16 17' -> bytes"""
     return bytes.fromhex(text.replace(" ", ""))

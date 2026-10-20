@@ -28,6 +28,9 @@ the loopback interface:
                           a broadcasting sensor (its address) is at that wheel;
                           it leaves any other wheel it was at. id=- frees the
                           wheel. GET /learn?clear=1 forgets them all.
+  GET /receiver?id=a1b2c3d4e5f6
+                          select an experimental 70mai receiver instead of
+                          individual sensors; /learn?clear=1 returns to THACO.
 
 It runs once per connection under BusyBox tcpsvd, listening on 127.0.0.1 only:
 
@@ -298,6 +301,13 @@ local function handle(line)
     if base == "/log" then return hmi_log(query) end
     if base == "/last" then return handle_last(query) end
     if base == "/learn" then return handle_learn(query) end
+    if base == "/receiver" then
+        local id = query:match("^id=(%x+)$")
+        if not id or #id ~= 12 then return 400, "bad receiver id" end
+        local line = "70mai " .. id:lower()
+        if not write_file(opt.sensors, line .. "\n") then return 500, "cannot save" end
+        return 200, line
+    end
     local cfgq = path:match("^/cfg%?(.*)$")
     if cfgq then return handle_cfg(cfgq) end
     -- a whole map at once: Cancel on the screen puts back the one a round

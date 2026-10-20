@@ -1,0 +1,109 @@
+# Experimental 70mai T01/T02 receiver input
+
+APK source: user-provided 70mai 4.4.0, package com.banyac.midrive.app.na,
+version code 269. Static inspection, no app execution or receiver capture.
+Discovery names in the app are 70mai_t01_ and 70mai_t02_. This does not
+establish compatibility with every product sold as 70mai TPMS.
+
+The app's MainActivity extracts AD type 0xff from scanRecord and passes its
+payload to k3.a.F(), then renders four wheels. k3.a.I() decodes each record.
+No decryption is used by this advertising path. The separate GATT settings
+path uses a connectKey verification step and is deliberately not implemented.
+
+## Packet format
+
+Offsets in the manufacturer payload, including the two company-ID bytes:
+
+| Bytes | Meaning |
+| --- | --- |
+| 0–1 | Company ID, little endian; actual value still needs a capture |
+| 2–7 | Receiver MAC, little endian |
+| 8–11 | Front left |
+| 12–15 | Front right |
+| 16–19 | Rear right |
+| 20–23 | Rear left |
+| 24 | Optional receiver battery |
+| 25 | Optional CF/CR/charger flags |
+| 26 | Optional connection-state bit |
+
+Each four-byte wheel record:
+
+| Byte | Meaning |
+| --- | --- |
+| 0 | Unsigned pressure, /10 bar |
+| 1 | Signed temperature, Celsius |
+| 2 | Status bit0, fault bit1, battery-low bit2, invalid bit3, mode bits4–7 |
+| 3 | Position bits0–2, high/low pressure bits3/4, high/low temperature bits5/6, leak bit7 |
+
+Invalid readings become null and do not generate a low-battery warning.
+A battery-low flag is exposed separately as low_batt, not invented as a
+battery percentage. Fault/pressure/temperature/leak flags feed alarm.
+Configured HMI thresholds override the fallback 1.8/3.2 bar and 75 Celsius;
+those defaults are not claimed to be thresholds read from a 70mai device.
+
+## Implementation
+
+v3 recognises a complete 24–27-byte manufacturer payload with matching
+embedded advertiser MAC, without depending on a device name that might only
+be present in a scan response. This is a conservative candidate filter
+pending real captures; it cannot establish the vendor conclusively.
+
+B <mac, 12 hex digits> <rssi> <raw AD hex> is forwarded over the existing
+FIFO. No receiver address or raw advertising bytes are added to radio logs.
+The daemon validates the payload again and caches up to 16 receivers.
+
+GET /receiver?id=<mac> saves "70mai <mac>" in the existing sensors file.
+The alternatives in that file are mutually exclusive: learned individual
+sensors or a 70mai receiver. The existing /learn?clear=1 returns to THACO.
+Both daemon JSON and the learning API continue to honor the rotation map.
+
+JSON uses src="70mai", receiver=<selected MAC>, receivers=[{id, brand,
+age, rssi}], and the normal four-wheel tyres object. A selected receiver is
+fresh up to 600 seconds after its last complete packet; readings are kept
+past that point, matching the existing last-value behavior. Other receivers
+cannot refresh the selected receiver's age. Truncated packets cannot wipe
+its last complete reading.
+
+Select under Settings > 70mai receiver (experimental). The selection replaces
+any individual sensor learning; choose Use THACO receiver to clear it. The
+selected receiver remains listed if it is asleep, so it can be deselected.
+No GATT connection to the 70mai receiver is attempted. If a THACO box is
+connected, existing behavior stops scans; concurrent reception is not added.
+
+## Validation and next hardware trial
+
+Tests use synthetic records derived from APK offsets. The example company ID
+0x1234 is a placeholder, not a discovered 70mai ID. Tests cover the C filter,
+real-preload FIFO forwarding, Lua/Python decoder agreement, malformed frames,
+negative temperature, invalid/battery flags, receiver selection, source
+switching, stale-value retention, tyre order/rotation and receiver settings.
+
+Before declaring real support, capture the receiver's advertisements and scan
+responses: confirm company ID, embedded MAC, payload length, wheel values,
+wake behavior and behavior with the official phone app connected. Compare
+all four readings to the official app. Passive scanning is unchanged and
+may miss the required data if it only appears in a scan response.
+
+PC checks:
+
+    python tpms/daemon/test_tpmsd.py  # Lua 5.1 via lupa
+    node tpms/hmi/test_receivers.js
+    sh tpms/v3/run_tests.sh --arm
+
+### Rebuilding with a modern GNU cross compiler
+
+The checked-in ARM library must pass all loader gates. A modern compiler can
+turn byte loops into new memcpy/memset imports and link dlsym@GLIBC_2.34,
+which the CMU cannot load. Do not copy such a build to a USB kit.
+
+For the GNU 14 toolchain used for this trial, build with
+ARM_CFLAGS=-fno-tree-loop-distribute-patterns and ARM_LDFLAGS set to the
+absolute lib/libdl.so.2 path in lmagder/m3-toolchain's CMU glibc 2.11 sysroot.
+These options apply only to the ARM shared library. The final --arm gate
+compares imported symbols, relocation types, ELF flags and GLIBC versions to
+the v1 library; GLIBC versions are now enforced, not merely printed.
+
+A separate QEMU check uses a small ARM executable linked against that CMU
+sysroot to dlopen the library with RTLD_NOW, resolve the read/open hooks,
+run the constructors and dlclose it. This checks the old loader, not actual
+Bluetooth hardware or UART behavior on a vehicle.

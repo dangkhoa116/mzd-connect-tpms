@@ -1929,6 +1929,11 @@ static void chain_sensors(const char *so, const char *child_exe, const char *log
     static const unsigned char b_addr[6] = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66 };
     static const unsigned char b_ad[] = { 0x03, 0x03, 0xA5, 0x27, 0x03, 0x08, 0x42, 0x52,
         0x08, 0xFF, 0x28, 0x1D, 0x13, 0x01, 0x05, 0xA3, 0x76 };
+    /* Synthetic APK-derived 70mai receiver, not a real radio capture. */
+    static const unsigned char mai_addr[6] = { 0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6 };
+    static const unsigned char mai_ad[] = { 0x19, 0xff, 0x34, 0x12,
+        0xf6, 0xe5, 0xd4, 0xc3, 0xb2, 0xa1,
+        0x17, 0x1e, 0, 0, 0x18, 0xfb, 4, 1, 0x19, 0x20, 2, 2, 0x1a, 0x21, 8, 3 };
     /* somebody's phone */
     static const unsigned char p_addr[6] = { 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01 };
     static const unsigned char p_ad[] = { 0x02, 0x01, 0x1A,
@@ -2037,6 +2042,8 @@ static void chain_sensors(const char *so, const char *child_exe, const char *log
                     chip_send(pkt, clen, 0);
                     clen = adv_any(pkt, b_addr, 0x03, b_ad, sizeof b_ad, -66);
                     chip_send(pkt, clen, 0);
+                    clen = adv_any(pkt, mai_addr, 0x03, mai_ad, sizeof mai_ad, -65);
+                    chip_send(pkt, clen, 0);
                 }
             }
         }
@@ -2068,6 +2075,8 @@ static void chain_sensors(const char *so, const char *child_exe, const char *log
     ck(strstr(lines, "A 112233445566 -66 0303a5270308425208ff281d130105a376\n") != 0,
        "the BR sensor's advertising data reached the daemon unchanged");
     ck(strstr(lines, "aabbccddee01") == 0, "the phone never reached the daemon");
+    ck(strstr(lines, "B a1b2c3d4e5f6 -65 19ff3412f6e5d4c3b2a1171e000018fb0401192002021a210803\n") != 0,
+       "70mai receiver advertising reached the daemon as a B line");
     {
         int hs = 0;
         const char *q = lines;
@@ -2092,7 +2101,8 @@ static void chain_sensors(const char *so, const char *child_exe, const char *log
         while (f && fgets(line, sizeof line, f)) {
             if (strstr(line, " D h=") && strstr(line, " tpms")) tpmsl++;
             if (strstr(line, "80eaca108a78") || strstr(line, "112233445566") ||
-                strstr(line, "aabbccddee01") || strstr(line, "788a10caea80")) addr = 1;
+                strstr(line, "aabbccddee01") || strstr(line, "788a10caea80") ||
+                strstr(line, "a1b2c3d4e5f6") || strstr(line, "f6e5d4c3b2a1")) addr = 1;
             if ((strstr(line, "ABORT") && !strstr(line, "ABORT uart closing")) ||
                 strstr(line, "FILTER STOPPED") || strstr(line, "BROKEN")) bad = 1;
         }

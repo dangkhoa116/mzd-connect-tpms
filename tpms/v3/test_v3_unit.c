@@ -1856,6 +1856,30 @@ static void test_bts_swap_rules(void)
     our_handle = -1;
 }
 
+static void test_mai_advertising(void)
+{
+    unsigned char addr[] = { 0xf6, 0xe5, 0xd4, 0xc3, 0xb2, 0xa1 };
+    unsigned char ad[] = { 25, 0xff, 0x34, 0x12,
+        0xf6, 0xe5, 0xd4, 0xc3, 0xb2, 0xa1,
+        23, 30, 0, 0, 24, 251, 4, 1, 25, 32, 2, 2, 26, 33, 8, 3, 90, 0x70, 1 };
+    unsigned n;
+    for (n = 26; n <= sizeof ad; n++) {
+        ad[0] = (unsigned char)(n - 1);
+        ck(mai_like(ad, n, addr), "70mai complete payload with optional fields");
+    }
+    ck(!mai_like(ad, sizeof ad - 1, addr), "70mai truncated AD rejected");
+    ad[0] = 24;
+    ck(!mai_like(ad, 25, addr), "70mai incomplete fourth wheel rejected");
+    ad[0] = 25;
+    addr[0] ^= 1;
+    ck(!mai_like(ad, 26, addr), "70mai embedded MAC must match advertiser");
+    ad[1] = 0x16;
+    addr[0] ^= 1;
+    ck(!mai_like(ad, 26, addr), "70mai requires manufacturer AD type");
+    ad[0] = 0;
+    ck(!mai_like(ad, sizeof ad, addr), "70mai empty AD rejected");
+}
+
 int main(void)
 {
     /* these belong to the preload path, which the hooks drive; name them so
@@ -1910,6 +1934,7 @@ int main(void)
     test_pulse_survives_a_mute_log();
     test_mute_marker();
     test_bts_swap_rules();
+    test_mai_advertising();
 
     printf("%d checks, %d failures\n", checks, fails);
     printf(fails ? "RESULT: FAIL\n" : "RESULT: PASS\n");
