@@ -74,10 +74,9 @@
             useBox: "Dùng mặc định", ownVal: "Giá trị", cpMoveRow: "Di chuyển ô lốp",
             defaults: "Đặt lại mặc định", resetAsk: "Đặt lại mọi cài đặt TPMS về mặc định?",
             yes: "Có", no: "Không", hide: "Ẩn nút",
-            learnRow: "Học cảm biến", learnNone: "Chưa nghe thấy cảm biến nào", unknownB: "Chưa rõ hãng",
-            receiverRow: "Bộ thu 70mai (thử nghiệm)", receiverNone: "Chưa thấy bộ thu 70mai",
-            receiverDefault: "Dùng bộ thu THACO", notUsed: "Không dùng", forget: "Quên tất cả",
-            forgetAsk: "Quên mọi cảm biến đã học? Màn hình sẽ lấy số từ bộ thu."
+            learnRow: "Thiết bị TPMS", learnNone: "Chưa thấy thiết bị nào khác", unknownB: "Chưa rõ hãng",
+            receiverTrial: "thử nghiệm",
+            receiverDefault: "Dùng bộ thu THACO", notUsed: "Không dùng"
         },
         en: {
             item: "Tyre pressure (TPMS)", title: "Tyre pressure", other: "Tiếng Việt",
@@ -105,10 +104,9 @@
             useBox: "Use the default", ownVal: "Value", cpMoveRow: "Move the box",
             defaults: "Reset to defaults", resetAsk: "Reset all TPMS settings to their defaults?",
             yes: "Yes", no: "No", hide: "Hide buttons",
-            learnRow: "Learn sensors", learnNone: "No sensors heard yet", unknownB: "Unknown brand",
-            receiverRow: "70mai receiver (experimental)", receiverNone: "No 70mai receiver heard yet",
-            receiverDefault: "Use THACO receiver", notUsed: "Not used", forget: "Forget all",
-            forgetAsk: "Forget every learned sensor? The screen goes back to the receiver."
+            learnRow: "TPMS devices", learnNone: "No other devices heard yet", unknownB: "Unknown brand",
+            receiverTrial: "experimental",
+            receiverDefault: "Use THACO receiver", notUsed: "Not used"
         }
     };
     var T = TEXT.en;
@@ -1119,7 +1117,7 @@
     // ------------------------------------------------------------ learning
     // Sensors that broadcast their own readings (no receiver box): the daemon
     // lists what it heard lately as data.json "near", and which sensor is at
-    // each wheel as "learned"; Settings > Learn sensors picks them. A choice
+    // each wheel as "learned"; Settings > TPMS devices picks them. A choice
     // shows at once (learnLocal) until the daemon has read it back.
     var TYRE_KEYS = ["fl", "fr", "rl", "rr"];
     var learnLocal = null;      // { map: {fl: id|null, ...}, until: ms }
@@ -1185,11 +1183,6 @@
         learnLocal = { map: m, until: new Date().getTime() + 8000 };
         cmdSend(path, function (ok) { if (ok === false) { learnLocal = null; note(T.saveFail); } render(); });
     }
-    function learnForget() {
-        learnLocal = { map: { fl: null, fr: null, rl: null, rr: null }, until: new Date().getTime() + 8000 };
-        cmdSend("learn?clear=1", function (ok) { if (ok === false) { learnLocal = null; note(T.saveFail); } render(); });
-    }
-
     function natPage(page) {
         var p = { title: T.set, items: [] }, i, o;
         if (page === "main") {
@@ -1211,8 +1204,7 @@
                 { itemStyle: "styleOnOff", text1: T.homeRow, value: sw.home ? 1 : 2, appData: "home", hasCaret: false },
                 { itemStyle: "styleOnOff", text1: T.notifyRow, value: sw.notify ? 1 : 2, appData: "notify", hasCaret: false },
                 { itemStyle: "style06", text1: T.cpRow, label1: cpText(CP), appData: "cp", hasCaret: true },
-                { itemStyle: "style06", text1: T.learnRow, label1: learnCount(), appData: "learn", hasCaret: true },
-                { itemStyle: "style06", text1: T.receiverRow, label1: "", appData: "receivers", hasCaret: true },
+                { itemStyle: "style06", text1: T.learnRow, label1: (state.data && state.data.src === "70mai") ? "70mai" : (learnCount() || "THACO"), appData: "learn", hasCaret: true },
                 { itemStyle: "style06", text1: T.langRow, label1: T.langName, appData: "lang", hasCaret: true },
                 { itemStyle: "style06", text1: T.aboutRow, label1: "", appData: "about", hasCaret: true },
                 { itemStyle: "style01", text1: T.defaults, appData: "reset", hasCaret: false }
@@ -1255,8 +1247,8 @@
                 p.items.push({ itemStyle: "style03", image1: "radio", checked: LANG === o[i], text1: TEXT[o[i]].langName,
                                appData: { lang: o[i] }, hasCaret: false });
             }
-        } else if (page === "receivers") {
-            p.title = T.receiverRow;
+        } else if (page === "learn") {
+            p.title = T.learnRow;
             var receiver = state.data && state.data.receiver;
             var heard = (state.data && state.data.receivers) || [], listed = {}, rs = [], ri;
             for (ri = 0; ri < heard.length; ri++) {
@@ -1271,16 +1263,10 @@
                            text1: T.receiverDefault, appData: { receiver: "default" }, hasCaret: false });
             for (ri = 0; ri < rs.length; ri++) {
                 p.items.push({ itemStyle: "style03", image1: "radio", checked: receiver === rs[ri],
-                               text1: "70mai " + rs[ri].toUpperCase(), appData: { receiver: rs[ri] }, hasCaret: false });
+                               text1: "70mai " + rs[ri].toUpperCase() + " (" + T.receiverTrial + ")", appData: { receiver: rs[ri] }, hasCaret: false });
             }
-            if (!rs.length) {
-                p.items.push({ itemStyle: "style01", text1: T.receiverNone, disabled: true, appData: "none", hasCaret: false });
-            }
-        } else if (page === "learn") {
-            // every sensor heard lately, and every learned one even if asleep
+            // Receivers and individual sensors share one discovery page.
             var rows = learnRows(), m = learnedMap(), any = false;
-            p.title = T.learnRow;
-            p.sig = "";
             for (i = 0; i < rows.length; i++) {
                 o = rows[i];
                 p.sig += o.id + ",";
@@ -1289,10 +1275,10 @@
                                appData: { near: o.id }, hasCaret: true });
             }
             for (i = 0; i < TYRE_KEYS.length; i++) { if (m[TYRE_KEYS[i]]) { any = true; } }
-            if (!rows.length) {
+            if (!rows.length && !rs.length) {
                 p.items.push({ itemStyle: "style01", text1: T.learnNone, disabled: true, appData: "none", hasCaret: false });
             }
-            if (any) { p.items.push({ itemStyle: "style01", text1: T.forget, appData: "forget", hasCaret: false }); }
+            p.sig += ":learned=" + (any ? "1" : "0");
         } else if (page === "learnw") {
             // one sensor: which wheel it is at
             o = learnFind(nat.learnId) || { id: nat.learnId, brand: "?" };
@@ -1348,7 +1334,7 @@
     function natRender() {
         if (!nat.list || nat.dialog) { return; }
         var p = natPage(nat.page), was = nat.last, L = nat.list, i, k, a, b, redraw;
-        if ((nat.page === "learn" || nat.page === "receivers") && p.sig !== nat.sig) {
+        if (nat.page === "learn" && p.sig !== nat.sig) {
             var fi = 0;
             try { fi = L._getFocussedIndex(); } catch (e) { fi = 0; }
             natBuild(nat.page, Math.max(0, Math.min(fi, p.items.length - 1)), L._topItem || 0);
@@ -1395,7 +1381,7 @@
         else if (a === "reset") { natAsk(T.resetAsk, resetAll, "main"); }
         else if (a === "move") { placeStart(); }
         else if (a === "unit" || a === "skin" || a === "cp" || a === "lang" || a === "about" ||
-                 a === "low" || a === "high" || a === "temp" || a === "learn" || a === "receivers") { natGo(a, ctrl); }
+                 a === "low" || a === "high" || a === "temp" || a === "learn") { natGo(a, ctrl); }
         else if (a && a.receiver) {
             var path = a.receiver === "default" ? "learn?clear=1" : "receiver?id=" + a.receiver;
             cmdSend(path, function (ok) {
@@ -1403,7 +1389,6 @@
                 else { setTimeout(poll, 3500); }
             });
         }
-        else if (a === "forget") { natAsk(T.forgetAsk, function () { learnForget(); }, "learn"); }
         else if (a && a.near) {
             var r;
             for (r = 0; r < nat.last.length; r++) { if (nat.last[r].appData && nat.last[r].appData.near === a.near) { break; } }

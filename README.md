@@ -45,11 +45,11 @@ with a real capture:
 | **TP630** (ZEEPIN and many "BLE TPMS" sensors) | manufacturer data `00 01` + 16 bytes | pressure (Pa), temperature, battery %, alarm, sensor number |
 | **BR** | name `BR` or service `0x27A5` | absolute pressure (0.1 psi), temperature, battery voltage, alarm |
 
-**Settings → Learn sensors** lists every sensor heard in the last 10 minutes,
+**Settings → TPMS devices** lists every sensor heard in the last 10 minutes,
 with its brand, the last four digits of its id and its pressure. Tap one and
 choose its wheel. The choice is saved in `/data_persist/tpms/sensors`, and
 from then on the tyre screen, the widget and the notifications use those
-sensors instead of the box. **Forget all** goes back to the box.
+sensors instead of the box. **Use THACO receiver** goes back to the box.
 
 A sensor the library let through but no decoder knows shows up greyed as
 "Unknown brand". Its raw data is kept in `/tmp/tpms/unknown-tpms.log`, so
@@ -62,10 +62,10 @@ car yet.
 
 ### 70mai T01/T02 receivers (experimental)
 
-**Settings → 70mai receiver (experimental)** lists candidate receivers heard
+**Settings → TPMS devices** lists candidate receivers heard
 recently. Select the receiver's MAC once; it is saved across restarts. One
 receiver provides all four wheels, so do not assign it as an individual
-sensor in Learn sensors. **Use THACO receiver** clears that selection (and
+sensor on the individual-sensor wheel assignment page. **Use THACO receiver** clears that selection (and
 any learned individual sensors). Learning an individual sensor switches back
 to the individual-sensor source. Tyre rotation works for each source.
 
@@ -162,9 +162,9 @@ tự đọc bộ thu.
 **Gỡ:** cắm USB, chọn **TPMS → GO BO**, rồi tắt nguồn thật.
 
 **Cảm biến hãng khác:** nhiều loại cảm biến BLE rẻ tự phát số liệu, không cần
-bộ thu. Hiện hỗ trợ TP630 (ZEEPIN) và BR. Vào **Cài đặt → Học cảm biến** để
+bộ thu. Hiện hỗ trợ TP630 (ZEEPIN) và BR. Vào **Cài đặt → Thiết bị TPMS** để
 xem các cảm biến xe đang nghe thấy, rồi chạm vào từng cái để chọn bánh.
-**Quên tất cả** để quay lại dùng bộ thu. Xe chỉ dò cảm biến khi không nối với
+**Dùng bộ thu THACO** để quay lại dùng bộ thu. Xe chỉ dò cảm biến khi không nối với
 bộ thu THACO.
 
 **An toàn:** wrapper tự tắt sau 3 lần khởi động lỗi liên tiếp nên xe không bị
