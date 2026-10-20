@@ -75,8 +75,8 @@
             defaults: "Đặt lại mặc định", resetAsk: "Đặt lại mọi cài đặt TPMS về mặc định?",
             yes: "Có", no: "Không", hide: "Ẩn nút",
             learnRow: "Thiết bị TPMS", learnNone: "Chưa thấy thiết bị nào khác", unknownB: "Chưa rõ hãng",
-            receiverTrial: "thử nghiệm",
-            receiverDefault: "Dùng bộ thu THACO", notUsed: "Không dùng"
+            receiverGroup: "Bộ thu · 4 bánh", sensorGroup: "Cảm biến rời · 1 bánh", receiverTrial: "thử nghiệm",
+            receiverNone: "Chưa thấy bộ thu 70mai", receiverDefault: "Dùng bộ thu THACO", notUsed: "Không dùng"
         },
         en: {
             item: "Tyre pressure (TPMS)", title: "Tyre pressure", other: "Tiếng Việt",
@@ -105,8 +105,8 @@
             defaults: "Reset to defaults", resetAsk: "Reset all TPMS settings to their defaults?",
             yes: "Yes", no: "No", hide: "Hide buttons",
             learnRow: "TPMS devices", learnNone: "No other devices heard yet", unknownB: "Unknown brand",
-            receiverTrial: "experimental",
-            receiverDefault: "Use THACO receiver", notUsed: "Not used"
+            receiverGroup: "Receivers · 4 wheels", sensorGroup: "Individual sensors · 1 wheel", receiverTrial: "experimental",
+            receiverNone: "No 70mai receiver heard yet", receiverDefault: "Use THACO receiver", notUsed: "Not used"
         }
     };
     var T = TEXT.en;
@@ -1249,6 +1249,15 @@
             }
         } else if (page === "learn") {
             p.title = T.learnRow;
+            p.items = [
+                { itemStyle: "style06", text1: T.receiverGroup,
+                  label1: (state.data && state.data.src === "70mai") ? "70mai" : (!(state.data && state.data.src) ? "THACO" : ""),
+                  appData: "receivers", hasCaret: true },
+                { itemStyle: "style06", text1: T.sensorGroup, label1: learnCount(),
+                  appData: "sensors", hasCaret: true }
+            ];
+        } else if (page === "receivers") {
+            p.title = T.receiverGroup;
             var receiver = state.data && state.data.receiver;
             var heard = (state.data && state.data.receivers) || [], listed = {}, rs = [], ri;
             for (ri = 0; ri < heard.length; ri++) {
@@ -1265,7 +1274,12 @@
                 p.items.push({ itemStyle: "style03", image1: "radio", checked: receiver === rs[ri],
                                text1: "70mai " + rs[ri].toUpperCase() + " (" + T.receiverTrial + ")", appData: { receiver: rs[ri] }, hasCaret: false });
             }
-            // Receivers and individual sensors share one discovery page.
+            if (!rs.length) {
+                p.items.push({ itemStyle: "style01", text1: T.receiverNone, disabled: true, appData: "none", hasCaret: false });
+            }
+        } else if (page === "sensors") {
+            p.title = T.sensorGroup;
+            p.sig = "";
             var rows = learnRows(), m = learnedMap(), any = false;
             for (i = 0; i < rows.length; i++) {
                 o = rows[i];
@@ -1275,7 +1289,7 @@
                                appData: { near: o.id }, hasCaret: true });
             }
             for (i = 0; i < TYRE_KEYS.length; i++) { if (m[TYRE_KEYS[i]]) { any = true; } }
-            if (!rows.length && !rs.length) {
+            if (!rows.length) {
                 p.items.push({ itemStyle: "style01", text1: T.learnNone, disabled: true, appData: "none", hasCaret: false });
             }
             p.sig += ":learned=" + (any ? "1" : "0");
@@ -1334,7 +1348,7 @@
     function natRender() {
         if (!nat.list || nat.dialog) { return; }
         var p = natPage(nat.page), was = nat.last, L = nat.list, i, k, a, b, redraw;
-        if (nat.page === "learn" && p.sig !== nat.sig) {
+        if ((nat.page === "receivers" || nat.page === "sensors") && p.sig !== nat.sig) {
             var fi = 0;
             try { fi = L._getFocussedIndex(); } catch (e) { fi = 0; }
             natBuild(nat.page, Math.max(0, Math.min(fi, p.items.length - 1)), L._topItem || 0);
@@ -1382,6 +1396,7 @@
         else if (a === "move") { placeStart(); }
         else if (a === "unit" || a === "skin" || a === "cp" || a === "lang" || a === "about" ||
                  a === "low" || a === "high" || a === "temp" || a === "learn") { natGo(a, ctrl); }
+        else if (a === "receivers" || a === "sensors") { natBuild(a, 0, 0); }
         else if (a && a.receiver) {
             var path = a.receiver === "default" ? "learn?clear=1" : "receiver?id=" + a.receiver;
             cmdSend(path, function (ok) {
@@ -1400,7 +1415,7 @@
         }
         else if (a && a.wheel) {
             learnSet(nat.learnId, a.wheel);
-            natBuild("learn", nat.learnFrom ? nat.learnFrom.row : 0, nat.learnFrom ? nat.learnFrom.top : 0);
+            natBuild("sensors", nat.learnFrom ? nat.learnFrom.row : 0, nat.learnFrom ? nat.learnFrom.top : 0);
         }
         else if (a && a.unit) { setUnit(a.unit); }
         else if (a && a.skin) { setSkin(a.skin); }
@@ -1461,8 +1476,11 @@
     function natBack() {
         if (nat.dialog) { natAnswer(false); return; }
         if (nat.page === "learnw") {
-            natBuild("learn", nat.learnFrom ? nat.learnFrom.row : 0, nat.learnFrom ? nat.learnFrom.top : 0);
+            natBuild("sensors", nat.learnFrom ? nat.learnFrom.row : 0, nat.learnFrom ? nat.learnFrom.top : 0);
             return;
+        }
+        if (nat.page === "receivers" || nat.page === "sensors") {
+            natBuild("learn", nat.page === "receivers" ? 0 : 1, 0); return;
         }
         if (nat.page !== "main") { natBuild("main", nat.from.row, nat.from.top); return; }
         natClose();

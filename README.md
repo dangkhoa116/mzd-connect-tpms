@@ -45,7 +45,7 @@ with a real capture:
 | **TP630** (ZEEPIN and many "BLE TPMS" sensors) | manufacturer data `00 01` + 16 bytes | pressure (Pa), temperature, battery %, alarm, sensor number |
 | **BR** | name `BR` or service `0x27A5` | absolute pressure (0.1 psi), temperature, battery voltage, alarm |
 
-**Settings → TPMS devices** lists every sensor heard in the last 10 minutes,
+**Settings → TPMS devices → Individual sensors · 1 wheel** lists every sensor heard in the last 10 minutes,
 with its brand, the last four digits of its id and its pressure. Tap one and
 choose its wheel. The choice is saved in `/data_persist/tpms/sensors`, and
 from then on the tyre screen, the widget and the notifications use those
@@ -62,7 +62,7 @@ car yet.
 
 ### 70mai T01/T02 receivers (experimental)
 
-**Settings → TPMS devices** lists candidate receivers heard
+**Settings → TPMS devices → Receivers · 4 wheels** lists candidate receivers heard
 recently. Select the receiver's MAC once; it is saved across restarts. One
 receiver provides all four wheels, so do not assign it as an individual
 sensor on the individual-sensor wheel assignment page. **Use THACO receiver** clears that selection (and

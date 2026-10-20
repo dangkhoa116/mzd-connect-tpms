@@ -13,29 +13,42 @@ function fn(name) {
 }
 const requests = [], timers = [];
 const ctx = {
-    T: {set: 'Settings', learnRow: 'TPMS devices', receiverTrial: 'experimental', receiverDefault: 'THACO', learnNone: 'None', saveFail: 'failed'},
+    T: {set: 'Settings', learnRow: 'TPMS devices', receiverGroup: 'Receivers', sensorGroup: 'Sensors', receiverNone: 'None', receiverTrial: 'experimental', receiverDefault: 'THACO', learnNone: 'None', saveFail: 'failed'},
     state: {data: null, seqAt: Date.now()}, STALE_S: 30, SENSOR_STALE_S: 600,
     cmdSend: (path, cb) => {requests.push(path); cb(true);},
     setTimeout: (cb, ms) => timers.push(ms), poll: () => {},
     TYRE_KEYS: ['fl', 'fr', 'rl', 'rr'], learnRows: () => [], learnedMap: () => ({}),
-    learnName: o => o.brand, fmtPU: p => String(p), puLabel: () => 'bar', note: () => {}, Date
+    learnCount: () => '', learnName: o => o.brand, fmtPU: p => String(p), puLabel: () => 'bar', note: () => {}, Date
 };
 vm.createContext(ctx);
-for (const name of ['natPage', 'natSelect', 'fresh', 'problem']) vm.runInContext(fn(name), ctx);
-assert.equal(ctx.natPage('learn').items[0].checked, true);
-assert.equal(ctx.natPage('learn').items[1].disabled, true);
+for (const name of ['natPage', 'natSelect', 'natBack', 'fresh', 'problem']) vm.runInContext(fn(name), ctx);
+assert.equal(ctx.natPage('receivers').items[0].checked, true);
+assert.equal(ctx.natPage('receivers').items[1].disabled, true);
 const id = 'a1b2c3d4e5f6';
 ctx.state.data = {src: '70mai', receiver: id, receivers: [{id}, {id}]};
-let p = ctx.natPage('learn');
+let p = ctx.natPage('receivers');
 assert.equal(p.items.length, 2);
 assert.equal(p.items[1].checked, true);
 ctx.state.data.receivers = [];
-assert.equal(ctx.natPage('learn').items[1].checked, true, 'keep selected sleeping receiver');
+assert.equal(ctx.natPage('receivers').items[1].checked, true, 'keep selected sleeping receiver');
 ctx.learnRows = () => [{id: '123456789012', brand: 'TP630', p: 2.3, wheel: null}];
 p = ctx.natPage('learn');
-assert.equal(p.items.length, 3, 'receivers and sensors are on the same page');
-assert.equal(p.items[2].appData.near, '123456789012');
-assert.equal(p.items[1].appData.receiver, id);
+assert.equal(p.items.length, 2, 'two device categories');
+assert.equal(p.items[0].appData, 'receivers');
+assert.equal(p.items[1].appData, 'sensors');
+assert.equal(ctx.natPage('receivers').items.length, 2, 'receivers exclude individual sensors');
+p = ctx.natPage('sensors');
+assert.equal(p.items.length, 1, 'individual sensors exclude receivers');
+assert.equal(p.items[0].appData.near, '123456789012');
+const navigation = [];
+ctx.natBuild = (page, row) => navigation.push([page, row]);
+ctx.nat = {page: 'receivers'}; ctx.natBack();
+ctx.nat = {page: 'sensors'}; ctx.natBack();
+ctx.nat = {page: 'learnw'}; ctx.natBack();
+assert.deepEqual(navigation, [['learn', 0], ['learn', 1], ['sensors', 0]]);
+ctx.natSelect(null, 'receivers');
+ctx.natSelect(null, 'sensors');
+assert.deepEqual(navigation.slice(-2), [['receivers', 0], ['sensors', 0]]);
 ctx.natSelect(null, {receiver: id});
 ctx.natSelect(null, {receiver: 'default'});
 assert.deepEqual(requests, ['receiver?id=' + id, 'learn?clear=1']);

@@ -64,7 +64,8 @@ past that point, matching the existing last-value behavior. Other receivers
 cannot refresh the selected receiver's age. Truncated packets cannot wipe
 its last complete reading.
 
-Select under Settings > TPMS devices. The selection replaces
+Select under Settings > TPMS devices > Receivers · 4 wheels.
+Individual sensors have their own category under TPMS devices. The selection replaces
 any individual sensor learning; choose Use THACO receiver to clear it. The
 selected receiver remains listed if it is asleep, so it can be deselected.
 No GATT connection to the 70mai receiver is attempted. If a THACO box is
