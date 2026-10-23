@@ -2,7 +2,7 @@
 # install-patches.sh - the shared touch launcher for this stick.
 # Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
 # SPDX-License-Identifier: MIT
-# mzd-touch-launcher: 8
+# mzd-touch-launcher: 9
 #
 # TouchTune's update trigger (github.com/Miatafy/TouchTune, GPL-3.0, by
 # Miatafy) runs a file of this name from the stick root, as root, when
@@ -19,8 +19,9 @@
 #
 # First screen: CAI DAT / Log / HUY. Log collects all available diagnostics
 # to one USB folder, without running a kit. HUY does not collect diagnostics.
-# After CAI DAT, one payload runs directly. More: jci-dialog asks - it has
-# three buttons at most. When the stick carries at least two of the three
+# After CAI DAT, one payload runs directly, and the first screen names it
+# ("CAI DAT = mo TPMS"): there is nothing to choose. More: jci-dialog asks -
+# it has three buttons at most. When the stick carries at least two of the three
 # standard kits, the chooser always shows all three buttons in the same
 # places, over a line per kit saying whether it is installed on the car
 # (read only); a kit whose payload is not on the stick is not hidden - tapping
@@ -141,9 +142,9 @@ legend() {
 # at most 5 lines of at most 63 characters, never wrapped, centred in 24 px
 # Sans: keep a line under ~50 characters or it runs off the box. An option
 # it does not know makes it exit 255 at once, showing nothing.
-ask3() { # ask3 <text> <ok> <cancel> <b3> -> exit code 0/1/other
+ask3() { # ask3 <text> <ok> <cancel> <b3> [title] -> exit code 0/1/other
     killall -q jci-dialog 2>/dev/null || true
-    "$DIALOG" --3-button-dialog --title="USB: chon bo cai / choose a kit" \
+    "$DIALOG" --3-button-dialog --title="${5:-USB: chon bo cai / choose a kit}" \
         --text="$1" --ok-label="$2" --cancel-label="$3" --button3-label="$4" \
         > /dev/null 2>&1
 }
@@ -161,7 +162,14 @@ say() { # a note with one OK button; waits for the tap
 
 # Dedicated collection entry. Never enter a kit or change the watchdog on
 # this route. The progress dialog is replaced only after collection returns.
-ask3 "CAI DAT = chon bo cai / choose a kit.\\nLog = lay log / collect logs.\\nCMU + TPMS + SpeedMap.\\nHUY = thoat / cancel." "CAI DAT" "Log" "HUY"
+if [ "$N" = 1 ]; then
+    FIRST="CAI DAT = mo `label \"$K1\"` / open `label \"$K1\"`."
+    FTITLE="USB: `label \"$K1\"`"
+else
+    FIRST="CAI DAT = chon bo cai / choose a kit."
+    FTITLE=""
+fi
+ask3 "$FIRST\\nLog = lay log / collect logs.\\nCMU + TPMS + SpeedMap.\\nHUY = thoat / cancel." "CAI DAT" "Log" "HUY" "$FTITLE"
 case "$?" in
     0) ;;
     1)

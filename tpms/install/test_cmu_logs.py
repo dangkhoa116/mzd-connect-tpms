@@ -172,6 +172,21 @@ exit 0
         assert len([p for p in usb.glob("cmu-logs-*") if p.is_dir()]) == 2
         print("PASS: SpeedMap button routes to its existing payload without collecting")
 
+        # The first screen names what CAI DAT does: a choice with several kits,
+        # the one kit itself when it is alone on the stick.
+        assert "choose a kit." in calls.read_text() and "open TPMS" not in calls.read_text()
+        for kit in ("wcp", "vietnav", "other"):
+            (usb / (kit + "-touch.sh")).unlink()
+        r = run("0\n")
+        first = [c for c in calls.read_text().splitlines() if "--3-button-dialog" in c][0]
+        assert r.returncode == 0 and "payload tpms" in calls.read_text(), calls.read_text()
+        assert "CAI DAT = mo TPMS / open TPMS." in first and "choose a kit" not in first, first
+        assert "--title=USB: TPMS " in first, first
+        assert "--cancel-label=Log" in first
+        for kit in ("wcp", "vietnav", "other"):
+            put("usb/" + kit + "-touch.sh", '#!/bin/sh\necho "payload ' + kit + '" >> "$CALLS"\n', True)
+        print("PASS: TPMS alone: the first screen says CAI DAT opens it, and it does")
+
         (usb / "cmu-logs.sh").unlink()
         r = run("1\n")
         assert r.returncode == 1 and "Missing file:" in calls.read_text() and "cmu-logs.sh" in calls.read_text()
