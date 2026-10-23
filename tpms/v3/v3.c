@@ -323,6 +323,11 @@ static int stall_leave;
 static int have_addr, direct_try, direct_failed;
 static int conn_cancel_sent;         /* LE Create Connection Cancel is out */
 static uint64_t conn_cancel_ms;
+/* the connect timed out and the cancel waits for the controller to have
+ * room: a command of bds's still unanswered holds its command slot */
+static int conn_cancel_due;
+static uint64_t conn_cancel_due_ms;
+#define CANCEL_POLL_MS 200            /* how often a waiting cancel looks  */
 /* The first rounds of every look come relink_ms apart, not gap_ms: about a
  * minute of near-continuous looking before the long rests. */
 #define FAST_ROUNDS 6
@@ -586,6 +591,17 @@ static volatile int filt_fail;
 static int  bds_outstanding;
 static uint64_t last_bds_io, uart_open_ms, last_frame_ms, last_hb_ms;
 
+/* HCI_Disconnect (0x0406) is the one command both bds and we send. Its
+ * replies come back in the order the commands went out, so who is owed the
+ * next one is a queue, kept apart from st: a reply that comes after we
+ * stopped waiting for it is still ours, and must neither reach bds nor be
+ * counted as the answer to a command of bds's. */
+#define DISC_Q_MAX   8
+#define DISC_OURS_MS 30000            /* an answer this late is not coming */
+static unsigned char disc_q[DISC_Q_MAX];   /* 1 = ours, 0 = bds's */
+static uint64_t disc_q_ms[DISC_Q_MAX];
+static unsigned disc_q_n;
+
 static unsigned char rx_pkt[PKT_MAX];
 static unsigned rx_len, rx_need;
 static unsigned char tx_pkt[PKT_MAX];
@@ -739,6 +755,33 @@ static int rx_invariant(void)
  * first, spend at most TXPOLL_MS on the whole command, and give up rather
  * than hold bds. Giving up aborts us, which is the safe outcome. Without
  * poll we do not write at all (bootstrap resolves it before we ever arm). */
+static void disc_pop(void)
+{
+    unsigned i;
+    if (!disc_q_n) return;
+    for (i = 1; i < disc_q_n; i++) { disc_q[i - 1] = disc_q[i]; disc_q_ms[i - 1] = disc_q_ms[i]; }
+    disc_q_n--;
+}
+
+static void disc_push(int ours)
+{
+    if (disc_q_n == DISC_Q_MAX) disc_pop();   /* the oldest is long answered */
+    disc_q[disc_q_n] = (unsigned char)(ours ? 1 : 0);
+    disc_q_ms[disc_q_n] = now_ms();
+    disc_q_n++;
+}
+
+/* Is the next Disconnect reply ours? One of ours that was never answered
+ * would otherwise take the reply to bds's next Disconnect, so after
+ * DISC_OURS_MS it is forgotten. */
+static int disc_next_is_ours(void)
+{
+    uint64_t now = now_ms();
+    while (disc_q_n && disc_q[0] && now - disc_q_ms[0] > DISC_OURS_MS)
+        disc_pop();
+    return disc_q_n && disc_q[0];
+}
+
 static int uart_send(const unsigned char *p, unsigned n)
 {
     unsigned done = 0;
@@ -762,6 +805,7 @@ static int uart_send(const unsigned char *p, unsigned n)
     }
     if (done != n) return 0;
     last_own_tx = now_ms();
+    if (n >= 3 && p[0] == 0x01 && p[1] == 0x06 && p[2] == 0x04) disc_push(1);
     return 1;
 }
 
@@ -1560,6 +1604,13 @@ static void inj_reply(const unsigned char *p, unsigned n)
 
     emit_pkt("A", p, n);
     if (st != S_WAITCC) return;
+    /* a late reply to an earlier command of ours (a Disconnect we stopped
+     * waiting for) is not the answer to the one we are waiting on now */
+    {
+        uint16_t op = is_status ? (n >= 7 ? (uint16_t)(p[5] | (p[6] << 8)) : 0)
+                                : (n >= 6 ? (uint16_t)(p[4] | (p[5] << 8)) : 0);
+        if (op != inj_op) return;
+    }
 
     status = is_status ? p[3] : (n >= 7 ? p[6] : 0xff);
     if (is_status != inj_expect_status) {
@@ -1643,7 +1694,7 @@ static void conn_complete(const unsigned char *p, unsigned n)
         /* the controller has given up on it by itself (or took our cancel),
          * so there is nothing of ours to cancel: in stay mode look again,
          * by scanning if the address from before did not answer */
-        conn_cancel_sent = 0;
+        conn_cancel_sent = conn_cancel_due = 0;
         if (stay) {
             if (direct_try) direct_failed = 1;
             relink();
@@ -1654,7 +1705,7 @@ static void conn_complete(const unsigned char *p, unsigned n)
     }
     our_handle = (int)((unsigned)(p[5] | (p[6] << 8)) & 0x0FFF);
     conn_made = 1;
-    conn_cancel_sent = 0;
+    conn_cancel_sent = conn_cancel_due = 0;
     direct_try = direct_failed = 0;
     emit_mark_u("connected, handle ", (unsigned long)our_handle);
     emit_hb("up");
@@ -1687,6 +1738,19 @@ static int inj_armed(uint64_t now)
     if (rx_len != 0) return 0;
     if (n_evt + n_acl + n_sco < MIN_PACKETS) return 0;
     if (!rx_invariant()) return 0;
+    return 1;
+}
+
+/* May a command of ours that cannot wait for full arming (the connect
+ * cancel) go now? Only the parts of arming about the wire itself: the
+ * controller's command slot (a command of bds's still unanswered holds it),
+ * our own spacing, and no packet half way through in either direction. */
+static int cancel_may_go(uint64_t now)
+{
+    if (filt_fail || tx_lost || the_uart < 0) return 0;
+    if (bds_outstanding != 0) return 0;
+    if (last_own_tx && now - last_own_tx < OWN_GAP_MS) return 0;
+    if (out_len() != 0 || rx_len != 0 || tx_len != 0) return 0;
     return 1;
 }
 
@@ -1837,15 +1901,29 @@ static void inj_tick(void)
         if (now - inj_sent_ms > CONN_TIMEOUT) {
             /* stay mode: the box is out of reach for now, not gone for the
              * whole drive - cancel, and Connection Complete (status 0x02)
-             * brings us back to looking */
+             * brings us back to looking. The cancel is a command like any
+             * other: it waits until the controller has room for it. */
             if (stay) {
                 static const unsigned char cancel[] = { 0x01, 0x0E, 0x20, 0x00 };
-                if (uart_send(cancel, sizeof cancel)) {
-                    conn_cancel_sent = 1;
-                    conn_cancel_ms = now;
+                if (!conn_cancel_due) {
+                    conn_cancel_due = 1;
+                    conn_cancel_due_ms = now;
                     emit_mark("the box did not answer the connect - cancelling it");
+                }
+                if (cancel_may_go(now)) {
+                    if (uart_send(cancel, sizeof cancel)) {
+                        conn_cancel_due = 0;
+                        conn_cancel_sent = 1;
+                        conn_cancel_ms = now;
+                        emit_mark("connect cancel sent");
+                    } else {
+                        inj_abort("the connect cancel could not be sent");
+                    }
                     return;
                 }
+                if (now - conn_cancel_due_ms > CONN_TIMEOUT)
+                    inj_abort("the controller never had room for our connect cancel");
+                return;
             }
             inj_abort("the box never connected");
         }
@@ -1914,8 +1992,11 @@ static int inj_deadline(void)
     if (st == S_DONE || st == S_FAIL) return -1;
     now = now_ms();
     if (st == S_WAITCC)        t = inj_sent_ms + CC_TIMEOUT;
-    else if (st == S_WAITCONN)
-        t = conn_cancel_sent ? conn_cancel_ms + CC_TIMEOUT : inj_sent_ms + CONN_TIMEOUT;
+    else if (st == S_WAITCONN) {
+        if (conn_cancel_sent)     t = conn_cancel_ms + CC_TIMEOUT;
+        else if (conn_cancel_due) t = now + CANCEL_POLL_MS;
+        else                      t = inj_sent_ms + CONN_TIMEOUT;
+    }
     else if (st == S_WAITATT)  t = att_sent_ms + ATT_TIMEOUT;
     else if (st == S_RUN) {
         uint64_t hb = last_hb_ms + HB_MS;
@@ -1942,9 +2023,10 @@ static int claims_opcode(uint16_t op)
 {
     if (!le_claim) return 0;
     /* every LE opcode is ours: nothing on this car sends one. HCI_Disconnect
-     * is shared with bds, so it is claimed only while we are waiting for
-     * our own disconnect to be acknowledged. */
+     * is shared with bds, so its reply is claimed only when the queue says
+     * the next one answers a disconnect of ours. */
     if (op >= 0x2000 && op <= 0x20FF) return 1;
+    if (op == OP_DISCONNECT) return disc_next_is_ours();
     return st == S_WAITCC && op == inj_op;
 }
 
@@ -1960,7 +2042,7 @@ static void relink(void)
         return;
     }
     stall_leave = 0;
-    conn_cancel_sent = 0;
+    conn_cancel_sent = conn_cancel_due = 0;
     ffe1_val = ffe1_cccd = 0;
     att_step = A_CHARS;
     inj_round = 0;
@@ -2045,7 +2127,16 @@ static void rx_complete(void)
     default: break;
     }
 
-    if (rx_is_ours(p, n)) {
+    {
+        int ours = rx_is_ours(p, n);
+        /* a Disconnect reply has been read, whoever it was for */
+        if (p[0] == 0x04 &&
+            ((p[1] == 0x0F && n >= 7 && (uint16_t)(p[5] | (p[6] << 8)) == OP_DISCONNECT) ||
+             (p[1] == 0x0E && n >= 6 && (uint16_t)(p[4] | (p[5] << 8)) == OP_DISCONNECT)))
+            disc_pop();
+        if (!ours) goto not_ours;
+    }
+    {
         n_swallowed += n;
         if (p[0] == 0x02) {
             acl_in(p, n);
@@ -2078,6 +2169,7 @@ static void rx_complete(void)
         rx_len = 0; rx_need = 0;
         return;
     }
+not_ours:
 
     /* a credit event may mention our link next to bds's: take ours out */
     if (p[0] == 0x04 && p[1] == 0x13 && rewrite_ncp(p, &n)) {
@@ -2235,6 +2327,7 @@ static void tx_byte(unsigned char b)
             unsigned op = (unsigned)(tx_pkt[1] | (tx_pkt[2] << 8));
             n_cmd_bds++;
             bds_outstanding++;
+            if (op == OP_DISCONNECT) disc_push(0);
             if (log_bds_line()) {
                 o = put_str(buf, o, sizeof buf, "H cmd ");
                 o = put_hex16(buf, o, sizeof buf, op);
@@ -2443,6 +2536,7 @@ int open(const char *path, int flags, ...)
     if (fd >= 0 && path_is_uart(path) && uart_add(fd) && ready) {
         if (the_uart < 0) {
             the_uart = fd;
+            disc_q_n = 0;
             uart_open_ms = now_ms();
             last_bds_io = uart_open_ms;
             emit_mark("uart open (filtering this fd)");
