@@ -130,6 +130,10 @@ static void rig_reset(void)
     last_bds_io = 1000;
     arm_ms = 60000; quiet_ms = 3000; scan_ms = 8000; gap_ms = 30000;
     run_ms = 180000; rounds_max = 3; stop_after = 3;
+    stay = 0; stall_leave = 0; relinks = 0; relink_ms = 5000;
+    have_addr = direct_try = direct_failed = 0;
+    conn_cancel_sent = 0; fast_rounds = FAST_ROUNDS;
+    conn_cancel_due = 0; disc_q_n = 0; leave_due = 0;
     { char junk[8192]; while (recv(sv[1], junk, sizeof junk, MSG_DONTWAIT) > 0) ; }
     if (fifo_fd >= 0) { close(fifo_fd); fifo_fd = -1; }
     { int f = open(FIFO, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (f >= 0) close(f); }
@@ -605,15 +609,28 @@ static void test_disconnect_claim_is_narrow(void)
     rx_feed(cs, sizeof cs);
     ck(out_len() == sizeof cs, "disconnect claim: took bds's own reply");
 
-    /* while we ARE waiting for ours, it is ours */
+    /* when the next Disconnect reply answers one of ours, it is ours */
     rig_reset();
     le_claim = 1;
     st = S_WAITCC;
     inj_op = OP_DISCONNECT;
     inj_expect_status = 1;
     step = ST_LEAVE;
+    disc_push(1);
     rx_feed(cs, sizeof cs);
     ck(out_len() == 0, "disconnect claim: did not take our own reply");
+    ck(disc_q_n == 0, "disconnect claim: our reply was not taken off the queue");
+
+    /* waiting state alone is not ownership: no disconnect of ours went out */
+    rig_reset();
+    le_claim = 1;
+    st = S_WAITCC;
+    inj_op = OP_DISCONNECT;
+    inj_expect_status = 1;
+    bds_outstanding = 1;
+    rx_feed(cs, sizeof cs);
+    ck(out_len() == sizeof cs && bds_outstanding == 0,
+       "disconnect claim: took a reply no disconnect of ours was owed");
 }
 
 /* -------------------------------- 5. a fake box, for the whole chain */
@@ -1610,6 +1627,424 @@ static void test_timeouts(void)
     ck(st == S_FAIL, "timeout: waited forever for an ATT reply");
 }
 
+/* is there an HCI command with this opcode in what went to the chip? */
+static int chip_sent_op(unsigned op, unsigned char *copy, int cap)
+{
+    unsigned char q[256];
+    int n, i, hit = 0;
+    while ((n = chip_take(q, sizeof q)) > 0) {
+        for (i = 0; i + 3 < n; i++) {
+            if (q[i] == 0x01 && q[i + 1] == (op & 0xff) && q[i + 2] == (op >> 8)) {
+                hit = 1;
+                if (copy) memcpy(copy, q + i, (size_t)(n - i < cap ? n - i : cap));
+                break;
+            }
+        }
+    }
+    return hit;
+}
+
+/* stay mode up to a live link with frames coming */
+static void stay_up(void)
+{
+    int guard = 0;
+    rig_reset();
+    stay = 1; run_ms = 0; rounds_max = 0;
+    n_evt = MIN_PACKETS;
+    fake_now = 1000 + arm_ms + quiet_ms;
+    box_notify_pending = 0;
+    while (!scan_on && guard++ < 400) { inj_tick(); if (!box_serve()) fake_now += 20; }
+    feed_box_advert();
+    guard = 0;
+    while (!(st == S_RUN && n_frames >= 1) && guard++ < 400) {
+        inj_tick();
+        if (box_serve()) continue;
+        if (box_notify_pending > 0) { box_notify_pending--; box_send_frame(); continue; }
+        fake_now += 25;
+    }
+}
+
+/* Trips of 18-20 Oct 2026: after every drop the box was looked for with the
+ * slow scan, and stayed lost for 50 s to minutes. Now the address it had is
+ * connected to straight away; if that does not answer, the connect is
+ * cancelled (not aborted, which ended TPMS for the drive) and the scan
+ * takes over, its first rounds close together. */
+static void test_stay_relinks_straight(void)
+{
+    unsigned char q[64];
+    long mark;
+    static const unsigned char cs[] = { 0x04, 0x0F, 0x04, 0x00, 0x01, 0x0d, 0x20 };
+    static const unsigned char cancel_cc[] = { 0x04, 0x0E, 0x04, 0x01, 0x0e, 0x20, 0x00 };
+    unsigned char drop[7] = { 0x04, 0x05, 0x04, 0x00, 0, 0, 0x08 };
+    unsigned char fail[22];
+    int i, guard = 0;
+
+    stay_up();
+    ck(st == S_RUN && n_frames >= 1, "relink: no live link to start from");
+    ck(have_addr == 1, "relink: the box's address was not kept");
+
+    mark = log_pos();
+    drop[4] = (unsigned char)(our_handle & 0xff);
+    drop[5] = (unsigned char)(our_handle >> 8);
+    rx_feed(drop, sizeof drop);
+    ck(log_since(mark, "disconnect reason 8"), "relink: the drop's reason was not logged");
+    ck(log_since(mark, "supervision timeout"), "relink: the reason was not put in words");
+    ck(log_since(mark, "connecting straight to the address it had"),
+       "relink: did not go straight back to the address");
+    ck(step == ST_CONNECT && box_found == 1 && direct_try == 1,
+       "relink: not set up for a direct connect");
+
+    fake_now += relink_ms + 1;
+    inj_tick();
+    memset(q, 0, sizeof q);
+    ck(chip_sent_op(OP_LE_CREATE_CONN, q, sizeof q), "relink: no direct connect was sent");
+    ck(q[23] == 0xd0 && q[24] == 0x07, "relink: supervision timeout is not 20 s");
+    ck(st == S_WAITCC, "relink: not waiting for the connect's status");
+    rx_feed(cs, sizeof cs);
+    ck(st == S_WAITCONN, "relink: not waiting for the connection");
+
+    /* the box does not answer: cancel, never abort */
+    fake_now += CONN_TIMEOUT + 1;
+    inj_tick();
+    ck(st == S_WAITCONN && conn_cancel_sent == 1, "relink: no cancel after the timeout");
+    ck(chip_sent_op(0x200E, 0, 0), "relink: the cancel did not reach the chip");
+    ck(inj_deadline() >= 0 && inj_deadline() <= CC_TIMEOUT,
+       "relink: no deadline for the cancel's answer");
+    rx_feed(cancel_cc, sizeof cancel_cc);
+    ck(st == S_WAITCONN, "relink: the cancel's reply changed the state");
+    memset(fail, 0, sizeof fail);
+    fail[0] = 0x04; fail[1] = 0x3E; fail[2] = 0x13; fail[3] = 0x01;
+    fail[4] = 0x02;                       /* unknown connection: cancelled */
+    rx_feed(fail, sizeof fail);
+    ck(st == S_GAP && step == ST_SCAN_PARAMS && box_found == 0,
+       "relink: a failed direct try did not fall back to scanning");
+    ck(conn_cancel_sent == 0 && direct_failed == 0, "relink: cancel state left over");
+
+    /* the scan's rounds now come relink_ms apart, not gap_ms */
+    while (!scan_on && guard++ < 400) { inj_tick(); if (!box_serve()) fake_now += 20; }
+    ck(scan_on == 1, "relink: the fallback scan never started");
+    for (i = 0; i < 400 && scan_on; i++) { inj_tick(); if (!box_serve()) fake_now += 25; }
+    ck(st == S_GAP && round_at - fake_now <= relink_ms,
+       "relink: the next round waits the long gap");
+    ck(fast_rounds == FAST_ROUNDS - 1, "relink: the fast rounds are not counted");
+    ck(st != S_FAIL, "relink: the run aborted");
+
+    /* and a box that turns up is connected to again, by its new sighting */
+    feed_box_advert();
+    for (i = 0; i < 400 && !(st == S_RUN && our_handle >= 0 && ffe1_cccd); i++) {
+        int ms;
+        inj_tick();
+        if (box_serve()) continue;
+        ms = inj_deadline();
+        fake_now += (ms > 0 ? (unsigned)ms : 25);
+    }
+    ck(st == S_RUN && our_handle >= 0, "relink: no link after the box was seen again");
+    ck(direct_try == 0 && direct_failed == 0, "relink: direct-try state left over");
+}
+
+/* Trip of 20 Oct 2026: our drop of a silent link got no reply in 3 s, the
+ * run aborted, and TPMS stayed off for the rest of that bds start. */
+static void test_stay_disconnect_no_reply(void)
+{
+    unsigned char drop[7] = { 0x04, 0x05, 0x04, 0x00, 0, 0, 0x16 };
+
+    stay_up();
+    ck(st == S_RUN, "no reply: no live link to start from");
+    fake_now += stall_ms + 1;
+    while (chip_take(drop, 0) > 0) continue;
+    inj_tick();
+    ck(st == S_WAITCC && step == ST_LEAVE && stall_leave == 1,
+       "no reply: the silent link was not dropped");
+    fake_now += CC_TIMEOUT + 1;
+    inj_tick();
+    ck(st == S_RUN, "no reply: the missing reply aborted the run");
+    drop[4] = (unsigned char)(our_handle & 0xff);
+    drop[5] = (unsigned char)(our_handle >> 8);
+    rx_feed(drop, sizeof drop);
+    ck(st == S_GAP && relinks >= 1, "no reply: the closed link was not looked for again");
+
+    /* and if the link never says it closed, that still ends in an abort */
+    stay_up();
+    fake_now += stall_ms + 1;
+    inj_tick();
+    fake_now += CC_TIMEOUT + 1;
+    inj_tick();
+    fake_now += CONN_TIMEOUT + 1;
+    inj_tick();
+    ck(st == S_FAIL, "no reply: waited forever for a link that never closed");
+}
+
+/* Review of 23 Oct 2026: a Disconnect reply of ours that came after we
+ * stopped waiting for it went to bds, and was counted as the answer to an
+ * unrelated command of bds's. Ownership follows the order the commands went
+ * out, not st. */
+static void test_late_disconnect_reply(void)
+{
+    static const unsigned char late[] = { 0x04, 0x0F, 0x04, 0x00, 0x01, 0x06, 0x04 };
+    static const unsigned char bds_disc[] = { 0x01, 0x06, 0x04, 0x03, 0x2a, 0x00, 0x13 };
+    static const unsigned char bds_other[] = { 0x01, 0x03, 0x0c, 0x00 };
+    unsigned char closed[7] = { 0x04, 0x05, 0x04, 0x00, 0, 0, 0x16 };
+    unsigned char junk[256];
+
+    /* late status, before Disconnection Complete */
+    stay_up();
+    fake_now += stall_ms + 1;
+    inj_tick();                                 /* our Disconnect goes out */
+    ck(st == S_WAITCC && disc_q_n == 1, "late reply: our disconnect was not queued");
+    fake_now += CC_TIMEOUT + 1;
+    inj_tick();                                 /* no answer: back to S_RUN */
+    ck(st == S_RUN, "late reply: not waiting for the link to close");
+    tx_feed(bds_other, sizeof bds_other);       /* an unrelated bds command */
+    ck(bds_outstanding == 1, "late reply: bds's command was not counted");
+    out_head = out_tail = 0;
+    rx_feed(late, sizeof late);
+    ck(out_len() == 0, "late reply (before complete): reached bds");
+    ck(bds_outstanding == 1, "late reply (before complete): acknowledged bds's command");
+    ck(st == S_RUN, "late reply (before complete): changed the state");
+    closed[4] = (unsigned char)(our_handle & 0xff);
+    closed[5] = (unsigned char)(our_handle >> 8);
+    rx_feed(closed, sizeof closed);
+    ck(st == S_GAP, "late reply (before complete): no relink after the close");
+
+    /* late status, after Disconnection Complete and the relink */
+    stay_up();
+    fake_now += stall_ms + 1;
+    inj_tick();
+    fake_now += CC_TIMEOUT + 1;
+    inj_tick();
+    closed[4] = (unsigned char)(our_handle & 0xff);
+    closed[5] = (unsigned char)(our_handle >> 8);
+    rx_feed(closed, sizeof closed);
+    ck(st == S_GAP && step == ST_CONNECT, "late reply (after complete): no direct relink");
+    fake_now += relink_ms + 1;
+    inj_tick();                                 /* the direct connect goes out */
+    ck(st == S_WAITCC && inj_op == OP_LE_CREATE_CONN,
+       "late reply (after complete): the connect did not go out");
+    tx_feed(bds_other, sizeof bds_other);
+    out_head = out_tail = 0;
+    rx_feed(late, sizeof late);
+    ck(out_len() == 0, "late reply (after complete): reached bds");
+    ck(bds_outstanding == 1, "late reply (after complete): acknowledged bds's command");
+    ck(st == S_WAITCC && inj_op == OP_LE_CREATE_CONN,
+       "late reply (after complete): taken as the connect's answer");
+    ck(disc_q_n == 0, "late reply (after complete): still owed");
+
+    /* a genuine bds Disconnect, queued behind one of ours: each reply goes
+     * to whoever sent the command it answers */
+    rig_reset();
+    le_claim = 1;
+    st = S_RUN;
+    disc_push(1);
+    tx_feed(bds_disc, sizeof bds_disc);
+    ck(bds_outstanding == 1 && disc_q_n == 2, "bds disconnect: not queued behind ours");
+    rx_feed(late, sizeof late);
+    ck(out_len() == 0 && bds_outstanding == 1, "bds disconnect: ours was not taken");
+    rx_feed(late, sizeof late);
+    ck(out_len() == sizeof late, "bds disconnect: bds's reply did not reach bds");
+    ck(bds_outstanding == 0, "bds disconnect: bds's reply was not counted");
+    ck(disc_q_n == 0, "bds disconnect: queue not empty");
+
+    /* one of ours that is never answered is forgotten, so it cannot take
+     * the reply to bds's next Disconnect */
+    rig_reset();
+    le_claim = 1;
+    st = S_RUN;
+    disc_push(1);
+    fake_now += DISC_OURS_MS + 1;
+    tx_feed(bds_disc, sizeof bds_disc);
+    rx_feed(late, sizeof late);
+    ck(out_len() == sizeof late && bds_outstanding == 0,
+       "bds disconnect: a stale one of ours took bds's reply");
+    while (chip_take(junk, sizeof junk) > 0) continue;
+}
+
+/* Review of 23 Oct 2026 (P3): Disconnection Complete for our drop of a
+ * silent link comes before that drop's Command Status. The link is gone,
+ * so the look for the box starts at once, and the status that follows is
+ * still taken as ours. */
+static void test_closed_before_drop_status(void)
+{
+    static const unsigned char late[] = { 0x04, 0x0F, 0x04, 0x00, 0x01, 0x06, 0x04 };
+    static const unsigned char bds_other[] = { 0x01, 0x03, 0x0c, 0x00 };
+    unsigned char closed[7] = { 0x04, 0x05, 0x04, 0x00, 0, 0, 0x16 };
+
+    stay_up();
+    fake_now += stall_ms + 1;
+    inj_tick();                                 /* our Disconnect goes out */
+    ck(st == S_WAITCC && step == ST_LEAVE && stall_leave == 1,
+       "closed first: the silent link was not dropped");
+    closed[4] = (unsigned char)(our_handle & 0xff);
+    closed[5] = (unsigned char)(our_handle >> 8);
+    rx_feed(closed, sizeof closed);
+    ck(our_handle == -1, "closed first: the link was not cleared");
+    ck(st == S_GAP && relinks >= 1, "closed first: no look for the box at once");
+    tx_feed(bds_other, sizeof bds_other);
+    out_head = out_tail = 0;
+    rx_feed(late, sizeof late);
+    ck(out_len() == 0 && bds_outstanding == 1, "closed first: the status reached bds");
+    ck(st == S_GAP, "closed first: the status changed the state");
+
+    /* the same, found from S_RUN after the status timed out */
+    stay_up();
+    fake_now += stall_ms + 1;
+    inj_tick();
+    fake_now += CC_TIMEOUT + 1;
+    inj_tick();
+    ck(st == S_RUN && stall_leave == 1, "closed later: not waiting for the close");
+    our_handle = -1;                            /* closed, as far as we know */
+    fake_now += 50;
+    inj_tick();
+    ck(st == S_GAP && stall_leave == 0, "closed later: waited for a close already seen");
+}
+
+/* Review of 23 Oct 2026: the connect cancel went out while a command of
+ * bds's was unanswered, past the controller's command flow control. */
+static void test_cancel_waits_for_room(void)
+{
+    static const unsigned char bds_other[] = { 0x01, 0x03, 0x0c, 0x00 };
+    static const unsigned char bds_cc[] = { 0x04, 0x0E, 0x04, 0x01, 0x03, 0x0c, 0x00 };
+    unsigned char fail[22];
+    int i, cancels = 0;
+
+    rig_reset();
+    stay = 1;
+    le_claim = 1;
+    st = S_WAITCONN;
+    inj_sent_ms = fake_now;
+    tx_feed(bds_other, sizeof bds_other);       /* bds's command is unanswered */
+    ck(bds_outstanding == 1, "cancel: bds's command was not counted");
+    fake_now += CONN_TIMEOUT + 1;
+    for (i = 0; i < 5; i++) {
+        inj_tick();
+        if (chip_sent_op(0x200E, 0, 0)) cancels++;
+        fake_now += CANCEL_POLL_MS;
+    }
+    ck(cancels == 0 && conn_cancel_sent == 0, "cancel: sent while bds's command was unanswered");
+    ck(conn_cancel_due == 1 && st == S_WAITCONN, "cancel: not waiting to send");
+    ck(inj_deadline() > 0 && inj_deadline() <= CANCEL_POLL_MS,
+       "cancel: a waiting cancel has no near deadline");
+
+    out_head = out_tail = 0;
+    rx_feed(bds_cc, sizeof bds_cc);             /* bds's answer comes */
+    ck(out_len() == sizeof bds_cc && bds_outstanding == 0,
+       "cancel: bds's answer did not reach bds");
+    out_head = out_tail = 0;                    /* and bds has read it */
+    for (i = 0; i < 5; i++) {
+        inj_tick();
+        if (chip_sent_op(0x200E, 0, 0)) cancels++;
+        fake_now += 50;
+    }
+    ck(cancels == 1, "cancel: not exactly one cancel once there was room");
+    ck(conn_cancel_sent == 1 && conn_cancel_due == 0, "cancel: state after sending");
+    ck(fake_now - conn_cancel_ms < CC_TIMEOUT, "cancel: deadline not from the send");
+
+    memset(fail, 0, sizeof fail);
+    fail[0] = 0x04; fail[1] = 0x3E; fail[2] = 0x13; fail[3] = 0x01; fail[4] = 0x02;
+    out_head = out_tail = 0;
+    rx_feed(fail, sizeof fail);
+    ck(out_len() == 0 && bds_outstanding == 0, "cancel: the cancelled connect reached bds");
+    ck(st == S_GAP && step == ST_SCAN_PARAMS, "cancel: no fallback scan after the cancel");
+
+    /* room that never comes still ends, rather than waiting forever */
+    rig_reset();
+    stay = 1;
+    le_claim = 1;
+    st = S_WAITCONN;
+    inj_sent_ms = fake_now;
+    tx_feed(bds_other, sizeof bds_other);
+    fake_now += CONN_TIMEOUT + 1;
+    inj_tick();
+    fake_now += CONN_TIMEOUT + 1;
+    inj_tick();
+    ck(st == S_FAIL && !chip_sent_op(0x200E, 0, 0), "cancel: waited forever for room");
+}
+
+/* Handoff of 23 Oct 2026, open item 2: the drop of a silent link went out at
+ * once, over a command of bds's that was still unanswered. It now waits for
+ * room on the wire the way the connect cancel does. */
+static void test_drop_waits_for_room(void)
+{
+    static const unsigned char bds_other[] = { 0x01, 0x03, 0x0c, 0x00 };
+    static const unsigned char bds_cc[] = { 0x04, 0x0E, 0x04, 0x01, 0x03, 0x0c, 0x00 };
+    unsigned char closed[7] = { 0x04, 0x05, 0x04, 0x00, 0, 0, 0x08 };
+    int i, drops = 0;
+    long from;
+
+    stay_up();
+    ck(st == S_RUN && our_handle >= 0, "drop room: no live link to start from");
+    (void)chip_sent_op(0x0406, 0, 0);
+    tx_feed(bds_other, sizeof bds_other);       /* bds's command is unanswered */
+    ck(bds_outstanding == 1, "drop room: bds's command was not counted");
+    fake_now += stall_ms + 1;
+    for (i = 0; i < 5; i++) {
+        inj_tick();
+        if (chip_sent_op(0x0406, 0, 0)) drops++;
+        fake_now += CANCEL_POLL_MS;
+    }
+    ck(drops == 0, "drop room: sent while bds's command was unanswered");
+    ck(st == S_SHADOW && step == ST_LEAVE && stall_leave == 1 && leave_due == 1,
+       "drop room: not waiting to send");
+    ck(inj_deadline() > 0 && inj_deadline() <= CANCEL_POLL_MS,
+       "drop room: a waiting drop has no near deadline");
+
+    out_head = out_tail = 0;
+    rx_feed(bds_cc, sizeof bds_cc);             /* bds's answer comes */
+    ck(out_len() == sizeof bds_cc && bds_outstanding == 0,
+       "drop room: bds's answer did not reach bds");
+    out_head = out_tail = 0;
+    for (i = 0; i < 5; i++) {
+        inj_tick();
+        if (chip_sent_op(0x0406, 0, 0)) drops++;
+        fake_now += 50;
+    }
+    ck(drops == 1, "drop room: not exactly one drop once there was room");
+    ck(st == S_WAITCC && leave_due == 0, "drop room: state after sending");
+    ck(disc_q_n == 1 && disc_q[0] == 1, "drop room: our drop is not owed its reply");
+
+    /* room that never comes still ends, rather than waiting forever (the
+     * abort then sends its own last disconnect, as every abort does) */
+    stay_up();
+    (void)chip_sent_op(0x0406, 0, 0);
+    tx_feed(bds_other, sizeof bds_other);
+    fake_now += stall_ms + 1;
+    inj_tick();
+    from = log_pos();
+    fake_now += CONN_TIMEOUT + 1;
+    inj_tick();
+    ck(st == S_FAIL && log_since(from, "never had room for our disconnect"),
+       "drop room: waited forever for room");
+
+    /* the link closes by itself while the drop waits: nothing to drop, look
+     * again at once */
+    stay_up();
+    (void)chip_sent_op(0x0406, 0, 0);
+    tx_feed(bds_other, sizeof bds_other);
+    fake_now += stall_ms + 1;
+    inj_tick();
+    ck(leave_due == 1, "drop room (closed): not waiting to send");
+    closed[4] = (unsigned char)(our_handle & 0xff);
+    closed[5] = (unsigned char)(our_handle >> 8);
+    rx_feed(closed, sizeof closed);
+    fake_now += CANCEL_POLL_MS;
+    inj_tick();
+    ck(!chip_sent_op(0x0406, 0, 0), "drop room (closed): dropped a link that was gone");
+    ck(st == S_GAP && relinks >= 1 && leave_due == 0,
+       "drop room (closed): the box was not looked for again");
+}
+
+/* Handoff of 23 Oct 2026, open item 5: the Q line of LE Create Connection
+ * wrote the box's whole address. Only the vendor part may reach the log,
+ * as on the D lines. The test box is a0:a1:a2:a3:a4:a5, low byte first. */
+static void test_connect_hides_the_address(void)
+{
+    long from = log_pos();
+
+    stay_up();
+    ck(log_since(from, "Q 01 0d 20 19"), "address: no connect line was written");
+    ck(log_since(from, " xx xx xx a3 a4 a5 "), "address: the vendor part is missing");
+    ck(!log_since(from, "a0 a1 a2"), "address: the device part reached the log");
+}
+
 static void test_no_box_no_connect(void)
 {
     rig_reset();
@@ -1890,6 +2325,13 @@ int main(void)
     test_notifications();
     test_abort_clears_the_air();
     test_timeouts();
+    test_stay_relinks_straight();
+    test_stay_disconnect_no_reply();
+    test_late_disconnect_reply();
+    test_closed_before_drop_status();
+    test_cancel_waits_for_room();
+    test_drop_waits_for_room();
+    test_connect_hides_the_address();
     test_no_box_no_connect();
     test_arming();
     test_clock();

@@ -153,7 +153,25 @@ fi
 if [ "${1:-}" = "--arm" ]; then
     step "car library (ARM, GNU gcc)"
     if command -v "$ARMCC" > /dev/null 2>&1; then
+        # The library that runs on the car is built with Ubuntu 20.04's
+        # arm-linux-gnueabi-gcc 9.4 (glibc 2.31 headers): main's v3.c rebuilt
+        # with it is byte-identical to the shipped one. A GCC 13 build of the
+        # same logic coincided with bds freezing in radio init (23 Oct 2026,
+        # the watchdog's "no sign of life"), so anything else is refused
+        # unless TPMS_ANY_ARMCC=1.
+        ARMV=`$ARMCC -dumpversion 2>/dev/null`
+        echo "car compiler: `$ARMCC --version 2>/dev/null | head -n 1`"
+        case "$ARMV" in
+            9|9.*) ;;
+            *) [ -n "${TPMS_ANY_ARMCC:-}" ] \
+                   || bad "car compiler is GCC $ARMV, not 9 - set ARMCC to Ubuntu 20.04's arm-linux-gnueabi-gcc-9" ;;
+        esac
+        # 32-bit time and file offsets, as the car's glibc 2.11 has: newer
+        # armel toolchains default to 64-bit ones, which that glibc lacks.
+        # No loops turned into memcpy/memset calls either, so the library
+        # needs no libc symbol the one that ran on the car did not.
         $ARMCC -shared -fPIC -O2 $WARN -s -fno-stack-protector \
+            -U_TIME_BITS -U_FILE_OFFSET_BITS -fno-tree-loop-distribute-patterns \
             -o "$W/libtpms-v3.so" "$HERE/v3.c" -ldl 2> "$W/cc-arm.txt" \
             || bad "arm build failed"
         [ -s "$W/cc-arm.txt" ] && { cat "$W/cc-arm.txt"; bad "arm build had warnings"; }
