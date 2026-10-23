@@ -111,6 +111,13 @@
 #include <sys/time.h>
 #include <sys/uio.h>
 
+/* The car's glibc is 2.11. Toolchains on glibc 2.34+ bind dlsym to
+ * GLIBC_2.34, where libdl moved into libc, and the car's loader would refuse
+ * the library; the GLIBC_2.4 dlsym is still exported, so take that one. */
+#if defined(__arm__) && defined(__PIC__) && !defined(TPMS_V3_UNIT)
+__asm__(".symver dlsym,dlsym@GLIBC_2.4");
+#endif
+
 #define LOG_DIR      "/tmp/tpms"
 /* Everything this library writes goes to /tmp, which is RAM. Trip 14b
  * (10 Oct 2026) is why: on its second boot bds stood still for 86 s at the
@@ -307,6 +314,19 @@ static unsigned long relink_ms = 5000;  /* first look again after a drop */
 #define D_LOG_MAX   300              /* sighting lines in stay mode         */
 static unsigned relinks, d_logged;
 static int stall_leave;
+/* After a drop the box's address is still known, so the controller is asked
+ * to connect to it straight away: LE Create Connection runs the controller's
+ * own scan for that one address, 30 ms in every 60, where our rounds listen
+ * 15 ms in every 320 and then rest. Trips on 18-20 Oct 2026 lost the box for
+ * 50 s to minutes after each drop that way. A direct try that fails sends the
+ * next look back to scanning, in case the box came back under a new address. */
+static int have_addr, direct_try, direct_failed;
+static int conn_cancel_sent;         /* LE Create Connection Cancel is out */
+static uint64_t conn_cancel_ms;
+/* The first rounds of every look come relink_ms apart, not gap_ms: about a
+ * minute of near-continuous looking before the long rests. */
+#define FAST_ROUNDS 6
+static unsigned fast_rounds = FAST_ROUNDS;
 static uint64_t stall_leave_ms, run_from;
 static unsigned char last_logged[2][9];
 static void relink(void);
@@ -951,6 +971,7 @@ static void log_report(const unsigned char *r, unsigned n)
         box_addr_type = r[1];
         box_rssi = rssi;
         box_found = 1;
+        have_addr = 1;
     }
 
     o = put_ts(buf, 0);
@@ -1264,7 +1285,10 @@ static int send_connect(void)
     c[17] = 0x50; c[18] = 0x00;          /* conn interval min 100 ms */
     c[19] = 0x60; c[20] = 0x00;          /* max 120 ms: gentle on the */
     c[21] = 0x00; c[22] = 0x00;          /* phone's classic link      */
-    c[23] = 0xf4; c[24] = 0x01;          /* supervision timeout 5 s */
+    /* 20 s, not 5: the box sits at -80 to -100 dBm and shares the chip's
+     * air time with the phone, and every 5 s gap was a drop and a minute
+     * of searching. A box that is really gone is still caught by stall_ms. */
+    c[23] = 0xd0; c[24] = 0x07;          /* supervision timeout 20 s */
     c[25] = 0x00; c[26] = 0x00;
     c[27] = 0x00; c[28] = 0x00;
     emit_mark("connecting to the box");
@@ -1498,7 +1522,8 @@ static void step_done(const unsigned char *p, unsigned n)
                 emit_mark("TPMS V3 RESULT: scanning finished, the box was not seen");
             return;
         }
-        round_at = now_ms() + gap_ms;
+        round_at = now_ms() + (fast_rounds ? relink_ms : gap_ms);
+        if (fast_rounds) fast_rounds--;
         step = ST_SCAN_PARAMS;
         st = S_GAP;
         return;
@@ -1615,14 +1640,22 @@ static void conn_complete(const unsigned char *p, unsigned n)
     if (n < 7) return;
     if (p[4] != 0x00) {
         emit_mark_u("connection failed, status ", p[4]);
-        /* the controller has given up on it by itself, so there is nothing
-         * of ours to cancel: in stay mode simply look again */
-        if (stay) { relink(); return; }
+        /* the controller has given up on it by itself (or took our cancel),
+         * so there is nothing of ours to cancel: in stay mode look again,
+         * by scanning if the address from before did not answer */
+        conn_cancel_sent = 0;
+        if (stay) {
+            if (direct_try) direct_failed = 1;
+            relink();
+            return;
+        }
         inj_abort("the box did not accept a connection");
         return;
     }
     our_handle = (int)((unsigned)(p[5] | (p[6] << 8)) & 0x0FFF);
     conn_made = 1;
+    conn_cancel_sent = 0;
+    direct_try = direct_failed = 0;
     emit_mark_u("connected, handle ", (unsigned long)our_handle);
     emit_hb("up");
     if (stop_after == 2) {
@@ -1779,11 +1812,43 @@ static void inj_tick(void)
     pulse_tick(now, inj_armed(now));
 
     if (st == S_WAITCC) {
-        if (now - inj_sent_ms > CC_TIMEOUT) inj_abort("no reply to our command");
+        if (now - inj_sent_ms > CC_TIMEOUT) {
+            /* Trip of 20 Oct 2026: the drop of a silent link got no reply,
+             * the run aborted and TPMS was gone until bds restarted. The
+             * link may well be closing; give the chip the same time as any
+             * drop of ours to say so, then look again. */
+            if (stay && stall_leave && step == ST_LEAVE) {
+                emit_mark("no reply to our disconnect - waiting for the link "
+                          "to close");
+                stall_leave_ms = now;
+                st = S_RUN;
+                return;
+            }
+            inj_abort("no reply to our command");
+        }
         return;
     }
     if (st == S_WAITCONN) {
-        if (now - inj_sent_ms > CONN_TIMEOUT) inj_abort("the box never connected");
+        if (stay && conn_cancel_sent) {
+            if (now - conn_cancel_ms > CC_TIMEOUT)
+                inj_abort("the chip never answered our connect cancel");
+            return;
+        }
+        if (now - inj_sent_ms > CONN_TIMEOUT) {
+            /* stay mode: the box is out of reach for now, not gone for the
+             * whole drive - cancel, and Connection Complete (status 0x02)
+             * brings us back to looking */
+            if (stay) {
+                static const unsigned char cancel[] = { 0x01, 0x0E, 0x20, 0x00 };
+                if (uart_send(cancel, sizeof cancel)) {
+                    conn_cancel_sent = 1;
+                    conn_cancel_ms = now;
+                    emit_mark("the box did not answer the connect - cancelling it");
+                    return;
+                }
+            }
+            inj_abort("the box never connected");
+        }
         return;
     }
     if (st == S_WAITATT) {
@@ -1849,7 +1914,8 @@ static int inj_deadline(void)
     if (st == S_DONE || st == S_FAIL) return -1;
     now = now_ms();
     if (st == S_WAITCC)        t = inj_sent_ms + CC_TIMEOUT;
-    else if (st == S_WAITCONN) t = inj_sent_ms + CONN_TIMEOUT;
+    else if (st == S_WAITCONN)
+        t = conn_cancel_sent ? conn_cancel_ms + CC_TIMEOUT : inj_sent_ms + CONN_TIMEOUT;
     else if (st == S_WAITATT)  t = att_sent_ms + ATT_TIMEOUT;
     else if (st == S_RUN) {
         uint64_t hb = last_hb_ms + HB_MS;
@@ -1894,15 +1960,42 @@ static void relink(void)
         return;
     }
     stall_leave = 0;
-    box_found = 0;
+    conn_cancel_sent = 0;
     ffe1_val = ffe1_cccd = 0;
     att_step = A_CHARS;
     inj_round = 0;
-    step = ST_SCAN_PARAMS;
+    fast_rounds = FAST_ROUNDS;
     st = S_GAP;
     round_at = now_ms() + relink_ms;
     emit_mark_u("looking for the box again, time ", (unsigned long)relinks);
-    emit_hb("scan");
+    if (have_addr && !direct_failed) {
+        direct_try = 1;
+        box_found = 1;                   /* the address from before */
+        step = ST_CONNECT;
+        emit_mark("connecting straight to the address it had");
+        emit_hb("connect");
+    } else {
+        direct_try = direct_failed = 0;
+        box_found = 0;
+        step = ST_SCAN_PARAMS;
+        emit_hb("scan");
+    }
+}
+
+/* why the link went, from Disconnection Complete: the trips up to 20 Oct
+ * 2026 could not tell a box out of reach from a box that hung up */
+static void say_drop_reason(unsigned r)
+{
+    emit_mark_u("disconnect reason ", r);
+    if (r == 0x08)
+        emit_mark("0x08 supervision timeout: the box went out of reach or "
+                  "stopped answering");
+    else if (r == 0x13)
+        emit_mark("0x13: the box ended the link itself");
+    else if (r == 0x16)
+        emit_mark("0x16: the link was ended from this side");
+    else if (r == 0x3E)
+        emit_mark("0x3E: the link was never fully made");
 }
 
 static int rx_is_ours(const unsigned char *p, unsigned n)
@@ -1973,6 +2066,7 @@ static void rx_complete(void)
             emit_pkt("# an LE event we did not ask for:", p, n < 4 ? n : 4);
         } else if (p[1] == 0x05) {
             emit_mark("the link to the box is down");
+            if (n >= 7) say_drop_reason(p[6]);
             our_handle = -1;
             l2_len = l2_want = 0;
             emit_hb("absent");

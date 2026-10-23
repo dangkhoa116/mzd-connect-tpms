@@ -153,7 +153,12 @@ fi
 if [ "${1:-}" = "--arm" ]; then
     step "car library (ARM, GNU gcc)"
     if command -v "$ARMCC" > /dev/null 2>&1; then
+        # 32-bit time and file offsets, as the car's glibc 2.11 has: newer
+        # armel toolchains default to 64-bit ones, which that glibc lacks.
+        # No loops turned into memcpy/memset calls either, so the library
+        # needs no libc symbol the one that ran on the car did not.
         $ARMCC -shared -fPIC -O2 $WARN -s -fno-stack-protector \
+            -U_TIME_BITS -U_FILE_OFFSET_BITS -fno-tree-loop-distribute-patterns \
             -o "$W/libtpms-v3.so" "$HERE/v3.c" -ldl 2> "$W/cc-arm.txt" \
             || bad "arm build failed"
         [ -s "$W/cc-arm.txt" ] && { cat "$W/cc-arm.txt"; bad "arm build had warnings"; }

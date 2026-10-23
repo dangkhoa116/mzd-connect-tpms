@@ -130,6 +130,9 @@ static void rig_reset(void)
     last_bds_io = 1000;
     arm_ms = 60000; quiet_ms = 3000; scan_ms = 8000; gap_ms = 30000;
     run_ms = 180000; rounds_max = 3; stop_after = 3;
+    stay = 0; stall_leave = 0; relinks = 0; relink_ms = 5000;
+    have_addr = direct_try = direct_failed = 0;
+    conn_cancel_sent = 0; fast_rounds = FAST_ROUNDS;
     { char junk[8192]; while (recv(sv[1], junk, sizeof junk, MSG_DONTWAIT) > 0) ; }
     if (fifo_fd >= 0) { close(fifo_fd); fifo_fd = -1; }
     { int f = open(FIFO, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (f >= 0) close(f); }
@@ -1610,6 +1613,153 @@ static void test_timeouts(void)
     ck(st == S_FAIL, "timeout: waited forever for an ATT reply");
 }
 
+/* is there an HCI command with this opcode in what went to the chip? */
+static int chip_sent_op(unsigned op, unsigned char *copy, int cap)
+{
+    unsigned char q[256];
+    int n, i, hit = 0;
+    while ((n = chip_take(q, sizeof q)) > 0) {
+        for (i = 0; i + 3 < n; i++) {
+            if (q[i] == 0x01 && q[i + 1] == (op & 0xff) && q[i + 2] == (op >> 8)) {
+                hit = 1;
+                if (copy) memcpy(copy, q + i, (size_t)(n - i < cap ? n - i : cap));
+                break;
+            }
+        }
+    }
+    return hit;
+}
+
+/* stay mode up to a live link with frames coming */
+static void stay_up(void)
+{
+    int guard = 0;
+    rig_reset();
+    stay = 1; run_ms = 0; rounds_max = 0;
+    n_evt = MIN_PACKETS;
+    fake_now = 1000 + arm_ms + quiet_ms;
+    box_notify_pending = 0;
+    while (!scan_on && guard++ < 400) { inj_tick(); if (!box_serve()) fake_now += 20; }
+    feed_box_advert();
+    guard = 0;
+    while (!(st == S_RUN && n_frames >= 1) && guard++ < 400) {
+        inj_tick();
+        if (box_serve()) continue;
+        if (box_notify_pending > 0) { box_notify_pending--; box_send_frame(); continue; }
+        fake_now += 25;
+    }
+}
+
+/* Trips of 18-20 Oct 2026: after every drop the box was looked for with the
+ * slow scan, and stayed lost for 50 s to minutes. Now the address it had is
+ * connected to straight away; if that does not answer, the connect is
+ * cancelled (not aborted, which ended TPMS for the drive) and the scan
+ * takes over, its first rounds close together. */
+static void test_stay_relinks_straight(void)
+{
+    unsigned char q[64];
+    long mark;
+    static const unsigned char cs[] = { 0x04, 0x0F, 0x04, 0x00, 0x01, 0x0d, 0x20 };
+    static const unsigned char cancel_cc[] = { 0x04, 0x0E, 0x04, 0x01, 0x0e, 0x20, 0x00 };
+    unsigned char drop[7] = { 0x04, 0x05, 0x04, 0x00, 0, 0, 0x08 };
+    unsigned char fail[22];
+    int i, guard = 0;
+
+    stay_up();
+    ck(st == S_RUN && n_frames >= 1, "relink: no live link to start from");
+    ck(have_addr == 1, "relink: the box's address was not kept");
+
+    mark = log_pos();
+    drop[4] = (unsigned char)(our_handle & 0xff);
+    drop[5] = (unsigned char)(our_handle >> 8);
+    rx_feed(drop, sizeof drop);
+    ck(log_since(mark, "disconnect reason 8"), "relink: the drop's reason was not logged");
+    ck(log_since(mark, "supervision timeout"), "relink: the reason was not put in words");
+    ck(log_since(mark, "connecting straight to the address it had"),
+       "relink: did not go straight back to the address");
+    ck(step == ST_CONNECT && box_found == 1 && direct_try == 1,
+       "relink: not set up for a direct connect");
+
+    fake_now += relink_ms + 1;
+    inj_tick();
+    memset(q, 0, sizeof q);
+    ck(chip_sent_op(OP_LE_CREATE_CONN, q, sizeof q), "relink: no direct connect was sent");
+    ck(q[23] == 0xd0 && q[24] == 0x07, "relink: supervision timeout is not 20 s");
+    ck(st == S_WAITCC, "relink: not waiting for the connect's status");
+    rx_feed(cs, sizeof cs);
+    ck(st == S_WAITCONN, "relink: not waiting for the connection");
+
+    /* the box does not answer: cancel, never abort */
+    fake_now += CONN_TIMEOUT + 1;
+    inj_tick();
+    ck(st == S_WAITCONN && conn_cancel_sent == 1, "relink: no cancel after the timeout");
+    ck(chip_sent_op(0x200E, 0, 0), "relink: the cancel did not reach the chip");
+    ck(inj_deadline() >= 0 && inj_deadline() <= CC_TIMEOUT,
+       "relink: no deadline for the cancel's answer");
+    rx_feed(cancel_cc, sizeof cancel_cc);
+    ck(st == S_WAITCONN, "relink: the cancel's reply changed the state");
+    memset(fail, 0, sizeof fail);
+    fail[0] = 0x04; fail[1] = 0x3E; fail[2] = 0x13; fail[3] = 0x01;
+    fail[4] = 0x02;                       /* unknown connection: cancelled */
+    rx_feed(fail, sizeof fail);
+    ck(st == S_GAP && step == ST_SCAN_PARAMS && box_found == 0,
+       "relink: a failed direct try did not fall back to scanning");
+    ck(conn_cancel_sent == 0 && direct_failed == 0, "relink: cancel state left over");
+
+    /* the scan's rounds now come relink_ms apart, not gap_ms */
+    while (!scan_on && guard++ < 400) { inj_tick(); if (!box_serve()) fake_now += 20; }
+    ck(scan_on == 1, "relink: the fallback scan never started");
+    for (i = 0; i < 400 && scan_on; i++) { inj_tick(); if (!box_serve()) fake_now += 25; }
+    ck(st == S_GAP && round_at - fake_now <= relink_ms,
+       "relink: the next round waits the long gap");
+    ck(fast_rounds == FAST_ROUNDS - 1, "relink: the fast rounds are not counted");
+    ck(st != S_FAIL, "relink: the run aborted");
+
+    /* and a box that turns up is connected to again, by its new sighting */
+    feed_box_advert();
+    for (i = 0; i < 400 && !(st == S_RUN && our_handle >= 0 && ffe1_cccd); i++) {
+        int ms;
+        inj_tick();
+        if (box_serve()) continue;
+        ms = inj_deadline();
+        fake_now += (ms > 0 ? (unsigned)ms : 25);
+    }
+    ck(st == S_RUN && our_handle >= 0, "relink: no link after the box was seen again");
+    ck(direct_try == 0 && direct_failed == 0, "relink: direct-try state left over");
+}
+
+/* Trip of 20 Oct 2026: our drop of a silent link got no reply in 3 s, the
+ * run aborted, and TPMS stayed off for the rest of that bds start. */
+static void test_stay_disconnect_no_reply(void)
+{
+    unsigned char drop[7] = { 0x04, 0x05, 0x04, 0x00, 0, 0, 0x16 };
+
+    stay_up();
+    ck(st == S_RUN, "no reply: no live link to start from");
+    fake_now += stall_ms + 1;
+    while (chip_take(drop, 0) > 0) continue;
+    inj_tick();
+    ck(st == S_WAITCC && step == ST_LEAVE && stall_leave == 1,
+       "no reply: the silent link was not dropped");
+    fake_now += CC_TIMEOUT + 1;
+    inj_tick();
+    ck(st == S_RUN, "no reply: the missing reply aborted the run");
+    drop[4] = (unsigned char)(our_handle & 0xff);
+    drop[5] = (unsigned char)(our_handle >> 8);
+    rx_feed(drop, sizeof drop);
+    ck(st == S_GAP && relinks >= 1, "no reply: the closed link was not looked for again");
+
+    /* and if the link never says it closed, that still ends in an abort */
+    stay_up();
+    fake_now += stall_ms + 1;
+    inj_tick();
+    fake_now += CC_TIMEOUT + 1;
+    inj_tick();
+    fake_now += CONN_TIMEOUT + 1;
+    inj_tick();
+    ck(st == S_FAIL, "no reply: waited forever for a link that never closed");
+}
+
 static void test_no_box_no_connect(void)
 {
     rig_reset();
@@ -1890,6 +2040,8 @@ int main(void)
     test_notifications();
     test_abort_clears_the_air();
     test_timeouts();
+    test_stay_relinks_straight();
+    test_stay_disconnect_no_reply();
     test_no_box_no_connect();
     test_arming();
     test_clock();
