@@ -804,6 +804,31 @@ static int disc_next_is_ours(void)
     return disc_q_n && disc_q[0];
 }
 
+/* Whose Disconnect reply comes next is the order the commands reached the
+ * wire, so a write and the note of whose it was must be one step. bds's
+ * threads write through our write()/writev() hooks while one of ours may be
+ * writing from inside a read or select hook - review of 24 Oct 2026: wire
+ * [ours, bds], queue [bds, ours] - so both sides hold tx_busy across the
+ * write and the note. Ours holds it at most TXPOLL_MS, less than a bds
+ * thread waits for it (LOCK_WAIT_MS); a bds thread that still finds it
+ * taken writes anyway rather than wait longer. Held across our whole
+ * command, it also keeps a write of bds's out of the middle of a partial
+ * one. GCC builtins, as for rx_busy. */
+static volatile int tx_busy;
+static int tx_trylock(void) { return __sync_lock_test_and_set(&tx_busy, 1) == 0; }
+static void tx_unlock(void) { __sync_lock_release(&tx_busy); }
+/* until `end`, and never more than `naps` naps of 1 ms, whatever the clock.
+ * The nap is poll's, as nap_1ms's; bootstrap has resolved it by now. */
+static int tx_lock_until(uint64_t end, unsigned naps)
+{
+    if (tx_trylock()) return 1;
+    while (naps-- && now_ms() < end) {
+        if (real_poll) real_poll(NULL, 0, 1);
+        if (tx_trylock()) return 1;
+    }
+    return 0;
+}
+
 static int uart_send(const unsigned char *p, unsigned n)
 {
     unsigned done = 0;
@@ -811,6 +836,7 @@ static int uart_send(const unsigned char *p, unsigned n)
 
     if (the_uart < 0 || !real_write || !real_poll) return 0;
     give_up = now_ms() + TXPOLL_MS;
+    if (!tx_lock_until(give_up, TXPOLL_MS)) return 0;
     while (done < n) {
         struct pollfd pf;
         uint64_t now = now_ms();
@@ -825,9 +851,10 @@ static int uart_send(const unsigned char *p, unsigned n)
         else if (w < 0 && errno == EINTR) continue;
         else break;
     }
-    if (done != n) return 0;
+    if (done != n) { tx_unlock(); return 0; }
     last_own_tx = now_ms();
     if (n >= 3 && p[0] == 0x01 && p[1] == 0x06 && p[2] == 0x04) disc_push(1);
+    tx_unlock();
     return 1;
 }
 
@@ -1833,6 +1860,7 @@ static int inj_armed(uint64_t now)
      * the first one's reply was parsed - and that is where it stopped. One
      * command per pass through bds's own loop is how trips 4-6 behaved. */
     if (last_own_tx && now - last_own_tx < OWN_GAP_MS) return 0;
+    if (tx_busy) return 0;                   /* bds is writing right now */
     if (out_len() != 0) return 0;
     if (rx_len != 0) return 0;
     if (n_evt + n_acl + n_sco < MIN_PACKETS) return 0;
@@ -1850,7 +1878,7 @@ static int room_on_wire(uint64_t now)
     if (filt_fail || tx_lost || the_uart < 0) return 0;
     if (bds_outstanding != 0) return 0;
     if (last_own_tx && now - last_own_tx < OWN_GAP_MS) return 0;
-    if (out_len() != 0 || rx_len != 0 || tx_len != 0) return 0;
+    if (out_len() != 0 || rx_len != 0 || tx_len != 0 || tx_busy) return 0;
     return 1;
 }
 
@@ -1861,7 +1889,10 @@ static void leave_send(uint64_t now)
 {
     if (room_on_wire(now)) {
         leave_due = 0;
-        inj_send_step(now);
+        /* the wait for the link to close starts when the drop goes out, not
+         * when the silence was noticed: review of 24 Oct 2026, 10 s waiting
+         * for room left 2 s for the close, and the run aborted */
+        if (inj_send_step(now) && stall_leave) stall_leave_ms = now;
         return;
     }
     if (!leave_due) {
@@ -3201,18 +3232,27 @@ int select(int nfds, fd_set *r, fd_set *w, fd_set *e, struct timeval *tv)
     }
 }
 
+/* bds's write to the uart and our note of it are one step (see tx_busy) */
+static int tx_lock_bds(int fd)
+{
+    if (fd < 0 || fd != the_uart || !active || !ready || filt_fail) return 0;
+    return tx_lock_until(now_ms() + LOCK_WAIT_MS, LOCK_WAIT_MS);
+}
+
 ssize_t write(int fd, const void *buf, size_t count)
 {
     ssize_t n;
-    int err;
+    int err, locked;
     bootstrap();
 
+    locked = tx_lock_bds(fd);
     n = get_write()(fd, buf, count);
     err = errno;
     if (n > 0 && uart_is(fd) && active && ready) {
         last_bds_io = now_ms();
         if (fd == the_uart && !filt_fail) tx_feed((const unsigned char *)buf, (unsigned)n);
     }
+    if (locked) tx_unlock();
     errno = err;
     return n;
 }
@@ -3220,9 +3260,10 @@ ssize_t write(int fd, const void *buf, size_t count)
 ssize_t writev(int fd, const struct iovec *iov, int iovcnt)
 {
     ssize_t n;
-    int err;
+    int err, locked;
     bootstrap();
 
+    locked = tx_lock_bds(fd);
     n = get_writev()(fd, iov, iovcnt);
     err = errno;
     if (n > 0 && uart_is(fd) && active && ready) {
@@ -3237,6 +3278,7 @@ ssize_t writev(int fd, const struct iovec *iov, int iovcnt)
             }
         }
     }
+    if (locked) tx_unlock();
     errno = err;
     return n;
 }
