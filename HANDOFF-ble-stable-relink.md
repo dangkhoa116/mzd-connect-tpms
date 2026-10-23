@@ -17,7 +17,9 @@ Kết nối BLE giữa xe và bộ nhận TPMS ổn định hơn. Log các chuy�
 
 Tệp đã sửa: `tpms/v3/v3.c`, `tpms/v3/test_v3_unit.c`, `tpms/v3/run_tests.sh`, `tpms/v3/libtpms-v3.so`.
 
-`libtpms-v3.so` trong commit `8b5537a` có sha256 bắt đầu bằng `7ad53300246df391`.
+`libtpms-v3.so` trong commit `8b5537a` có sha256 bắt đầu bằng `7ad53300246df391`. Bản build lại sau khi sửa mục 8.2 và 8.5 (commit `ac4f1d6`, GCC 9.4) có sha256 bắt đầu bằng `6326cec47d1e64c4`.
+
+Toolchain cho xe là GCC 9.4 ở mục 4, **không phải** `m3-toolchain` (GCC 4.9.1, của repo `mazda-carplay-hud`/`mzd-vietnav-hud`).
 
 ## 3. Kết quả trên xe
 
@@ -62,8 +64,11 @@ mkdir -p $R/root && for d in *.deb; do dpkg-deb -x "$d" $R/root; done   # không
 mkdir -p $R/bin
 cat > $R/bin/arm-linux-gnueabi-gcc <<EOF
 #!/bin/sh
-LD_LIBRARY_PATH=$R/root/usr/lib/x86_64-linux-gnu exec $R/root/usr/bin/arm-linux-gnueabi-gcc-9 "\$@"
+LD_LIBRARY_PATH=$R/root/usr/lib/x86_64-linux-gnu exec $R/root/usr/bin/arm-linux-gnueabi-gcc-9 -Wl,--sysroot=$R/root "\$@"
 EOF
+# -Wl,--sysroot: libc.so ghi đường dẫn tuyệt đối /usr/arm-linux-gnueabi/lib/...;
+# thiếu nó thì trên máy chưa có thư mục đó, bước link báo "cannot find libc_nonshared.a".
+# Kết quả build vẫn giống hệt từng byte (đã kiểm ở bước dưới).
 chmod +x $R/bin/arm-linux-gnueabi-gcc
 ln -sf $R/root/usr/bin/arm-linux-gnueabi-readelf $R/bin/arm-linux-gnueabi-readelf
 ```
@@ -85,10 +90,10 @@ __GLIBC__ __GLIBC_MINOR__' | $R/bin/arm-linux-gnueabi-gcc -E - | tail -1   # ph�
 ```sh
 cd tpms/v3
 ARMCC=$R/bin/arm-linux-gnueabi-gcc sh run_tests.sh --arm
-# Phải ra: 23 BTS / 295 unit / 99 integration / 295 unit ARM (qemu),
+# Phải ra: 23 BTS / 311 unit / 99 integration / 311 unit ARM (qemu),
 #   "car compiler: ... 9.4.0", "no libc symbol v1 did not already need",
 #   "ALL TESTS PASS". Thư viện nằm ở /tmp/tpms-v3-build/libtpms-v3.so
-sha256sum /tmp/tpms-v3-build/libtpms-v3.so   # phải bắt đầu bằng 7ad53300246df391
+sha256sum /tmp/tpms-v3-build/libtpms-v3.so   # từ ac4f1d6: 6326cec47d1e64c4 (8b5537a: 7ad53300246df391)
 ```
 
 Ghi chú:
@@ -125,8 +130,9 @@ TPMS_BLE_BTS=<AIO>/tpms-kit/ble.bts TPMS_TOUCHTUNE=<AIO> \
 ## 8. Việc còn mở
 
 1. Cài bản GCC 9.4 lên xe, theo dõi watchdog và % thời gian có dữ liệu. Nếu bds lại đứng ở init thì nguyên nhân không phải trình biên dịch. Khi đó so code đoạn init/filter giữa `main` và nhánh này: `rx_complete` (đoạn `goto not_ours`), `disc_push` trong `tx_byte`, `.symver dlsym`.
-2. Bước ngắt link khi bộ nhận im lặng (`stall_leave`) vẫn gửi lệnh ngay, không kiểm tra lệnh của bds đang chờ (có từ trước, chưa sửa).
+2. ~~Bước ngắt link khi bộ nhận im lặng (`stall_leave`) vẫn gửi lệnh ngay, không kiểm tra lệnh của bds đang chờ.~~ **Đã sửa (`ac4f1d6`):** lệnh Disconnect của ta giờ chờ có chỗ trên dây (`room_on_wire`, trước đây là `cancel_may_go`) giống lệnh Cancel; chờ quá `CONN_TIMEOUT` thì abort. Nếu link tự đóng trong lúc chờ thì không gửi gì, dò lại ngay. Test: `test_drop_waits_for_room`.
 3. Hàng đợi Disconnect: nếu controller làm mất phản hồi cho lệnh của bds thì mục của bds kẹt mãi ở đầu hàng (reviewer chấp nhận được).
 4. Supervision 20 s: khi có log `disconnect reason` của nhiều chuyến, cân nhắc hạ xuống 10 s.
-5. Dòng log `Q 01 0d 20 ...` (LE Create Connection) in **địa chỉ của bộ nhận**, trái với comment "the address stays in memory and is never written to the log". Có từ trước, nên che lại.
+5. ~~Dòng log `Q 01 0d 20 ...` (LE Create Connection) in **địa chỉ của bộ nhận**.~~ **Đã sửa (`ac4f1d6`):** 3 byte phần thiết bị in thành `xx`, chỉ giữ phần vendor như dòng `D`. Test: `test_connect_hides_the_address`.
+   - `libtpms-v3.so` trong repo đã build lại bằng GCC 9.4 với hai sửa này (sha256 `6326cec47d1e64c4…`). `run_tests.sh --arm`: 23 BTS / 311 unit / 99 integration / daemon / 311 unit ARM (qemu), ALL TESTS PASS. **Chưa cài lên xe.**
 6. Nhánh chưa merge, chưa có PR. Code 0.9.4 (launcher v8, loader dạng khối) chỉ có trên máy bạn, chưa push. Khi gộp, chỉ cần lấy các thay đổi trong `tpms/v3/`.
