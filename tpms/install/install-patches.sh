@@ -2,7 +2,7 @@
 # install-patches.sh - the shared touch launcher for this stick.
 # Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
 # SPDX-License-Identifier: MIT
-# mzd-touch-launcher: 6
+# mzd-touch-launcher: 8
 #
 # TouchTune's update trigger (github.com/Miatafy/TouchTune, GPL-3.0, by
 # Miatafy) runs a file of this name from the stick root, as root, when
@@ -14,9 +14,12 @@
 #   wcp-touch.sh      wireless-CarPlay kit (its own install-patches.sh,
 #                     renamed by the kit builders, otherwise untouched)
 #   vietnav-touch.sh  VIETNAV HUD
-#   other-touch.sh    any other kit's launcher, kept the same way
+#   other-touch.sh    SpeedMap menu (legacy payload filename)
+#   cmu-logs.sh       shared read-only diagnostic collector
 #
-# One payload: straight to it. More: jci-dialog asks - and jci-dialog has
+# First screen: CAI DAT / Log / HUY. Log collects all available diagnostics
+# to one USB folder, without running a kit. HUY does not collect diagnostics.
+# After CAI DAT, one payload runs directly. More: jci-dialog asks - it has
 # three buttons at most. When the stick carries at least two of the three
 # standard kits, the chooser always shows all three buttons in the same
 # places, over a line per kit saying whether it is installed on the car
@@ -47,8 +50,6 @@ for k in tpms wcp vietnav other; do
     eval "K$N=$k"
 done
 
-[ "$N" = 0 ] && exit 0
-[ "$N" = 1 ] && exec sh "$HERE/$K1-touch.sh"
 # Several kits and no dialog to ask with: the car is not up yet (the
 # trigger also fires early in boot). Run none of them.
 [ -x "$DIALOG" ] || exit 0
@@ -60,7 +61,7 @@ label() {
         tpms)    echo "TPMS" ;;
         wcp)     echo "CARPLAY" ;;
         vietnav) echo "VIETNAV" ;;
-        *)       echo "KHAC" ;;
+        *)       echo "SpeedMap" ;;
     esac
 }
 
@@ -100,7 +101,7 @@ desc() {
         tpms)    echo "TPMS (ap suat lop): `state tpms`" ;;
         wcp)     echo "CARPLAY (khong day): `state wcp`" ;;
         vietnav) echo "VIETNAV (HUD): `state vietnav`" ;;
-        *)       echo "KHAC = bo cai khac / another kit" ;;
+        *)       echo "SpeedMap (canh bao giao thong / traffic alerts)" ;;
     esac
 }
 
@@ -130,7 +131,7 @@ legend() {
     i=1
     while [ "$i" -le "$N" ]; do
         eval "k=\$K$i"
-        [ "$k" = other ] && TEXT="${TEXT}KHAC = bo cai khac / another kit\\n"
+        [ "$k" = other ] && TEXT="${TEXT}SpeedMap (canh bao giao thong / traffic alerts)\\n"
         i=$((i + 1))
     done
 }
@@ -157,6 +158,32 @@ say() { # a note with one OK button; waits for the tap
     "$DIALOG" --info --title="USB: chon bo cai / choose a kit" \
         --text="$1" > /dev/null 2>&1
 }
+
+# Dedicated collection entry. Never enter a kit or change the watchdog on
+# this route. The progress dialog is replaced only after collection returns.
+ask3 "CAI DAT = chon bo cai / choose a kit.\\nLog = lay log / collect logs.\\nCMU + TPMS + SpeedMap.\\nHUY = thoat / cancel." "CAI DAT" "Log" "HUY"
+case "$?" in
+    0) ;;
+    1)
+        if [ ! -f "$HERE/cmu-logs.sh" ]; then
+            say "USB thieu tep / Missing file:\\ncmu-logs.sh\\nChep lai bo Log / Copy the Log kit again."
+            exit 1
+        fi
+        killall -q jci-dialog 2>/dev/null || true
+        "$DIALOG" --info --title="USB: Log" \
+            --text="Dang lay log... / Collecting logs...\\nCMU + TPMS + SpeedMap.\\nDung rut USB / Do not remove USB.\\nDoi bao xong / Wait for completion." --no-cancel > /dev/null 2>&1 &
+        if sh "$HERE/cmu-logs.sh" "$HERE" >> "$HERE/cmu-logs-menu.log" 2>&1; then
+            sync
+            say "Da luu log / Logs saved.\\nCMU + TPMS + SpeedMap.\\nThu muc / Folder: cmu-logs-*\\nBam OK, rut USB / Tap OK, remove USB.\\nMang ve may / Bring USB to your PC."
+            exit 0
+        fi
+        sync
+        say "Lay log chua xong / Collection incomplete.\\nMang USB ve may / Bring USB to your PC.\\nXem / See: cmu-logs-menu.log."
+        exit 1 ;;
+    *) exit 0 ;;
+esac
+[ "$N" = 0 ] && { say "Khong co bo cai / No kits on this USB."; exit 0; }
+[ "$N" = 1 ] && exec sh "$HERE/$K1-touch.sh"
 
 # settle: a payload may end on an --info box left running in the
 # background (TPMS does: "ignition off, wait for a dark screen..."), and

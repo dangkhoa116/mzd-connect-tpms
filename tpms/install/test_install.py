@@ -174,6 +174,116 @@ def check(name, ok, info=""):
             print("    " + info.replace("\n", "\n    ")[:1500])
 
 
+# The screen loader file is shared with the speed widget, which keeps one
+# marked block in it. These are the bytes the car actually holds (17 Oct
+# 2026): the old, unmarked TPMS loader, then speedmap's block.
+DEVJS = "data/integration/developer_mode_GuiConfig.js"
+DEVBAK = "data_persist/tpms-backup/developer_mode_GuiConfig.js"
+LEGACY_LOADER = (
+    b"/* tpms-loader: TPMS add-on for Mazda Connect (dangkhoa116, MIT License).\n"
+    b" * Installed as /data/integration/developer_mode_GuiConfig.js by tpms-install.sh.\n"
+    b" * /jci/gui/index.html loads that file if it exists, so the add-on needs no\n"
+    b" * change to any HMI file. Delete this file (or run tpms-rollback.sh) and\n"
+    b" * reboot to take the add-on off the screen.\n"
+    b" */\n"
+    b'var TPMS_BASE = "../../data_persist/tpms/hmi/";\n'
+    b'var TPMS_DATA = "../../tmp/tpms/data.json";\n'
+    b"document.write('<script src=\"' + TPMS_BASE + 'tpms.js\" type=\"text/javascript\"><\\/script>');\n")
+SPEEDMAP_BLOCK = (
+    b"/* speedmap-loader begin: speed widget for Mazda Connect (dangkhoa116, MIT License).\n"
+    b" * speedmap-install.sh adds this block to /data/integration/developer_mode_GuiConfig.js,\n"
+    b" * which /jci/gui/index.html loads when it exists, so no HMI file is changed. Other\n"
+    b" * add-ons' lines in that file (the TPMS loader) are left alone. speedmap-rollback.sh\n"
+    b" * takes out this block only; reboot afterwards to take the widget off the screen.\n"
+    b" * Paths are relative to /jci/gui/index.html. */\n"
+    b"(function () {\n"
+    b'    var base = "../../data_persist/speedmap/hmi/";\n'
+    b"    document.write('<link rel=\"stylesheet\" type=\"text/css\" href=\"' + base + 'speedmap.css\">');\n"
+    b"    document.write('<script src=\"' + base + 'speedmap.js\" type=\"text/javascript\"><\\/script>');\n"
+    b"})();\n"
+    b"/* speedmap-loader end */\n")
+with open(os.path.join(HERE, "tpms-loader.js"), "rb") as _f:
+    LOADER = _f.read()
+
+
+def shared_loader_tests():
+    check("kit loader is one marked block",
+          LOADER.startswith(b"/* tpms-loader begin") and LOADER.endswith(b"/* tpms-loader end */\n")
+          and LOADER.count(b"tpms-loader begin") == 1 and b"\r" not in LOADER)
+
+    def cycle(name, start, installed, after):
+        """install, install again, rollback; the file must be exactly as given."""
+        c = Car()
+        c.write(DEVJS, start)
+        # the kit's copy has its paths moved into the fake CMU, comment too
+        installed = installed.replace(LOADER, c.read("usb/tpms-kit/tpms-loader.js"))
+        rc, out = c.run("usb/tpms-install.sh", "--yes")
+        js = c.read(DEVJS) or b""
+        check(name + ": install", rc == 0 and js == installed, out + "\n" + repr(js))
+        check(name + ": one block of ours", js.count(b"tpms-loader begin") == 1
+              and b"/* tpms-loader:" not in js)
+        if b"speedmap-loader begin" in start:
+            check(name + ": speedmap block kept", SPEEDMAP_BLOCK in js)
+        rc, out = c.run("usb/tpms-install.sh", "--yes")
+        check(name + ": second install, same file", rc == 0 and c.read(DEVJS) == installed,
+              out + "\n" + repr(c.read(DEVJS)))
+        rc, out = c.run("usb/tpms-rollback.sh")
+        check(name + ": rollback", rc == 0 and c.read(DEVJS) == after, out + "\n" + repr(c.read(DEVJS)))
+        check(name + ": no temp files left", not any(c.read(DEVJS + x) for x in (".new", ".keep", ".chk")))
+        return c
+
+    # The car today: the old loader, then the speed widget's block.
+    cycle("legacy + speedmap", LEGACY_LOADER + SPEEDMAP_BLOCK,
+          SPEEDMAP_BLOCK + LOADER, SPEEDMAP_BLOCK)
+    # Speed widget installed first, TPMS never.
+    c = cycle("speedmap only", SPEEDMAP_BLOCK, SPEEDMAP_BLOCK + LOADER, SPEEDMAP_BLOCK)
+    check("speedmap only: backed up, never put back",
+          c.read(DEVBAK) == SPEEDMAP_BLOCK)
+    # speedmap-boot.sh puts its block back after ours when it was dropped.
+    cycle("block + speedmap after it", LOADER + SPEEDMAP_BLOCK,
+          SPEEDMAP_BLOCK + LOADER, SPEEDMAP_BLOCK)
+    # A last line with no newline: ours still starts on a line of its own,
+    # and every byte of speedmap's block stays.
+    cycle("speedmap, no final newline", SPEEDMAP_BLOCK[:-1],
+          SPEEDMAP_BLOCK + LOADER, SPEEDMAP_BLOCK)
+    # Speedmap's block in the middle, with JCI's developer line around it.
+    dev = b"guiConfig._setDeveloperMode(true);\n"
+    cycle("dev + legacy + speedmap + dev", dev + LEGACY_LOADER + SPEEDMAP_BLOCK + dev,
+          dev + SPEEDMAP_BLOCK + dev + LOADER, dev + SPEEDMAP_BLOCK + dev)
+
+    # A file with only TPMS in it goes, or JCI's own file comes back.
+    c = Car()
+    c.write(DEVJS, LEGACY_LOADER)
+    rc, out = c.run("usb/tpms-rollback.sh")
+    check("rollback of a legacy-only file deletes it", rc == 0 and c.read(DEVJS) is None, out)
+    c = Car()
+    c.write(DEVJS, LOADER + b"\n  \n")
+    rc, out = c.run("usb/tpms-rollback.sh")
+    check("rollback: blank lines left count as empty", rc == 0 and c.read(DEVJS) is None, out)
+    c = Car()
+    c.write(DEVJS, LEGACY_LOADER)
+    c.write(DEVBAK, dev)
+    rc, out = c.run("usb/tpms-rollback.sh")
+    check("rollback of a TPMS-only file restores JCI's", rc == 0 and c.read(DEVJS) == dev, out)
+    for bad in (LEGACY_LOADER, SPEEDMAP_BLOCK):
+        c = Car()
+        c.write(DEVJS, LOADER)
+        c.write(DEVBAK, bad)
+        rc, out = c.run("usb/tpms-rollback.sh")
+        check("rollback never restores a backup holding a loader", rc == 0 and c.read(DEVJS) is None, out)
+
+    # One of ours that is not closed: nothing is touched, by either script.
+    for name, start in (("block without end", LOADER.replace(b"/* tpms-loader end */\n", b"") + SPEEDMAP_BLOCK),
+                        ("legacy without tpms.js", LEGACY_LOADER[:LEGACY_LOADER.index(b"document.write")] + SPEEDMAP_BLOCK)):
+        c = Car()
+        c.write(DEVJS, start)
+        before = c.tree()
+        rc, out = c.run("usb/tpms-install.sh", "--yes")
+        check(name + ": install refuses, nothing changed", rc != 0 and c.tree() == before, out)
+        rc, out = c.run("usb/tpms-rollback.sh")
+        check(name + ": rollback leaves the file", rc != 0 and c.read(DEVJS) == start, out)
+
+
 def main():
     print("shell:", " ".join(SH))
 
@@ -250,6 +360,8 @@ def main():
     check("developer file backed up", c.read("data_persist/tpms-backup/developer_mode_GuiConfig.js") == dev)
     c.run("usb/tpms-rollback.sh")
     check("rollback puts developer file back", c.read("data/integration/developer_mode_GuiConfig.js") == dev)
+
+    shared_loader_tests()
 
     if os.name == "nt":
         # busybox-w32's grep reads files in text mode and never sees \r. The
@@ -544,6 +656,8 @@ def touch_tests(bds_ok):
         return (c.read("usb/tpms-touch.log") or b"").decode()
 
     def trun(c):
+        # Enter the dedicated install route before existing kit choices.
+        c.write("dialog.seq", b"0\n" + (c.read("dialog.seq") or b""))
         r = c.run("usb/install-patches.sh")
         time.sleep(1)            # the last popup is started in the background
         return r
@@ -554,7 +668,7 @@ def touch_tests(bds_ok):
     before = c.tree()
     rc, out = trun(c)
     check("touch: car not up yet - nothing done", rc == 0 and c.tree() == before, out + tlog(c))
-    check("touch: ...and the log says why", "not up" in tlog(c), tlog(c))
+    check("touch: ...and no payload is entered", not tlog(c), tlog(c))
 
     c = touch_car([2])
     before = c.tree()
@@ -592,25 +706,16 @@ def touch_tests(bds_ok):
           rc == 75 and c.read("jci/bds/bds") == STOCK_BDS, out + tlog(c))
     check("touch: ...and restarts too", c.stublog().count("SafeReboot") == 2, c.stublog())
 
-    # Logs: every insertion takes them home, even one that is cancelled.
+    # Cancel no longer collects diagnostic files; collection has its own entry.
     c.write("tmp/tpms/v3.log", b"# alive, state 5\n")
     c.write("data_persist/tpms/log/v3.log.prev", b"# the boot before\n")
     c.write("dialog.seq", b"2\n")
     trun(c)
-    saved = sorted((d for d in os.listdir(os.path.join(c.t, "usb")) if d.startswith("tpms-logs-")), reverse=True)
-    got = os.listdir(os.path.join(c.t, "usb", saved[0])) if saved else []
-    check("touch: the logs are copied to the stick",
-          "live-v3.log" in got and "flash-v3.log.prev" in got, repr(saved) + repr(got))
-    check("touch: ...with a diagnosis of what is in place",
-          "diag.txt" in got and b"tpms-loader" in (c.read("usb/%s/diag.txt" % saved[0]) or b""),
-          repr(got))
+    saved = [d for d in os.listdir(os.path.join(c.t, "usb"))
+             if d.startswith(("tpms-logs-", "cmu-logs-"))]
+    check("touch: HUY does not collect diagnostics", not saved, repr(saved))
     check("touch: every way out syncs the stick", "trap 'sync' EXIT" in
           open(os.path.join(HERE, "tpms-touch.sh")).read(), "")
-    check("touch: ...with the install's own log",
-          "tpms-rollback.log" in got or os.path.exists(os.path.join(c.t, "usb/tpms-rollback.log")),
-          repr(got))
-    check("the installer keeps what it printed on the stick",
-          b"DONE" in (c.read("usb/tpms-install.log") or b""), "")
 
     # A trial still armed: switched off first, then installed.
     c = touch_car([0])

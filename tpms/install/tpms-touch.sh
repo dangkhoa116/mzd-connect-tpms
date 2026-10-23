@@ -81,55 +81,7 @@ for f in tpms-install.sh tpms-rollback.sh tpms-precheck.sh tpms-v3.sh tpms-kit/t
     fi
 done
 
-# ------------------------------------------------------------- the logs
-# Every insertion takes the add-on's logs home, whatever is tapped next:
-# the live ones from /tmp, the keeper's copies on flash (this start's and
-# the one before), the wrapper's notes, a watchdog's evidence, and the
-# install and rollback logs. None of them carries Bluetooth payload bytes.
-SAVE="$HERE/tpms-logs-`date +%Y%m%d-%H%M%S 2>/dev/null`"
-for f in /tmp/tpms/v3.log /tmp/tpms/v3b.log /tmp/tpms/v3.pulse /tmp/tpms/boot.log /tmp/tpms/mem.log \
-         /tmp/tpms/data.json /tmp/tpms/data.js /tmp/tpms/hmi.log /tmp/tpms/tpmsd.log "$DIR"/log/* "$DIR/wrapper.log" "$DIR/v3-watchdog.log" \
-         /data_persist/tpms-install.log /data_persist/tpms-rollback.log; do
-    [ -f "$f" ] || continue
-    mkdir -p "$SAVE" 2>/dev/null || break
-    case "$f" in
-        "$DIR"/log/*) n="flash-`basename "$f"`" ;;
-        /tmp/*)       n="live-`basename "$f"`" ;;
-        *)            n=`basename "$f"` ;;
-    esac
-    cp "$f" "$SAVE/$n" 2>/dev/null
-done
-# and what is in place right now, so a missing screen entry or a silent
-# radio can be told apart at home: files, switches, processes
-if mkdir -p "$SAVE" 2>/dev/null; then
-    {
-        echo "uptime `cat /proc/uptime 2>/dev/null`"
-        for p in /data/integration /data_persist/tpms /data_persist/tpms/hmi /data_persist/tpms/log /tmp/tpms /jci/bds; do
-            echo "--- ls $p"; ls -la "$p" 2>&1
-        done
-        echo "--- the screen loader"; cat /data/integration/developer_mode_GuiConfig.js 2>&1
-        echo "--- stage_wifi.sh"; cat "$STAGE" 2>&1
-        echo "--- bds, first lines"; head -n 3 "$BDS" 2>&1
-        for s in route disabled bds-off bds-fails keep-logs cfg cfg.js; do
-            [ -e "$DIR/$s" ] && echo "--- $s: `head -n 1 "$DIR/$s" 2>/dev/null`"
-        done
-        echo "--- processes"; ps 2>/dev/null | grep -E "bds|tpms|lua|tcpsvd|opera" | grep -v grep
-        echo "--- mounts"; grep -E " / | /tmp/mnt/data | /tmp/mnt/data_persist " /proc/mounts 2>&1
-        # a head unit that restarted by itself: sm.conf resets the board when
-        # Opera (or any reset_board service) dies or stops answering, and
-        # exports its reports to /data first; smevents.txt is this boot's
-        echo "--- memory"; free 2>&1
-        for p in `pidof opera 2>/dev/null`; do echo "--- opera $p"; grep -E "VmRSS|VmSize|Threads" /proc/$p/status 2>&1; done
-        echo "--- ls /data"; ls -la /data/ 2>&1
-        echo "--- smevents (this boot, tail)"; tail -n 60 /tmp/smevents.txt 2>&1
-    } > "$SAVE/diag.txt" 2>&1
-    for f in /data/*.out; do
-        [ -f "$f" ] && cp "$f" "$SAVE/sm-`basename "$f"`" 2>/dev/null
-    done
-fi
-[ -d "$SAVE" ] && log "logs saved to `basename "$SAVE"`"
-# FAT on a stick the owner pulls out without warning: write it down now
-sync
+# Diagnostics are collected only by the shared launcher's Log button.
 
 # ------------------------------------------------------------- the status
 if grep -q "$WSIG" "$BDS" 2>/dev/null; then
@@ -150,7 +102,7 @@ log "status: $STATE"
 
 killall -q jci-dialog 2>/dev/null || true
 "$DIALOG" --3-button-dialog --title="$T" \
-    --text="Trang thai / Status:\n$ST\n\nCAI DAT = Install.  GO BO = Remove.  HUY = Cancel.\n\n- by dangkhoa116 -" \
+    --text="$ST\nCAI DAT = Install.  GO BO = Remove.\nHUY = Cancel." \
     --ok-label="CAI DAT" --cancel-label="GO BO" --button3-label="HUY" \
     > /dev/null 2>&1
 case "$?" in
