@@ -133,7 +133,7 @@ static void rig_reset(void)
     stay = 0; stall_leave = 0; relinks = 0; relink_ms = 5000;
     have_addr = direct_try = direct_failed = 0;
     conn_cancel_sent = 0; fast_rounds = FAST_ROUNDS;
-    conn_cancel_due = 0; disc_q_n = 0;
+    conn_cancel_due = 0; disc_q_n = 0; leave_due = 0;
     { char junk[8192]; while (recv(sv[1], junk, sizeof junk, MSG_DONTWAIT) > 0) ; }
     if (fifo_fd >= 0) { close(fifo_fd); fifo_fd = -1; }
     { int f = open(FIFO, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (f >= 0) close(f); }
@@ -1959,6 +1959,92 @@ static void test_cancel_waits_for_room(void)
     ck(st == S_FAIL && !chip_sent_op(0x200E, 0, 0), "cancel: waited forever for room");
 }
 
+/* Handoff of 23 Oct 2026, open item 2: the drop of a silent link went out at
+ * once, over a command of bds's that was still unanswered. It now waits for
+ * room on the wire the way the connect cancel does. */
+static void test_drop_waits_for_room(void)
+{
+    static const unsigned char bds_other[] = { 0x01, 0x03, 0x0c, 0x00 };
+    static const unsigned char bds_cc[] = { 0x04, 0x0E, 0x04, 0x01, 0x03, 0x0c, 0x00 };
+    unsigned char closed[7] = { 0x04, 0x05, 0x04, 0x00, 0, 0, 0x08 };
+    int i, drops = 0;
+    long from;
+
+    stay_up();
+    ck(st == S_RUN && our_handle >= 0, "drop room: no live link to start from");
+    (void)chip_sent_op(0x0406, 0, 0);
+    tx_feed(bds_other, sizeof bds_other);       /* bds's command is unanswered */
+    ck(bds_outstanding == 1, "drop room: bds's command was not counted");
+    fake_now += stall_ms + 1;
+    for (i = 0; i < 5; i++) {
+        inj_tick();
+        if (chip_sent_op(0x0406, 0, 0)) drops++;
+        fake_now += CANCEL_POLL_MS;
+    }
+    ck(drops == 0, "drop room: sent while bds's command was unanswered");
+    ck(st == S_SHADOW && step == ST_LEAVE && stall_leave == 1 && leave_due == 1,
+       "drop room: not waiting to send");
+    ck(inj_deadline() > 0 && inj_deadline() <= CANCEL_POLL_MS,
+       "drop room: a waiting drop has no near deadline");
+
+    out_head = out_tail = 0;
+    rx_feed(bds_cc, sizeof bds_cc);             /* bds's answer comes */
+    ck(out_len() == sizeof bds_cc && bds_outstanding == 0,
+       "drop room: bds's answer did not reach bds");
+    out_head = out_tail = 0;
+    for (i = 0; i < 5; i++) {
+        inj_tick();
+        if (chip_sent_op(0x0406, 0, 0)) drops++;
+        fake_now += 50;
+    }
+    ck(drops == 1, "drop room: not exactly one drop once there was room");
+    ck(st == S_WAITCC && leave_due == 0, "drop room: state after sending");
+    ck(disc_q_n == 1 && disc_q[0] == 1, "drop room: our drop is not owed its reply");
+
+    /* room that never comes still ends, rather than waiting forever (the
+     * abort then sends its own last disconnect, as every abort does) */
+    stay_up();
+    (void)chip_sent_op(0x0406, 0, 0);
+    tx_feed(bds_other, sizeof bds_other);
+    fake_now += stall_ms + 1;
+    inj_tick();
+    from = log_pos();
+    fake_now += CONN_TIMEOUT + 1;
+    inj_tick();
+    ck(st == S_FAIL && log_since(from, "never had room for our disconnect"),
+       "drop room: waited forever for room");
+
+    /* the link closes by itself while the drop waits: nothing to drop, look
+     * again at once */
+    stay_up();
+    (void)chip_sent_op(0x0406, 0, 0);
+    tx_feed(bds_other, sizeof bds_other);
+    fake_now += stall_ms + 1;
+    inj_tick();
+    ck(leave_due == 1, "drop room (closed): not waiting to send");
+    closed[4] = (unsigned char)(our_handle & 0xff);
+    closed[5] = (unsigned char)(our_handle >> 8);
+    rx_feed(closed, sizeof closed);
+    fake_now += CANCEL_POLL_MS;
+    inj_tick();
+    ck(!chip_sent_op(0x0406, 0, 0), "drop room (closed): dropped a link that was gone");
+    ck(st == S_GAP && relinks >= 1 && leave_due == 0,
+       "drop room (closed): the box was not looked for again");
+}
+
+/* Handoff of 23 Oct 2026, open item 5: the Q line of LE Create Connection
+ * wrote the box's whole address. Only the vendor part may reach the log,
+ * as on the D lines. The test box is a0:a1:a2:a3:a4:a5, low byte first. */
+static void test_connect_hides_the_address(void)
+{
+    long from = log_pos();
+
+    stay_up();
+    ck(log_since(from, "Q 01 0d 20 19"), "address: no connect line was written");
+    ck(log_since(from, " xx xx xx a3 a4 a5 "), "address: the vendor part is missing");
+    ck(!log_since(from, "a0 a1 a2"), "address: the device part reached the log");
+}
+
 static void test_no_box_no_connect(void)
 {
     rig_reset();
@@ -2244,6 +2330,8 @@ int main(void)
     test_late_disconnect_reply();
     test_closed_before_drop_status();
     test_cancel_waits_for_room();
+    test_drop_waits_for_room();
+    test_connect_hides_the_address();
     test_no_box_no_connect();
     test_arming();
     test_clock();

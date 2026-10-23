@@ -328,6 +328,10 @@ static uint64_t conn_cancel_ms;
 static int conn_cancel_due;
 static uint64_t conn_cancel_due_ms;
 #define CANCEL_POLL_MS 200            /* how often a waiting cancel looks  */
+/* the same wait for our Disconnect: a drop of a link of ours used to go out
+ * at once, on top of a command of bds's that had not been answered yet */
+static int leave_due;
+static uint64_t leave_due_ms;
 /* The first rounds of every look come relink_ms apart, not gap_ms: about a
  * minute of near-continuous looking before the long rests. */
 #define FAST_ROUNDS 6
@@ -569,17 +573,25 @@ static int log_bds_line(void)
     return 0;
 }
 
-static void emit_pkt(const char *tag, const unsigned char *p, unsigned n)
+/* bytes [hide_from, hide_to) are written as xx */
+static void emit_pkt_hiding(const char *tag, const unsigned char *p, unsigned n,
+                            unsigned hide_from, unsigned hide_to)
 {
     char buf[352];
     unsigned o = put_ts(buf, 0), i;
     o = put_str(buf, o, sizeof buf, tag);
     for (i = 0; i < n && o + 3 < sizeof buf; i++) {
         buf[o++] = ' ';
-        o = put_hex8(buf, o, sizeof buf, p[i]);
+        if (i >= hide_from && i < hide_to) { buf[o++] = 'x'; buf[o++] = 'x'; }
+        else o = put_hex8(buf, o, sizeof buf, p[i]);
     }
     buf[o++] = '\n';
     emit(buf, o);
+}
+
+static void emit_pkt(const char *tag, const unsigned char *p, unsigned n)
+{
+    emit_pkt_hiding(tag, p, n, 0, 0);
 }
 
 /* ------------------------------------------------------------- counters */
@@ -1299,7 +1311,10 @@ static void acl_in(const unsigned char *p, unsigned n)
 static int send_cmd(const unsigned char *c, unsigned n, uint16_t op, int status)
 {
     le_claim = 1;
-    emit_pkt("Q", c, n);
+    /* LE Create Connection carries the box's address (bytes 10-15, low byte
+     * first). Like the D lines, the log keeps only the vendor part. */
+    if (op == OP_LE_CREATE_CONN) emit_pkt_hiding("Q", c, n, 10, 13);
+    else                         emit_pkt("Q", c, n);
     if (!uart_send(c, n)) {
         inj_abort("our command could not be written in time");
         return 0;
@@ -1742,16 +1757,37 @@ static int inj_armed(uint64_t now)
 }
 
 /* May a command of ours that cannot wait for full arming (the connect
- * cancel) go now? Only the parts of arming about the wire itself: the
- * controller's command slot (a command of bds's still unanswered holds it),
- * our own spacing, and no packet half way through in either direction. */
-static int cancel_may_go(uint64_t now)
+ * cancel, the drop of a link of ours) go now? Only the parts of arming about
+ * the wire itself: the controller's command slot (a command of bds's still
+ * unanswered holds it), our own spacing, and no packet half way through in
+ * either direction. */
+static int room_on_wire(uint64_t now)
 {
     if (filt_fail || tx_lost || the_uart < 0) return 0;
     if (bds_outstanding != 0) return 0;
     if (last_own_tx && now - last_own_tx < OWN_GAP_MS) return 0;
     if (out_len() != 0 || rx_len != 0 || tx_len != 0) return 0;
     return 1;
+}
+
+/* A link of ours is dropped without waiting for full arming, but not over a
+ * command of bds's: the Disconnect waits for room on the wire like the
+ * connect cancel does, and gives up the same way if the room never comes. */
+static void leave_send(uint64_t now)
+{
+    if (room_on_wire(now)) {
+        leave_due = 0;
+        inj_send_step(now);
+        return;
+    }
+    if (!leave_due) {
+        leave_due = 1;
+        leave_due_ms = now;
+        emit_mark("the drop waits for bds's command to be answered");
+        return;
+    }
+    if (now - leave_due_ms > CONN_TIMEOUT)
+        inj_abort("the controller never had room for our disconnect");
 }
 
 /* Proof of life for the car-side watchdog (tpms-v3.sh). The wrapper's
@@ -1910,7 +1946,7 @@ static void inj_tick(void)
                     conn_cancel_due_ms = now;
                     emit_mark("the box did not answer the connect - cancelling it");
                 }
-                if (cancel_may_go(now)) {
+                if (room_on_wire(now)) {
                     if (uart_send(cancel, sizeof cancel)) {
                         conn_cancel_due = 0;
                         conn_cancel_sent = 1;
@@ -1951,14 +1987,15 @@ static void inj_tick(void)
             stall_leave_ms = now;
             step = ST_LEAVE;
             st = S_SHADOW;
-            inj_send_step(now);
+            leave_send(now);
             return;
         }
         if (run_ms && now >= run_until) {   /* run_ms 0 = stay up for good */
             emit_mark_u("run finished, frames read ", n_frames);
             step = ST_LEAVE;
             st = S_SHADOW;
-            if (inj_armed(now) || our_handle >= 0) inj_send_step(now);
+            if (our_handle >= 0) leave_send(now);
+            else if (inj_armed(now)) inj_send_step(now);
         }
         return;
     }
@@ -1979,8 +2016,17 @@ static void inj_tick(void)
         return;
     }
     /* S_SHADOW: a step is pending */
-    if (step >= ST_CONNECT && our_handle >= 0) { /* leaving: do not wait */
-        inj_send_step(now);
+    if (leave_due && our_handle < 0) {
+        /* the link closed by itself while our drop waited for room: there
+         * is nothing left to drop. A silent link is looked for again; the
+         * end of a run ends as if the drop had been answered */
+        leave_due = 0;
+        if (stall_leave) relink();
+        else step_done(0, 0);
+        return;
+    }
+    if (step >= ST_CONNECT && our_handle >= 0) { /* leaving: room only */
+        leave_send(now);
         return;
     }
     if (!inj_armed(now)) return;
@@ -2007,6 +2053,8 @@ static int inj_deadline(void)
     else if (st == S_GAP) {
         if (att_step == A_PAUSE) t = att_pause_until;
         else t = scan_on ? scan_until : round_at;
+    } else if (leave_due) {                      /* S_SHADOW: drop waits */
+        t = now + CANCEL_POLL_MS;
     } else {                                     /* S_SHADOW: waiting to arm */
         uint64_t t1 = uart_open_ms + arm_ms;
         uint64_t t2 = last_bds_io + quiet_ms;
@@ -2043,7 +2091,7 @@ static void relink(void)
         emit_mark("TPMS V3 RESULT: the link kept dropping - standing down");
         return;
     }
-    stall_leave = 0;
+    stall_leave = leave_due = 0;
     conn_cancel_sent = conn_cancel_due = 0;
     ffe1_val = ffe1_cccd = 0;
     att_step = A_CHARS;
