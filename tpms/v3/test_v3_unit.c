@@ -133,7 +133,7 @@ static void rig_reset(void)
     stay = 0; stall_leave = 0; relinks = 0; relink_ms = 5000;
     have_addr = direct_try = direct_failed = 0;
     conn_cancel_sent = 0; fast_rounds = FAST_ROUNDS;
-    conn_cancel_due = 0; disc_q_n = 0; leave_due = 0;
+    conn_cancel_due = 0; disc_q_n = 0; leave_due = 0; tx_busy = 0;
     { char junk[8192]; while (recv(sv[1], junk, sizeof junk, MSG_DONTWAIT) > 0) ; }
     if (fifo_fd >= 0) { close(fifo_fd); fifo_fd = -1; }
     { int f = open(FIFO, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (f >= 0) close(f); }
@@ -2045,6 +2045,74 @@ static void test_connect_hides_the_address(void)
     ck(!log_since(from, "a0 a1 a2"), "address: the device part reached the log");
 }
 
+/* Review of 24 Oct 2026, P2: the wait for the link to close was counted
+ * from when the silence was noticed, so 10 s waiting for room left 2 s
+ * after the drop went out, and the run aborted. It counts from the send. */
+static void test_close_wait_starts_at_the_drop(void)
+{
+    static const unsigned char bds_other[] = { 0x01, 0x03, 0x0c, 0x00 };
+    static const unsigned char bds_cc[] = { 0x04, 0x0E, 0x04, 0x01, 0x03, 0x0c, 0x00 };
+    static const unsigned char status_ok[] = { 0x04, 0x0F, 0x04, 0x00, 0x01, 0x06, 0x04 };
+    uint64_t sent;
+    int i;
+
+    stay_up();
+    (void)chip_sent_op(0x0406, 0, 0);
+    tx_feed(bds_other, sizeof bds_other);       /* holds the command slot */
+    fake_now += stall_ms + 1;
+    for (i = 0; i < 50; i++) {                  /* 10 s waiting for room */
+        inj_tick();
+        fake_now += CANCEL_POLL_MS;
+    }
+    ck(st == S_SHADOW && leave_due == 1, "close wait: not still waiting for room");
+    out_head = out_tail = 0;
+    rx_feed(bds_cc, sizeof bds_cc);
+    out_head = out_tail = 0;
+    inj_tick();
+    ck(chip_sent_op(0x0406, 0, 0) && st == S_WAITCC, "close wait: the drop did not go out");
+    sent = fake_now;
+    rx_feed(status_ok, sizeof status_ok);
+    ck(st == S_RUN && stall_leave == 1, "close wait: not waiting for the close");
+    fake_now = sent + 3000;
+    inj_tick();
+    ck(st == S_RUN, "close wait: aborted 3 s after the drop");
+    fake_now = sent + CONN_TIMEOUT + 1;
+    inj_tick();
+    ck(st == S_FAIL, "close wait: a close that never came still has to end");
+}
+
+/* Review of 24 Oct 2026, P1: the note of whose Disconnect went out came
+ * after the write, with no lock against bds's writing threads, so the wire
+ * could say [ours, bds] and the queue [bds, ours]. A write and its note are
+ * now one step under tx_busy. Single-threaded here: tx_busy held is a bds
+ * thread inside its write. */
+static void test_drop_waits_for_bds_write(void)
+{
+    static const unsigned char disc[] = { 0x01, 0x06, 0x04, 0x03, 0x2a, 0x00, 0x13 };
+    int drops = 0, i;
+
+    stay_up();
+    (void)chip_sent_op(0x0406, 0, 0);
+    tx_busy = 1;                                /* bds is writing */
+    fake_now += stall_ms + 1;
+    for (i = 0; i < 3; i++) {
+        inj_tick();
+        if (chip_sent_op(0x0406, 0, 0)) drops++;
+        fake_now += CANCEL_POLL_MS;
+    }
+    ck(drops == 0 && leave_due == 1, "bds write: our drop went out while bds wrote");
+    ck(disc_q_n == 0, "bds write: a drop was noted that never went out");
+    /* and the write itself refuses, rather than write and note out of turn */
+    ck(uart_send(disc, sizeof disc) == 0 && disc_q_n == 0 && !chip_sent_op(0x0406, 0, 0),
+       "bds write: uart_send wrote while bds held the wire");
+    ck(tx_busy == 1, "bds write: uart_send released bds's lock");
+    tx_busy = 0;                                /* bds's write is done */
+    inj_tick();
+    ck(chip_sent_op(0x0406, 0, 0) && disc_q_n == 1 && disc_q[0] == 1,
+       "bds write: the drop did not go out once bds was done");
+    ck(tx_busy == 0, "bds write: our send left the wire locked");
+}
+
 static void test_no_box_no_connect(void)
 {
     rig_reset();
@@ -2332,6 +2400,8 @@ int main(void)
     test_cancel_waits_for_room();
     test_drop_waits_for_room();
     test_connect_hides_the_address();
+    test_close_wait_starts_at_the_drop();
+    test_drop_waits_for_bds_write();
     test_no_box_no_connect();
     test_arming();
     test_clock();
