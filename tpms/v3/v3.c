@@ -1936,6 +1936,8 @@ static void inj_tick(void)
     if (st == S_RUN) {
         if (now - last_hb_ms >= HB_MS) emit_hb(n_frames ? "up" : "connect");
         if (stay && stall_leave) {
+            /* the link closed while we were not looking for it */
+            if (our_handle < 0) { relink(); return; }
             if (now - stall_leave_ms > CONN_TIMEOUT)
                 inj_abort("the chip never confirmed our disconnect");
             return;
@@ -2161,7 +2163,11 @@ static void rx_complete(void)
             our_handle = -1;
             l2_len = l2_want = 0;
             emit_hb("absent");
-            if (stay && (st == S_RUN || st == S_WAITATT || st == S_GAP))
+            /* also while the status of our own drop is still owed: the link
+             * is gone either way, and the status, when it comes, is taken
+             * by the Disconnect queue */
+            if (stay && (st == S_RUN || st == S_WAITATT || st == S_GAP ||
+                         (st == S_WAITCC && stall_leave && step == ST_LEAVE)))
                 relink();
         } else {
             inj_reply(p, n);

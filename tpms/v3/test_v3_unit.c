@@ -1858,6 +1858,45 @@ static void test_late_disconnect_reply(void)
     while (chip_take(junk, sizeof junk) > 0) continue;
 }
 
+/* Review of 23 Oct 2026 (P3): Disconnection Complete for our drop of a
+ * silent link comes before that drop's Command Status. The link is gone,
+ * so the look for the box starts at once, and the status that follows is
+ * still taken as ours. */
+static void test_closed_before_drop_status(void)
+{
+    static const unsigned char late[] = { 0x04, 0x0F, 0x04, 0x00, 0x01, 0x06, 0x04 };
+    static const unsigned char bds_other[] = { 0x01, 0x03, 0x0c, 0x00 };
+    unsigned char closed[7] = { 0x04, 0x05, 0x04, 0x00, 0, 0, 0x16 };
+
+    stay_up();
+    fake_now += stall_ms + 1;
+    inj_tick();                                 /* our Disconnect goes out */
+    ck(st == S_WAITCC && step == ST_LEAVE && stall_leave == 1,
+       "closed first: the silent link was not dropped");
+    closed[4] = (unsigned char)(our_handle & 0xff);
+    closed[5] = (unsigned char)(our_handle >> 8);
+    rx_feed(closed, sizeof closed);
+    ck(our_handle == -1, "closed first: the link was not cleared");
+    ck(st == S_GAP && relinks >= 1, "closed first: no look for the box at once");
+    tx_feed(bds_other, sizeof bds_other);
+    out_head = out_tail = 0;
+    rx_feed(late, sizeof late);
+    ck(out_len() == 0 && bds_outstanding == 1, "closed first: the status reached bds");
+    ck(st == S_GAP, "closed first: the status changed the state");
+
+    /* the same, found from S_RUN after the status timed out */
+    stay_up();
+    fake_now += stall_ms + 1;
+    inj_tick();
+    fake_now += CC_TIMEOUT + 1;
+    inj_tick();
+    ck(st == S_RUN && stall_leave == 1, "closed later: not waiting for the close");
+    our_handle = -1;                            /* closed, as far as we know */
+    fake_now += 50;
+    inj_tick();
+    ck(st == S_GAP && stall_leave == 0, "closed later: waited for a close already seen");
+}
+
 /* Review of 23 Oct 2026: the connect cancel went out while a command of
  * bds's was unanswered, past the controller's command flow control. */
 static void test_cancel_waits_for_room(void)
@@ -2203,6 +2242,7 @@ int main(void)
     test_stay_relinks_straight();
     test_stay_disconnect_no_reply();
     test_late_disconnect_reply();
+    test_closed_before_drop_status();
     test_cancel_waits_for_room();
     test_no_box_no_connect();
     test_arming();
