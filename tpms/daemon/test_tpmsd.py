@@ -7,6 +7,7 @@ Runs tpmsd.lua --once on bridge lines and compares its data.json with what
 decoder.py makes from the same frames.
 """
 import json
+import re
 import os
 import sys
 import tempfile
@@ -121,7 +122,12 @@ def data_tests():
     with open(log, "a") as f:
         f.write("x" * 17000 + "\n")
     run_cmd(m, "GET /log?m=more HTTP/1.1", extra=ex)
-    check("log: capped", "more" not in open(log).read())
+    new, old = open(log).read(), open(log + ".1").read()
+    check("log: full file rolls to .1, newest kept",
+          new.endswith(" more\n") and len(new) < 100 and "x" * 17000 in old and "more" not in old,
+          (len(new), len(old)))
+    run_cmd(m, "GET /log?m=again HTTP/1.1", extra=ex)
+    check("log: then appends again", open(log).read().count("\n") == 2)
     check("map untouched", not os.path.exists(m))
     return failed
 
@@ -183,6 +189,21 @@ def map_tests():
                     ("map: empty", "")]:
         code, _ = run_cmd(m, "GET /map?m=" + q + " HTTP/1.1")
         check(name, code == 400 and open(m).read().strip() == "rr fr rl fl", code)
+    code, body = run_cmd(m, "GET /map?m=rl,fr,rr,fl&_=1792253744000 HTTP/1.1")
+    check("map: image fallback", code == 200 and body == "rl fr rr fl", (code, body))
+    code2, body2 = run_cmd(m, "GET /map?m=rl,fr,rr,fl&_=1792253744001 HTTP/1.1")
+    check("map: retry is idempotent", code2 == 200 and body2 == body, (code2, body2))
+    code, _ = run_cmd(m, "GET /map?m=fl,fr,rl,rr&extra=1 HTTP/1.1")
+    check("map: unexpected query refused", code == 400 and open(m).read().strip() == "rl fr rr fl", code)
+    code, body, head = run_cmd(m, "GET /map.js?m=rr,rl,fr,fl&id=7&_=123 HTTP/1.1", headers=True)
+    check("map.js: confirms write", code == 200 and "TPMS_MAP(7,true)" in body
+          and "javascript" in head and "no-store" in head
+          and open(m).read().strip() == "rr rl fr fl", (code, body))
+    code, body = run_cmd(m, "GET /map.js?m=fl,fl,rl,rr&id=8 HTTP/1.1")
+    check("map.js: refuses bad map", code == 200 and "TPMS_MAP(8,false)" in body
+          and open(m).read().strip() == "rr rl fr fl", (code, body))
+    code, _ = run_cmd(m, "GET /map.js?m=fl,fr,rl,rr&id=alert(1) HTTP/1.1")
+    check("map.js: fixed callback only", code == 400 and open(m).read().strip() == "rr rl fr fl", code)
     return failed
 
 
@@ -291,6 +312,20 @@ def cfg_tests():
         f.write("low - high - temp - cp sometimes cpx 9000 cpy x\n")
     got = run_lua(lines, m, c)
     check("damaged carplay box ignored", not any(k in got["cfg"] for k in ("cp", "cpx", "cpy")))
+
+    # cfg.js beside the cfg file: the same "cfg" as a script, for tpms.js's
+    # start (before the daemon and the loopback service are up)
+    q = "low=2.5&high=-&temp=90&home=on&notify=on&lang=vi&unit=bar&tunit=C&skin=xray&view=front"
+    run_cmd(m, "GET /cfg?" + q + " HTTP/1.1", c)
+    got = run_lua(lines, m, c)
+    js = open(c + ".js").read() if os.path.exists(c + ".js") else ""
+    mt = re.match(r"^TPMS_SAVED\((.*)\);\n$", js, re.S)
+    check("cfg.js written", mt is not None)
+    check("cfg.js = data.json's cfg", mt is not None and json.loads(mt.group(1)) == got["cfg"])
+    os.remove(c)
+    got = run_lua(lines, m, c)
+    js = open(c + ".js").read() if os.path.exists(c + ".js") else ""
+    check("cfg.js follows a change", '"skin"' not in js and json.loads(js[len("TPMS_SAVED("):-3]) == got["cfg"])
     return failed
 
 

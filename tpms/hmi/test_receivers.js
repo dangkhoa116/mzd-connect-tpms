@@ -46,6 +46,9 @@ ctx.nat = {page: 'receivers'}; ctx.natBack();
 ctx.nat = {page: 'sensors'}; ctx.natBack();
 ctx.nat = {page: 'learnw'}; ctx.natBack();
 assert.deepEqual(navigation, [['learn', 0], ['learn', 1], ['sensors', 0]]);
+// natSelect ignores a pick unless it comes from the open list (not one
+// sliding or fading away), so the picks below come from an open one
+ctx.nat = {layer: {}, list: null};
 ctx.natSelect(null, 'receivers');
 ctx.natSelect(null, 'sensors');
 assert.deepEqual(navigation.slice(-2), [['receivers', 0], ['sensors', 0]]);

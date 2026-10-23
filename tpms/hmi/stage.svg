@@ -1,5 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 416" width="720" height="416">
-  <!-- Background of the tyre screen: a spotlit floor with perspective lines. -->
+  <!-- The tyre screen's floor: a spotlight with perspective lines, transparent
+       around it, over the HMI's own background (CommonBgImg, as Fuel Economy). -->
   <defs>
     <radialGradient id="spot" cx="0.5" cy="0.47" r="0.5">
       <stop offset="0" stop-color="#3a3a3e" stop-opacity="0.9"/>
@@ -12,12 +13,11 @@
       <stop offset="1" stop-color="#b0b0b8" stop-opacity="0"/>
     </linearGradient>
   </defs>
-  <rect width="720" height="416" fill="#0a0b0d"/>
   <ellipse cx="360" cy="195" rx="230" ry="200" fill="url(#spot)"/>
   <g stroke="url(#fade)" stroke-width="1">
     <path d="M360 -40 L140 416"/><path d="M360 -40 L250 416"/>
     <path d="M360 -40 L470 416"/><path d="M360 -40 L580 416"/>
     <path d="M200 110 L520 110"/><path d="M170 195 L550 195"/><path d="M140 290 L580 290"/>
   </g>
-  <ellipse cx="360" cy="195" rx="120" ry="175" fill="none" stroke="#8a8a92" stroke-opacity="0.12" stroke-width="1"/>
+  <circle cx="360" cy="195" r="165" fill="none" stroke="#8a8a92" stroke-opacity="0.12" stroke-width="1"/>
 </svg>

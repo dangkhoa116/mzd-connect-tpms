@@ -9,8 +9,9 @@ the loopback interface:
 
   GET /swap?a=fl&b=rr     swap what is shown at two positions
   GET /reset              back to the receiver's own positions
-  GET /map?m=rr,fr,rl,fl  a whole map at once (Cancel puts back the one a
-                          round of swaps started from)
+  GET /map?m=rr,fr,rl,fl  a whole map at once
+  GET /map.js?m=rr,fr,rl,fl&id=1
+                          save, then TPMS_MAP(1, true/false); Done on the HMI
   GET /cfg?low=2.5&high=-&temp=90&home=off&notify=on[&cp=warn&cpx=688&cpy=8]
                           the values the HMI warns at ("-" = the receiver's
                           own, which the THACO app sets on the box), and
@@ -187,8 +188,10 @@ local function read_data()
     return s
 end
 
--- A line from the screen: only plain printable text, one line, bounded, and
--- the file never past 16 kB (it is in /tmp, gone at power-off).
+-- A line from the screen: only plain printable text, one line, bounded. At
+-- 16 kB the file becomes hmi.log.1 and a new one starts, so the newest lines
+-- (what happened before a freeze) are always kept; /tmp, gone at power-off,
+-- and tpms-boot.sh copies both to flash.
 local function hmi_log(q)
     local m = (q:match("^m=([^&]*)") or ""):gsub("%%(%x%x)", function (h)
         return string.char(tonumber(h, 16))
@@ -196,7 +199,7 @@ local function hmi_log(q)
     local f = io.open(opt.log, "r")
     local size = f and f:seek("end") or 0
     if f then f:close() end
-    if size > 16384 then return 200, "full" end
+    if size > 16384 then os.rename(opt.log, opt.log .. ".1") end
     f = io.open(opt.log, "a")
     if not f then return 500, "cannot log" end
     local up = io.open("/proc/uptime", "r")
@@ -291,6 +294,9 @@ end
 local function handle(line)
     local path = line and line:match("^GET (%S+)")
     if not path then return 400, "bad request" end
+    -- cmdSend's image fallback appends this cache buster. Keep the strict
+    -- command validation below, but accept the same operation via an image.
+    path = path:gsub("[?&]_=%d+$", "")
     local base, query = path:match("^([^?]*)%??(.*)$")
     if base == "/data" or base == "/data.js" then
         local d = read_data()
@@ -313,15 +319,25 @@ local function handle(line)
     -- a whole map at once: Cancel on the screen puts back the one a round
     -- of swaps started from. It must name each tyre exactly once.
     local mq = path:match("^/map%?m=([%a,]+)$")
-    if mq then
+    local jsmap, id = query:match("^m=([%a,]+)&id=(%d+)$")
+    if mq or (base == "/map.js" and jsmap and id) then
+        if base == "/map.js" then mq = jsmap end
+        local function reply(code, body)
+            if base ~= "/map.js" then return code, body end
+            -- A fixed callback and digits-only id; never execute supplied JS.
+            -- The reply follows the atomic write, so the HMI can confirm a
+            -- save without waiting for the daemon's next map refresh.
+            return 200, 'if(typeof TPMS_MAP==="function"){TPMS_MAP(' .. id .. ',' ..
+                (code == 200 and "true" or "false") .. ');}\n', "application/javascript"
+        end
         local m, seen = {}, {}
         for w in mq:gmatch("[^,]+") do
-            if not VALID[w] or seen[w] then return 400, "bad map" end
+            if not VALID[w] or seen[w] then return reply(400, "bad map") end
             seen[w] = true
             m[#m + 1] = w
         end
-        if #m ~= 4 then return 400, "bad map" end
-        return write_map(m) and 200 or 500, table.concat(m, " ")
+        if #m ~= 4 then return reply(400, "bad map") end
+        return reply(write_map(m) and 200 or 500, table.concat(m, " "))
     end
     if path == "/reset" then
         return write_map({ "fl", "fr", "rl", "rr" }) and 200 or 500, "fl fr rl rr"

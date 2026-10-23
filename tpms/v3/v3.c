@@ -121,6 +121,13 @@
 #include <sys/time.h>
 #include <sys/uio.h>
 
+/* The car's glibc is 2.11. Toolchains on glibc 2.34+ bind dlsym to
+ * GLIBC_2.34, where libdl moved into libc, and the car's loader would refuse
+ * the library; the GLIBC_2.4 dlsym is still exported, so take that one. */
+#if defined(__arm__) && defined(__PIC__) && !defined(TPMS_V3_UNIT)
+__asm__(".symver dlsym,dlsym@GLIBC_2.4");
+#endif
+
 #define LOG_DIR      "/tmp/tpms"
 /* Everything this library writes goes to /tmp, which is RAM. Trip 14b
  * (10 Oct 2026) is why: on its second boot bds stood still for 86 s at the
@@ -317,6 +324,28 @@ static unsigned long relink_ms = 5000;  /* first look again after a drop */
 #define D_LOG_MAX   300              /* sighting lines in stay mode         */
 static unsigned relinks, d_logged;
 static int stall_leave;
+/* After a drop the box's address is still known, so the controller is asked
+ * to connect to it straight away: LE Create Connection runs the controller's
+ * own scan for that one address, 30 ms in every 60, where our rounds listen
+ * 15 ms in every 320 and then rest. Trips on 18-20 Oct 2026 lost the box for
+ * 50 s to minutes after each drop that way. A direct try that fails sends the
+ * next look back to scanning, in case the box came back under a new address. */
+static int have_addr, direct_try, direct_failed;
+static int conn_cancel_sent;         /* LE Create Connection Cancel is out */
+static uint64_t conn_cancel_ms;
+/* the connect timed out and the cancel waits for the controller to have
+ * room: a command of bds's still unanswered holds its command slot */
+static int conn_cancel_due;
+static uint64_t conn_cancel_due_ms;
+#define CANCEL_POLL_MS 200            /* how often a waiting cancel looks  */
+/* the same wait for our Disconnect: a drop of a link of ours used to go out
+ * at once, on top of a command of bds's that had not been answered yet */
+static int leave_due;
+static uint64_t leave_due_ms;
+/* The first rounds of every look come relink_ms apart, not gap_ms: about a
+ * minute of near-continuous looking before the long rests. */
+#define FAST_ROUNDS 6
+static unsigned fast_rounds = FAST_ROUNDS;
 static uint64_t stall_leave_ms, run_from;
 static unsigned char last_logged[2][9];
 static void relink(void);
@@ -554,17 +583,25 @@ static int log_bds_line(void)
     return 0;
 }
 
-static void emit_pkt(const char *tag, const unsigned char *p, unsigned n)
+/* bytes [hide_from, hide_to) are written as xx */
+static void emit_pkt_hiding(const char *tag, const unsigned char *p, unsigned n,
+                            unsigned hide_from, unsigned hide_to)
 {
     char buf[352];
     unsigned o = put_ts(buf, 0), i;
     o = put_str(buf, o, sizeof buf, tag);
     for (i = 0; i < n && o + 3 < sizeof buf; i++) {
         buf[o++] = ' ';
-        o = put_hex8(buf, o, sizeof buf, p[i]);
+        if (i >= hide_from && i < hide_to) { buf[o++] = 'x'; buf[o++] = 'x'; }
+        else o = put_hex8(buf, o, sizeof buf, p[i]);
     }
     buf[o++] = '\n';
     emit(buf, o);
+}
+
+static void emit_pkt(const char *tag, const unsigned char *p, unsigned n)
+{
+    emit_pkt_hiding(tag, p, n, 0, 0);
 }
 
 /* ------------------------------------------------------------- counters */
@@ -575,6 +612,17 @@ static unsigned long n_reports, n_frames, n_fifo_drop, n_ncp_rewrite, n_sensor_l
 static volatile int filt_fail;
 static int  bds_outstanding;
 static uint64_t last_bds_io, uart_open_ms, last_frame_ms, last_hb_ms;
+
+/* HCI_Disconnect (0x0406) is the one command both bds and we send. Its
+ * replies come back in the order the commands went out, so who is owed the
+ * next one is a queue, kept apart from st: a reply that comes after we
+ * stopped waiting for it is still ours, and must neither reach bds nor be
+ * counted as the answer to a command of bds's. */
+#define DISC_Q_MAX   8
+#define DISC_OURS_MS 30000            /* an answer this late is not coming */
+static unsigned char disc_q[DISC_Q_MAX];   /* 1 = ours, 0 = bds's */
+static uint64_t disc_q_ms[DISC_Q_MAX];
+static unsigned disc_q_n;
 
 static unsigned char rx_pkt[PKT_MAX];
 static unsigned rx_len, rx_need;
@@ -729,6 +777,33 @@ static int rx_invariant(void)
  * first, spend at most TXPOLL_MS on the whole command, and give up rather
  * than hold bds. Giving up aborts us, which is the safe outcome. Without
  * poll we do not write at all (bootstrap resolves it before we ever arm). */
+static void disc_pop(void)
+{
+    unsigned i;
+    if (!disc_q_n) return;
+    for (i = 1; i < disc_q_n; i++) { disc_q[i - 1] = disc_q[i]; disc_q_ms[i - 1] = disc_q_ms[i]; }
+    disc_q_n--;
+}
+
+static void disc_push(int ours)
+{
+    if (disc_q_n == DISC_Q_MAX) disc_pop();   /* the oldest is long answered */
+    disc_q[disc_q_n] = (unsigned char)(ours ? 1 : 0);
+    disc_q_ms[disc_q_n] = now_ms();
+    disc_q_n++;
+}
+
+/* Is the next Disconnect reply ours? One of ours that was never answered
+ * would otherwise take the reply to bds's next Disconnect, so after
+ * DISC_OURS_MS it is forgotten. */
+static int disc_next_is_ours(void)
+{
+    uint64_t now = now_ms();
+    while (disc_q_n && disc_q[0] && now - disc_q_ms[0] > DISC_OURS_MS)
+        disc_pop();
+    return disc_q_n && disc_q[0];
+}
+
 static int uart_send(const unsigned char *p, unsigned n)
 {
     unsigned done = 0;
@@ -752,6 +827,7 @@ static int uart_send(const unsigned char *p, unsigned n)
     }
     if (done != n) return 0;
     last_own_tx = now_ms();
+    if (n >= 3 && p[0] == 0x01 && p[1] == 0x06 && p[2] == 0x04) disc_push(1);
     return 1;
 }
 
@@ -1034,6 +1110,7 @@ static void log_report(const unsigned char *r, unsigned n)
         box_addr_type = r[1];
         box_rssi = rssi;
         box_found = 1;
+        have_addr = 1;
     }
 
     o = put_ts(buf, 0);
@@ -1318,7 +1395,10 @@ static void acl_in(const unsigned char *p, unsigned n)
 static int send_cmd(const unsigned char *c, unsigned n, uint16_t op, int status)
 {
     le_claim = 1;
-    emit_pkt("Q", c, n);
+    /* LE Create Connection carries the box's address (bytes 10-15, low byte
+     * first). Like the D lines, the log keeps only the vendor part. */
+    if (op == OP_LE_CREATE_CONN) emit_pkt_hiding("Q", c, n, 10, 13);
+    else                         emit_pkt("Q", c, n);
     if (!uart_send(c, n)) {
         inj_abort("our command could not be written in time");
         return 0;
@@ -1348,7 +1428,10 @@ static int send_connect(void)
     c[17] = 0x50; c[18] = 0x00;          /* conn interval min 100 ms */
     c[19] = 0x60; c[20] = 0x00;          /* max 120 ms: gentle on the */
     c[21] = 0x00; c[22] = 0x00;          /* phone's classic link      */
-    c[23] = 0xf4; c[24] = 0x01;          /* supervision timeout 5 s */
+    /* 20 s, not 5: the box sits at -80 to -100 dBm and shares the chip's
+     * air time with the phone, and every 5 s gap was a drop and a minute
+     * of searching. A box that is really gone is still caught by stall_ms. */
+    c[23] = 0xd0; c[24] = 0x07;          /* supervision timeout 20 s */
     c[25] = 0x00; c[26] = 0x00;
     c[27] = 0x00; c[28] = 0x00;
     emit_mark("connecting to the box");
@@ -1582,7 +1665,8 @@ static void step_done(const unsigned char *p, unsigned n)
                 emit_mark("TPMS V3 RESULT: scanning finished, the box was not seen");
             return;
         }
-        round_at = now_ms() + gap_ms;
+        round_at = now_ms() + (fast_rounds ? relink_ms : gap_ms);
+        if (fast_rounds) fast_rounds--;
         step = ST_SCAN_PARAMS;
         st = S_GAP;
         return;
@@ -1619,6 +1703,13 @@ static void inj_reply(const unsigned char *p, unsigned n)
 
     emit_pkt("A", p, n);
     if (st != S_WAITCC) return;
+    /* a late reply to an earlier command of ours (a Disconnect we stopped
+     * waiting for) is not the answer to the one we are waiting on now */
+    {
+        uint16_t op = is_status ? (n >= 7 ? (uint16_t)(p[5] | (p[6] << 8)) : 0)
+                                : (n >= 6 ? (uint16_t)(p[4] | (p[5] << 8)) : 0);
+        if (op != inj_op) return;
+    }
 
     status = is_status ? p[3] : (n >= 7 ? p[6] : 0xff);
     if (is_status != inj_expect_status) {
@@ -1699,14 +1790,22 @@ static void conn_complete(const unsigned char *p, unsigned n)
     if (n < 7) return;
     if (p[4] != 0x00) {
         emit_mark_u("connection failed, status ", p[4]);
-        /* the controller has given up on it by itself, so there is nothing
-         * of ours to cancel: in stay mode simply look again */
-        if (stay) { relink(); return; }
+        /* the controller has given up on it by itself (or took our cancel),
+         * so there is nothing of ours to cancel: in stay mode look again,
+         * by scanning if the address from before did not answer */
+        conn_cancel_sent = conn_cancel_due = 0;
+        if (stay) {
+            if (direct_try) direct_failed = 1;
+            relink();
+            return;
+        }
         inj_abort("the box did not accept a connection");
         return;
     }
     our_handle = (int)((unsigned)(p[5] | (p[6] << 8)) & 0x0FFF);
     conn_made = 1;
+    conn_cancel_sent = conn_cancel_due = 0;
+    direct_try = direct_failed = 0;
     emit_mark_u("connected, handle ", (unsigned long)our_handle);
     emit_hb("up");
     if (stop_after == 2) {
@@ -1739,6 +1838,40 @@ static int inj_armed(uint64_t now)
     if (n_evt + n_acl + n_sco < MIN_PACKETS) return 0;
     if (!rx_invariant()) return 0;
     return 1;
+}
+
+/* May a command of ours that cannot wait for full arming (the connect
+ * cancel, the drop of a link of ours) go now? Only the parts of arming about
+ * the wire itself: the controller's command slot (a command of bds's still
+ * unanswered holds it), our own spacing, and no packet half way through in
+ * either direction. */
+static int room_on_wire(uint64_t now)
+{
+    if (filt_fail || tx_lost || the_uart < 0) return 0;
+    if (bds_outstanding != 0) return 0;
+    if (last_own_tx && now - last_own_tx < OWN_GAP_MS) return 0;
+    if (out_len() != 0 || rx_len != 0 || tx_len != 0) return 0;
+    return 1;
+}
+
+/* A link of ours is dropped without waiting for full arming, but not over a
+ * command of bds's: the Disconnect waits for room on the wire like the
+ * connect cancel does, and gives up the same way if the room never comes. */
+static void leave_send(uint64_t now)
+{
+    if (room_on_wire(now)) {
+        leave_due = 0;
+        inj_send_step(now);
+        return;
+    }
+    if (!leave_due) {
+        leave_due = 1;
+        leave_due_ms = now;
+        emit_mark("the drop waits for bds's command to be answered");
+        return;
+    }
+    if (now - leave_due_ms > CONN_TIMEOUT)
+        inj_abort("the controller never had room for our disconnect");
 }
 
 /* Proof of life for the car-side watchdog (tpms-v3.sh). The wrapper's
@@ -1863,11 +1996,57 @@ static void inj_tick(void)
     pulse_tick(now, inj_armed(now));
 
     if (st == S_WAITCC) {
-        if (now - inj_sent_ms > CC_TIMEOUT) inj_abort("no reply to our command");
+        if (now - inj_sent_ms > CC_TIMEOUT) {
+            /* Trip of 20 Oct 2026: the drop of a silent link got no reply,
+             * the run aborted and TPMS was gone until bds restarted. The
+             * link may well be closing; give the chip the same time as any
+             * drop of ours to say so, then look again. */
+            if (stay && stall_leave && step == ST_LEAVE) {
+                emit_mark("no reply to our disconnect - waiting for the link "
+                          "to close");
+                stall_leave_ms = now;
+                st = S_RUN;
+                return;
+            }
+            inj_abort("no reply to our command");
+        }
         return;
     }
     if (st == S_WAITCONN) {
-        if (now - inj_sent_ms > CONN_TIMEOUT) inj_abort("the box never connected");
+        if (stay && conn_cancel_sent) {
+            if (now - conn_cancel_ms > CC_TIMEOUT)
+                inj_abort("the chip never answered our connect cancel");
+            return;
+        }
+        if (now - inj_sent_ms > CONN_TIMEOUT) {
+            /* stay mode: the box is out of reach for now, not gone for the
+             * whole drive - cancel, and Connection Complete (status 0x02)
+             * brings us back to looking. The cancel is a command like any
+             * other: it waits until the controller has room for it. */
+            if (stay) {
+                static const unsigned char cancel[] = { 0x01, 0x0E, 0x20, 0x00 };
+                if (!conn_cancel_due) {
+                    conn_cancel_due = 1;
+                    conn_cancel_due_ms = now;
+                    emit_mark("the box did not answer the connect - cancelling it");
+                }
+                if (room_on_wire(now)) {
+                    if (uart_send(cancel, sizeof cancel)) {
+                        conn_cancel_due = 0;
+                        conn_cancel_sent = 1;
+                        conn_cancel_ms = now;
+                        emit_mark("connect cancel sent");
+                    } else {
+                        inj_abort("the connect cancel could not be sent");
+                    }
+                    return;
+                }
+                if (now - conn_cancel_due_ms > CONN_TIMEOUT)
+                    inj_abort("the controller never had room for our connect cancel");
+                return;
+            }
+            inj_abort("the box never connected");
+        }
         return;
     }
     if (st == S_WAITATT) {
@@ -1877,6 +2056,8 @@ static void inj_tick(void)
     if (st == S_RUN) {
         if (now - last_hb_ms >= HB_MS) emit_hb(n_frames ? "up" : "connect");
         if (stay && stall_leave) {
+            /* the link closed while we were not looking for it */
+            if (our_handle < 0) { relink(); return; }
             if (now - stall_leave_ms > CONN_TIMEOUT)
                 inj_abort("the chip never confirmed our disconnect");
             return;
@@ -1890,14 +2071,15 @@ static void inj_tick(void)
             stall_leave_ms = now;
             step = ST_LEAVE;
             st = S_SHADOW;
-            inj_send_step(now);
+            leave_send(now);
             return;
         }
         if (run_ms && now >= run_until) {   /* run_ms 0 = stay up for good */
             emit_mark_u("run finished, frames read ", n_frames);
             step = ST_LEAVE;
             st = S_SHADOW;
-            if (inj_armed(now) || our_handle >= 0) inj_send_step(now);
+            if (our_handle >= 0) leave_send(now);
+            else if (inj_armed(now)) inj_send_step(now);
         }
         return;
     }
@@ -1921,8 +2103,17 @@ static void inj_tick(void)
         return;
     }
     /* S_SHADOW: a step is pending */
-    if (step >= ST_CONNECT && our_handle >= 0) { /* leaving: do not wait */
-        inj_send_step(now);
+    if (leave_due && our_handle < 0) {
+        /* the link closed by itself while our drop waited for room: there
+         * is nothing left to drop. A silent link is looked for again; the
+         * end of a run ends as if the drop had been answered */
+        leave_due = 0;
+        if (stall_leave) relink();
+        else step_done(0, 0);
+        return;
+    }
+    if (step >= ST_CONNECT && our_handle >= 0) { /* leaving: room only */
+        leave_send(now);
         return;
     }
     if (!inj_armed(now)) return;
@@ -1936,7 +2127,11 @@ static int inj_deadline(void)
     if (st == S_DONE || st == S_FAIL) return -1;
     now = now_ms();
     if (st == S_WAITCC)        t = inj_sent_ms + CC_TIMEOUT;
-    else if (st == S_WAITCONN) t = inj_sent_ms + CONN_TIMEOUT;
+    else if (st == S_WAITCONN) {
+        if (conn_cancel_sent)     t = conn_cancel_ms + CC_TIMEOUT;
+        else if (conn_cancel_due) t = now + CANCEL_POLL_MS;
+        else                      t = inj_sent_ms + CONN_TIMEOUT;
+    }
     else if (st == S_WAITATT)  t = att_sent_ms + ATT_TIMEOUT;
     else if (st == S_RUN) {
         uint64_t hb = last_hb_ms + HB_MS;
@@ -1945,6 +2140,8 @@ static int inj_deadline(void)
     else if (st == S_GAP) {
         if (att_step == A_PAUSE) t = att_pause_until;
         else t = scan_on ? scan_until : round_at;
+    } else if (leave_due) {                      /* S_SHADOW: drop waits */
+        t = now + CANCEL_POLL_MS;
     } else {                                     /* S_SHADOW: waiting to arm */
         uint64_t t1 = uart_open_ms + arm_ms;
         uint64_t t2 = last_bds_io + quiet_ms;
@@ -1963,9 +2160,10 @@ static int claims_opcode(uint16_t op)
 {
     if (!le_claim) return 0;
     /* every LE opcode is ours: nothing on this car sends one. HCI_Disconnect
-     * is shared with bds, so it is claimed only while we are waiting for
-     * our own disconnect to be acknowledged. */
+     * is shared with bds, so its reply is claimed only when the queue says
+     * the next one answers a disconnect of ours. */
     if (op >= 0x2000 && op <= 0x20FF) return 1;
+    if (op == OP_DISCONNECT) return disc_next_is_ours();
     return st == S_WAITCC && op == inj_op;
 }
 
@@ -1980,16 +2178,43 @@ static void relink(void)
         emit_mark("TPMS V3 RESULT: the link kept dropping - standing down");
         return;
     }
-    stall_leave = 0;
-    box_found = 0;
+    stall_leave = leave_due = 0;
+    conn_cancel_sent = conn_cancel_due = 0;
     ffe1_val = ffe1_cccd = 0;
     att_step = A_CHARS;
     inj_round = 0;
-    step = ST_SCAN_PARAMS;
+    fast_rounds = FAST_ROUNDS;
     st = S_GAP;
     round_at = now_ms() + relink_ms;
     emit_mark_u("looking for the box again, time ", (unsigned long)relinks);
-    emit_hb("scan");
+    if (have_addr && !direct_failed) {
+        direct_try = 1;
+        box_found = 1;                   /* the address from before */
+        step = ST_CONNECT;
+        emit_mark("connecting straight to the address it had");
+        emit_hb("connect");
+    } else {
+        direct_try = direct_failed = 0;
+        box_found = 0;
+        step = ST_SCAN_PARAMS;
+        emit_hb("scan");
+    }
+}
+
+/* why the link went, from Disconnection Complete: the trips up to 20 Oct
+ * 2026 could not tell a box out of reach from a box that hung up */
+static void say_drop_reason(unsigned r)
+{
+    emit_mark_u("disconnect reason ", r);
+    if (r == 0x08)
+        emit_mark("0x08 supervision timeout: the box went out of reach or "
+                  "stopped answering");
+    else if (r == 0x13)
+        emit_mark("0x13: the box ended the link itself");
+    else if (r == 0x16)
+        emit_mark("0x16: the link was ended from this side");
+    else if (r == 0x3E)
+        emit_mark("0x3E: the link was never fully made");
 }
 
 static int rx_is_ours(const unsigned char *p, unsigned n)
@@ -2039,7 +2264,16 @@ static void rx_complete(void)
     default: break;
     }
 
-    if (rx_is_ours(p, n)) {
+    {
+        int ours = rx_is_ours(p, n);
+        /* a Disconnect reply has been read, whoever it was for */
+        if (p[0] == 0x04 &&
+            ((p[1] == 0x0F && n >= 7 && (uint16_t)(p[5] | (p[6] << 8)) == OP_DISCONNECT) ||
+             (p[1] == 0x0E && n >= 6 && (uint16_t)(p[4] | (p[5] << 8)) == OP_DISCONNECT)))
+            disc_pop();
+        if (!ours) goto not_ours;
+    }
+    {
         n_swallowed += n;
         if (p[0] == 0x02) {
             acl_in(p, n);
@@ -2060,10 +2294,15 @@ static void rx_complete(void)
             emit_pkt("# an LE event we did not ask for:", p, n < 4 ? n : 4);
         } else if (p[1] == 0x05) {
             emit_mark("the link to the box is down");
+            if (n >= 7) say_drop_reason(p[6]);
             our_handle = -1;
             l2_len = l2_want = 0;
             emit_hb("absent");
-            if (stay && (st == S_RUN || st == S_WAITATT || st == S_GAP))
+            /* also while the status of our own drop is still owed: the link
+             * is gone either way, and the status, when it comes, is taken
+             * by the Disconnect queue */
+            if (stay && (st == S_RUN || st == S_WAITATT || st == S_GAP ||
+                         (st == S_WAITCC && stall_leave && step == ST_LEAVE)))
                 relink();
         } else {
             inj_reply(p, n);
@@ -2071,6 +2310,7 @@ static void rx_complete(void)
         rx_len = 0; rx_need = 0;
         return;
     }
+not_ours:
 
     /* a credit event may mention our link next to bds's: take ours out */
     if (p[0] == 0x04 && p[1] == 0x13 && rewrite_ncp(p, &n)) {
@@ -2228,6 +2468,7 @@ static void tx_byte(unsigned char b)
             unsigned op = (unsigned)(tx_pkt[1] | (tx_pkt[2] << 8));
             n_cmd_bds++;
             bds_outstanding++;
+            if (op == OP_DISCONNECT) disc_push(0);
             if (log_bds_line()) {
                 o = put_str(buf, o, sizeof buf, "H cmd ");
                 o = put_hex16(buf, o, sizeof buf, op);
@@ -2436,6 +2677,7 @@ int open(const char *path, int flags, ...)
     if (fd >= 0 && path_is_uart(path) && uart_add(fd) && ready) {
         if (the_uart < 0) {
             the_uart = fd;
+            disc_q_n = 0;
             uart_open_ms = now_ms();
             last_bds_io = uart_open_ms;
             emit_mark("uart open (filtering this fd)");

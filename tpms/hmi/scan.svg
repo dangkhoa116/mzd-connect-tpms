@@ -1,9 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300" width="300" height="300">
-  <!-- Rotating ring while waiting for the TPMS box: a bright head, fading tail. -->
-  <g fill="none" stroke-linecap="round" stroke-width="3">
-    <circle cx="150" cy="150" r="140" stroke="#dfe7ee" stroke-opacity="0.08"/>
-    <path d="M150 10 A140 140 0 0 1 290 150" stroke="#dfe7ee" stroke-opacity="0.15"/>
-    <path d="M254 56 A140 140 0 0 1 290 150" stroke="#dfe7ee" stroke-opacity="0.35"/>
-    <path d="M283 111 A140 140 0 0 1 290 150" stroke="#ffffff" stroke-opacity="0.9"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 340" width="340" height="340">
+  <!-- Rotating ring while waiting for the TPMS box: a bright head, fading tail.
+       r 165 about the car's centre: clear of the car (300 long) on every side,
+       so the head is never behind it. The track is the stage's own circle. -->
+  <g fill="none" stroke-linecap="round">
+    <path d="M170 5 A165 165 0 0 1 335 170" stroke="#dfe7ee" stroke-opacity="0.22" stroke-width="3"/>
+    <path d="M287 53 A165 165 0 0 1 335 170" stroke="#dfe7ee" stroke-opacity="0.45" stroke-width="3"/>
+    <path d="M324 113 A165 165 0 0 1 335 170" stroke="#ffffff" stroke-opacity="0.18" stroke-width="10"/>
+    <path d="M324 113 A165 165 0 0 1 335 170" stroke="#ffffff" stroke-opacity="1" stroke-width="3.5"/>
   </g>
 </svg>

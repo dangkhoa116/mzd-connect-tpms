@@ -105,7 +105,7 @@ ck "no preload when the counter is unwritable" "grep -q 'pre=none' $D/starts.txt
 rmdir /data_persist/tpms/v3.count
 
 echo "== a third start right after the second stops preloading"
-rm -f $D/starts.txt /data_persist/tpms/v3.count /data_persist/tpms/v3.when
+rm -f $D/starts.txt /data_persist/tpms/v3.count /tmp/tpms/v3.when /data_persist/tpms/v3.when
 rm -rf /tmp/tpms; mkdir -p /tmp/tpms
 T=1000
 for i in 1 2 3 4; do
@@ -117,8 +117,20 @@ ck "the third fast start runs stock" "[ \$(grep -c 'pre=none' $D/starts.txt) = 2
 ck "the counter is parked out of range" "[ \"\$(cat /data_persist/tpms/v3.count)\" = 100 ]"
 ck "the reason is written down" "grep -q '^# wrapper: restarted' /tmp/tpms/v3.log"
 
+echo "== a new boot does not look like a fast restart"
+rm -f $D/starts.txt /data_persist/tpms/v3.count /tmp/tpms/v3.when
+TPMS_NOW=1000 TPMS_WD1=9999 /jci/bds/bds
+TPMS_NOW=1010 TPMS_WD1=9999 /jci/bds/bds
+# Simulate /tmp being cleared at power-down. A marker left by the old
+# wrapper on flash must not make the next boot disable the preload either.
+rm -f /tmp/tpms/v3.when
+echo 1000 > /data_persist/tpms/v3.when
+TPMS_NOW=1020 TPMS_WD1=9999 /jci/bds/bds
+ck "the first start of the next boot still preloads" "[ \$(grep -c 'pre=/jci/bds/libtpms-v3.so' $D/starts.txt) = 3 ]"
+ck "the trial counter still bounds starts across boots" "[ \"\$(cat /data_persist/tpms/v3.count)\" = 3 ]"
+
 echo "== the watchdog takes the preload away from a wedged bds"
-rm -f $D/starts.txt $D/wcenv.txt /data_persist/tpms/v3.count /data_persist/tpms/v3.when
+rm -f $D/starts.txt $D/wcenv.txt /data_persist/tpms/v3.count /tmp/tpms/v3.when /data_persist/tpms/v3.when
 : > /tmp/tpms/v3.log
 echo "0.1 comm bds.real" >> /tmp/tpms/v3.log
 TPMS_NOW=500 TPMS_WD1=1 TPMS_WD2=1 /jci/bds/bds
@@ -128,7 +140,7 @@ ck "the watchdog says why" "grep -q '^# watchdog: no sign of life' /tmp/tpms/v3.
 ck "the watchdog never inherited the preload" "! grep -q 'pre=/jci/bds/libtpms-v3.so' $D/wcenv.txt"
 
 echo "== a library that is still working is left alone"
-rm -f $D/starts.txt /data_persist/tpms/v3.count /data_persist/tpms/v3.when
+rm -f $D/starts.txt /data_persist/tpms/v3.count /tmp/tpms/v3.when /data_persist/tpms/v3.when
 : > /tmp/tpms/v3.log
 echo "0.1 comm bds.real" >> /tmp/tpms/v3.log
 TPMS_NOW=500 TPMS_WD1=1 TPMS_WD2=3 /jci/bds/bds
@@ -137,7 +149,7 @@ sleep 6
 ck "a log that keeps growing keeps the preload" "[ \"\$(cat /data_persist/tpms/v3.count)\" = 1 ]"
 
 echo "== our own abort stands the watchdog down"
-rm -f $D/starts.txt /data_persist/tpms/v3.count /data_persist/tpms/v3.when
+rm -f $D/starts.txt /data_persist/tpms/v3.count /tmp/tpms/v3.when /data_persist/tpms/v3.when
 rm -f /tmp/tpms/v3.pulse
 : > /tmp/tpms/v3.log
 echo "0.1 comm bds.real" >> /tmp/tpms/v3.log
@@ -148,7 +160,7 @@ ck "an abort is not mistaken for a wedged bds" \
    "[ \"\$(cat /data_persist/tpms/v3.count)\" = 1 ]"
 
 echo "== a finished run is left alone"
-rm -f $D/starts.txt /data_persist/tpms/v3.count /data_persist/tpms/v3.when
+rm -f $D/starts.txt /data_persist/tpms/v3.count /tmp/tpms/v3.when /data_persist/tpms/v3.when
 rm -f /tmp/tpms/v3.pulse
 : > /tmp/tpms/v3.log
 echo "0.1 comm bds.real" >> /tmp/tpms/v3.log
@@ -161,7 +173,7 @@ ck "a RESULT line stops the watchdog from acting" "[ \"\$(cat /data_persist/tpms
 # that same moment. After a RESULT the watchdog watches the pulse, which
 # the library keeps rewriting only while bds keeps calling into it.
 echo "== after the run, a bds that stopped calling in is caught"
-rm -f $D/starts.txt /data_persist/tpms/v3.count /data_persist/tpms/v3.when
+rm -f $D/starts.txt /data_persist/tpms/v3.count /tmp/tpms/v3.when /data_persist/tpms/v3.when
 : > /tmp/tpms/v3.log
 echo "0.1 comm bds.real" >> /tmp/tpms/v3.log
 echo "88.3 # TPMS V3 RESULT: LE HOST SUPPORT ACCEPTED with the BLE pack (one exchange, stopped)" >> /tmp/tpms/v3.log
@@ -172,7 +184,7 @@ ck "a still pulse after the run disables the preload" "[ \"\$(cat /data_persist/
 ck "the watchdog says it was after the run" "grep -q '^# watchdog: bds stopped calling in after the run' /tmp/tpms/v3.log"
 
 echo "== after the run, a pulse that keeps moving is left alone"
-rm -f $D/starts.txt /data_persist/tpms/v3.count /data_persist/tpms/v3.when
+rm -f $D/starts.txt /data_persist/tpms/v3.count /tmp/tpms/v3.when /data_persist/tpms/v3.when
 : > /tmp/tpms/v3.log
 echo "0.1 comm bds.real" >> /tmp/tpms/v3.log
 echo "88.3 # TPMS V3 RESULT: LE HOST SUPPORT ACCEPTED with the BLE pack (one exchange, stopped)" >> /tmp/tpms/v3.log
@@ -187,7 +199,7 @@ rm -f /data_persist/tpms/v3.count                # ends that watchdog's watch
 sleep 2
 
 echo "== after the run, a filter in pass-through is left alone"
-rm -f $D/starts.txt /data_persist/tpms/v3.count /data_persist/tpms/v3.when
+rm -f $D/starts.txt /data_persist/tpms/v3.count /tmp/tpms/v3.when /data_persist/tpms/v3.when
 : > /tmp/tpms/v3.log
 echo "0.1 comm bds.real" >> /tmp/tpms/v3.log
 echo "50.0 # FILTER STOPPED, pass-through from here: read loop ran away" >> /tmp/tpms/v3.log
@@ -202,7 +214,7 @@ sleep 2
 # Trip 14b: the library writes only to /tmp now, and the wrapper's keeper
 # - a process of its own, never bds - copies it to flash every TPMS_KEEP s
 echo "== the keeper saves the live log to flash, from outside bds"
-rm -f $D/starts.txt /data_persist/tpms/v3.count /data_persist/tpms/v3.when
+rm -f $D/starts.txt /data_persist/tpms/v3.count /tmp/tpms/v3.when /data_persist/tpms/v3.when
 rm -f /data_persist/tpms/v3.log /data_persist/tpms/v3.pulse /tmp/tpms/v3.pulse
 mkdir -p /tmp/tpms
 printf '0.1 comm bds.real\n1.0 # TPMS V3 RESULT: TYRE DATA READ FROM THE BOX\n' > /tmp/tpms/v3.log
@@ -222,7 +234,7 @@ sleep 3
 ck "the keeper stops once the counter is gone" "! grep -q 'after off' /data_persist/tpms/v3.log"
 kill $HOLD 2>/dev/null; wait $HOLD 2>/dev/null
 echo "== the keeper stops when its bds is gone"
-rm -f /data_persist/tpms/v3.count /data_persist/tpms/v3.when /data_persist/tpms/v3.log
+rm -f /data_persist/tpms/v3.count /tmp/tpms/v3.when /data_persist/tpms/v3.when /data_persist/tpms/v3.log
 printf '0.1 comm bds.real\n' > /tmp/tpms/v3.log
 DRY_HOLD=2 TPMS_NOW=500 TPMS_WD1=9999 TPMS_KEEP=1 /jci/bds/bds
 sleep 3
@@ -245,7 +257,7 @@ ck "mode marker removed" "[ ! -e /data_persist/tpms/v3.mode ]"
 ck "backup folder removed" "[ ! -d $D/stick/tpms-v3-backup ]"
 ck "report saved" "ls $D/stick/tpms-v3-*/report.txt > /dev/null 2>&1"
 ck "the log was taken off the car" "[ ! -e /data_persist/tpms/v3.log ]"
-ck "the restart marker is gone" "[ ! -e /data_persist/tpms/v3.when ]"
+ck "the restart marker is gone" "[ ! -e /tmp/tpms/v3.when ] && [ ! -e /data_persist/tpms/v3.when ]"
 ck "status is stock again" "$SH $D/stick/tpms-v3.sh | grep -q 'state : stock'"
 
 echo "== the cautious modes each set their own marker"

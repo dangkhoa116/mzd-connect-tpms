@@ -14,6 +14,8 @@
     font-size: 40px; line-height: 62px; white-space: nowrap; overflow: hidden;
 }
 .tpmsTitle.tpmsShow, .tpmsView.tpmsShow, .tpmsPanel.tpmsShow, .tpmsHome.tpmsShow, .tpmsBack.tpmsShow { display: block; }
+/* under an open Settings, which covers it: not drawn at all (tpms.js nat.covered) */
+.tpmsView.tpmsShow.tpmsUnder { display: none; }
 
 /* ---- Back arc for a screen opened from Home (which has none): the stock
  * LeftBtnCtrl box, under the view's left edge; tpms.js sets the image */
@@ -40,22 +42,28 @@
     -o-animation: tpmsCarIn 0.6s ease-out both; animation: tpmsCarIn 0.6s ease-out both;
 }
 
+/* the stock background behind the floor, lined up with the screen's (the
+ * smoke runs on under the Back arc, as on Fuel Economy) */
+.tpmsView .tpmsViewBg { left: -80px; top: -64px; }
+
 /* scanning ring, while waiting for the box. When the data comes it finishes
  * the turn it is on and fades over that turn's last 0.3 s (tpms.js scanTo),
- * so it never stops at a random angle. 2.4 s = SCAN_MS in tpms.js. */
+ * so it never stops at a random angle. 2.4 s = SCAN_MS in tpms.js. r 165
+ * about the car's centre (360,195), on the floor's circle (stage.svg): at
+ * r 140, the car's own length, its head was hidden behind the car and the
+ * status line for half of every turn. */
 .tpmsScan {
-    position: absolute; left: 210px; top: 45px; width: 300px; height: 300px; display: none;
+    position: absolute; left: 190px; top: 25px; width: 340px; height: 340px; display: none;
     -o-animation: tpmsSpin 2.4s linear infinite; animation: tpmsSpin 2.4s linear infinite;
 }
 .tpmsScan.tpmsScanOn { display: block; }
 .tpmsScan.tpmsScanFade { opacity: 0; -o-transition: opacity 0.3s linear; transition: opacity 0.3s linear; }
 
-/* wheel glows, behind the car */
+/* Static bitmap glows: no continuous scaling on the car's CPU. */
 .tpmsGlow {
     position: absolute; width: 124px; height: 124px;
     background: url(glow.png) no-repeat 0 0; background-size: 124px 124px;
-    -o-animation: tpmsBreath 3.2s ease-in-out 0.6s infinite alternate both;
-    animation: tpmsBreath 3.2s ease-in-out 0.6s infinite alternate both;
+    opacity: 0.65;
 }
 .tpmsGlow_fl { left: 241px; top: 49px; }
 .tpmsGlow_fr { left: 355px; top: 49px; }
@@ -63,15 +71,21 @@
 .tpmsGlow_rr { left: 355px; top: 218px; }
 .tpmsGlow.tpmsBad {
     background-image: url(glow-bad.png);
-    -o-animation: tpmsAlarm 0.8s ease-in-out infinite alternate both;
-    animation: tpmsAlarm 0.8s ease-in-out infinite alternate both;
+    opacity: 0.9;
+}
+/* Reuse common.css's fade, used by Mazda's Wink and status bar. Reversing
+ * its 1.5 s fade gives a slow 3 s cycle on this bitmap alone. Text stays
+ * steady; hidden/covered screens have no warning animation. */
+.tpmsView.tpmsShow:not(.tpmsUnder) .tpmsGlow.tpmsBad:not(.tpmsOff) {
+    -o-animation: opacFullToZero 1.5s linear infinite alternate;
+    animation: opacFullToZero 1.5s linear infinite alternate;
 }
 .tpmsGlow.tpmsOff { opacity: 0.1; -o-animation: none; animation: none; }
 /* on the x-ray skin every wheel carries a soft silver ring (measured to its
  * render), so the four tyres read instantly; the alarm glow takes over red */
 .tpmsXr .tpmsGlow.tpmsOff { opacity: 0.34; }
 /* A tyre with a problem lights up amber over its whole outline (measured on
- * each render: VIEWS[view].tyre in tpms.js), pulsing with the glow behind it.
+ * each render: VIEWS[view].tyre in tpms.js), over the static glow behind it.
  * X-RAY ONLY, and back to x-ray only since 9 Oct 2026: it needs the dark
  * tyre underneath to read. The simple car stopped drawing its tyres that day
  * (a real car shows paint from above, not rubber), and amber at 0.62 over red
@@ -79,11 +93,13 @@
  * skin uses the bright wheel spot below instead, which does stand out on
  * paint. Each skin gets the marker its own picture can carry. */
 .tpmsTyre { position: absolute; display: none; }
+/* Steady, with a plain 2px edge: it used to pulse with a 12px blurred
+ * box-shadow, four times over, and the car's Presto (no GPU, a 2012
+ * Cortex-A9) recomputed that blur every frame - with an alarm on all tyres
+ * the screen stalled (17 Oct 2026). The glow behind is also static. */
 .tpmsXr .tpmsTyre.tpmsBad {
     display: block; background: rgba(255, 168, 0, 0.62);
-    box-shadow: 0 0 12px 4px rgba(255, 150, 0, 0.75);
-    -o-animation: tpmsTyreGlow 0.8s ease-in-out infinite alternate both;
-    animation: tpmsTyreGlow 0.8s ease-in-out infinite alternate both;
+    border: 2px solid rgba(255, 196, 64, 0.95); margin: -2px 0 0 -2px;
 }
 .tpmsXr .tpmsWheel.tpmsBad { background: none; -o-animation: none; animation: none; }
 
@@ -96,8 +112,7 @@
 /* A tyre with a problem turns red on the car itself. This is the simple
  * skin's marker; the x-ray skin lights the whole tyre instead and switches
  * this one off above (higher specificity, so source order does not matter). */
-.tpmsWheel.tpmsBad { background: url(glow-bad.png) no-repeat 50% 50%; background-size: 26px 56px;
-    -o-animation: tpmsAlarm 0.8s ease-in-out infinite alternate both; animation: tpmsAlarm 0.8s ease-in-out infinite alternate both; }
+.tpmsWheel.tpmsBad { background: url(glow-bad.png) no-repeat 50% 50%; background-size: 26px 56px; }
 
 /* lines from each wheel to its panel, drawn out when the screen opens */
 .tpmsLine {
@@ -151,32 +166,37 @@
 .tpmsOff .tpmsBar i { background: #333; }
 
 .tpmsStatus {
-    /* Top of the screen, full width: in Vietnamese the centered text met the
-     * "Cảnh báo" button in the old bottom spot (and the longer states like
-     * "Mất kết nối…" even more); up here nothing can cover it. */
-    position: absolute; left: 0; width: 720px; top: 8px; text-align: center;
+    /* Bottom of the screen, under the scanning ring, full width (owner,
+     * 17 Oct 2026: at the top it covered the ring). The buttons that once
+     * met it there live in the stock bar now, which covers it while up.
+     * It goes to the top (tpmsStatusUp) while the Cancel / Reset / Done row
+     * or the fallback's own buttons are down here. No height of its own:
+     * only what it shows takes taps, not a strip across the rear tyres'
+     * cells (Opera 12 has no pointer-events for HTML). */
+    position: absolute; left: 0; width: 720px; top: 371px; height: 0; overflow: visible; text-align: center;
     font-size: 20px; line-height: 30px; color: #8a8a8a;
     /* above the tyre cells: their slide-in animation lifts them over a
      * later sibling in Opera, and the picked cell's red frame covered the
      * rotation hint (13 Oct 2026, on the car). Under the panel (6). */
     z-index: 5;
 }
+/* no car, tyres or panels until the saved skin/view/language are known
+ * (tpms.js prefsKnown); the car rises in when they are */
+.tpmsPrefWait .tpmsCar, .tpmsPrefWait .tpmsGlow, .tpmsPrefWait .tpmsTyre, .tpmsPrefWait .tpmsWheel,
+.tpmsPrefWait .tpmsLine, .tpmsPrefWait .tpmsCell { display: none; }
 .tpmsStatusOff { color: #e0a020; }
 .tpmsStatusPick { color: #fff; }
-/* the rotation hint: its own dark pill, readable over a red frame */
-.tpmsHint {
-    display: inline-block; padding: 0 16px; border: 1px solid #555; border-radius: 16px;
-    background: rgba(10, 10, 10, 0.9);
-}
-/* Connection states as the car shows a state: the status bar's Bluetooth
+.tpmsStatusUp { top: 8px; }
+/* States and guidance share the stock tooltip frame and Tipperary.
+ * Connection states use the status bar's Bluetooth
  * icon (37x29) and plain Tipperary, white, with the time in the lists'
  * secondary grey (#c8c8c8); grey (#929497, the stock disabled colour) while
  * waiting, amber when the link is lost, in the stock tooltip balloon
  * (tpms.js statusChip). */
 .tpmsChip {
     /* the tooltip balloon's frame (pieces set by tpms.js statusBalloon,
-     * 52px high; its glow is the outer 9px), lifted to the top of the view
-     * (which clips), clear of the car */
+     * 52px high; its glow is the outer 9px), lifted 8px onto its line:
+     * under the ring and clear of the view's bottom edge (which clips) */
     display: inline-block; position: relative; top: -8px; height: 52px; padding: 0 24px;
     background-repeat: no-repeat;
     color: #fff; font-family: "Tipperary", Arial, Helvetica, sans-serif;
@@ -324,8 +344,10 @@
 }
 
 /* picking tyres to swap */
-.tpmsPickable { outline: 1px dashed #666; }
+.tpmsPickable { outline: 1px solid #444; }
 .tpmsPicked { outline: 2px solid #e33; background: rgba(230, 50, 50, 0.12); }
+.tpmsCell.tpmsFocus { outline: 2px solid #c00; background: rgba(160, 0, 0, 0.12); }
+.tpmsPickMark { width: 25px; height: 24px; vertical-align: middle; margin-right: 8px; }
 
 
 /* ---- keyframes (Opera 12 reads the -o- ones) */
@@ -337,12 +359,6 @@
 @keyframes tpmsFromRight { from { opacity: 0; transform: translate(40px, 0); } to { opacity: 1; transform: none; } }
 @-o-keyframes tpmsLineIn { from { -o-transform: scale(0, 1); } to { -o-transform: scale(1, 1); } }
 @keyframes tpmsLineIn { from { transform: scale(0, 1); } to { transform: scale(1, 1); } }
-@-o-keyframes tpmsBreath { from { opacity: 0.45; -o-transform: scale(0.9); } to { opacity: 1; -o-transform: scale(1.05); } }
-@keyframes tpmsBreath { from { opacity: 0.45; transform: scale(0.9); } to { opacity: 1; transform: scale(1.05); } }
-@-o-keyframes tpmsAlarm { from { opacity: 0.5; -o-transform: scale(0.85); } to { opacity: 1; -o-transform: scale(1.2); } }
-@keyframes tpmsAlarm { from { opacity: 0.5; transform: scale(0.85); } to { opacity: 1; transform: scale(1.2); } }
-@-o-keyframes tpmsTyreGlow { from { opacity: 0.35; } to { opacity: 1; } }
-@keyframes tpmsTyreGlow { from { opacity: 0.35; } to { opacity: 1; } }
 @-o-keyframes tpmsSpin { from { -o-transform: rotate(0deg); } to { -o-transform: rotate(360deg); } }
 @keyframes tpmsSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 @-o-keyframes tpmsFlash { 0% { color: #ffffff; -o-transform: scale(1.1); } 100% { -o-transform: scale(1); } }
@@ -459,11 +475,23 @@
  * the stock one. */
 .tpmsNat { position: absolute; left: 0; top: 64px; width: 800px; height: 416px; overflow: hidden; z-index: 10005; }
 .tpmsNat .tpmsNatBg { top: -64px; }
+/* while tpms.js builds it: Presto paints mid-script (natOpen) */
+.tpmsNat.tpmsNatBuild { opacity: 0; }
 .tpmsNat .CommonRightChrome, .tpmsNat .LeftBtnCtrl, .tpmsNat .TemplateWithStatusLeft { top: 0; }
 /* the stepper's - and +: always there (tpms.js natStepTap); still gone at the ends */
 .tpmsNat .List2Ctrl.normalItems.smallItemText .ListItem.styleStep .plus,
 .tpmsNat .List2Ctrl.normalItems.smallItemText .ListItem.styleStep .minus { visibility: visible; }
 .tpmsNatAsk { position: absolute; left: 0; top: 0; width: 800px; height: 480px; z-index: 10006; }
+
+/* ---- motion between screens (tpms.js "motion"): the stock classes of
+ * common/transitions/css/TransitionsGen.css, plus this one, which the stock
+ * file has not got: its own fade-in keyframes, 300 ms with no delay (the
+ * tyre screen appears only once the screen under it has faded out, so its
+ * own car and panel motion starts with the fade). */
+.tpmsFxIn {
+    -o-animation: transitions_keyframes_fadeIn 300ms ease-in 0ms both;
+    animation: transitions_keyframes_fadeIn 300ms ease-in 0ms both;
+}
 
 /* ---- the car's own button bar on the tyre screen (tpms.js "the button
  * bar"): Ump3Ctrl's stylesheet draws it, at its stock place under a layer
@@ -483,6 +511,7 @@
  * panels, in the stock dialog button's picture (165x80) scaled down. */
 .tpmsRotBar { display: none; position: absolute; left: 182px; top: 362px; width: 356px; height: 50px; z-index: 8; }
 .tpmsRotBar.tpmsShow { display: block; }
+.tpmsRotBar.tpmsSaving .tpmsRotBtn { color: #929497; }
 .tpmsRotBtn {
     float: left; width: 112px; height: 50px; margin: 0 3px; line-height: 50px; text-align: center;
     background-repeat: no-repeat; background-position: center;

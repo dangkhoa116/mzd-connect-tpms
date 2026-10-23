@@ -13,8 +13,9 @@
  * the receiver is back. A small box with the four pressures can also sit
  * over CarPlay and Android Auto (see CARPLAY BOX), where the driver drags it.
  *
- * Tyre rotation: "Rotate tyres", then tap two tyres to swap them. The swap is
- * saved by tpms-cmd.lua (127.0.0.1:8766) in /data_persist, and the daemon
+ * Tyre rotation: tap two tyres for an immediate preview, Done to save the
+ * whole map once, Cancel to discard it. tpms-cmd.lua (127.0.0.1:8766)
+ * saves it in /data_persist, and the daemon
  * then reports the tyres at their new positions, so it survives a restart.
  *
  * Alerts: "Alerts" opens a panel with the values to warn at (low/high
@@ -37,6 +38,10 @@
 (function () {
     "use strict";
 
+    // Equal to tpms/VERSION (build-kit.py refuses a kit where they differ);
+    // shown in Settings > About and on the touch installer's dialog.
+    var TPMS_VERSION = "0.9.5";
+
     // Set by the loader (tpms-loader.js) on the car; the defaults are the old
     // index.html layout.
     var BASE = window.TPMS_BASE || "addon/tpms/";
@@ -50,7 +55,8 @@
     var TEXT = {
         vi: {
             item: "Cảm biến lốp (TPMS)", title: "Cảm biến lốp", other: "English",
-            rotate: "Đảo lốp", done: "Xong", pick: "Chạm vào 2 lốp để đổi chỗ",
+            rotate: "Đảo lốp", done: "Xong", pick: "Chọn 2 lốp", pickSave: "Xong để lưu", picked: "Đã chọn", pickNext: "Chọn lốp cần đổi",
+            saving: "Đang lưu…", saved: "Đã lưu vị trí lốp", saveUnknown: "Chưa xác nhận được. Nhấn Xong để thử lại",
             swapped: "Đã đổi chỗ", saveFail: "Không lưu được (bộ TPMS chưa chạy?)",
             reset: "Đặt lại", wasReset: "Lốp về vị trí gốc",
             cancel: "Hủy", cancelled: "Đã hủy, lốp về như trước",
@@ -69,8 +75,8 @@
             cpRow: "Trên CarPlay", cpWarn: "Cảnh báo", cpOn: "Luôn luôn", cpMove: "Di chuyển",
             cpHint: "Kéo ô lốp tới chỗ muốn đặt trên CarPlay",
             langName: "Tiếng Việt", unitRow: "Đơn vị áp suất", tunitRow: "Đơn vị nhiệt độ",
-            skinRow: "Hình xe", viewRow: "Góc nhìn", langRow: "Ngôn ngữ", aboutRow: "Thông tin",
-            feedRow: "Nguồn dữ liệu", authorRow: "Tác giả", boxRow: "Bộ thu",
+            skinRow: "Giao diện", viewRow: "Góc nhìn", langRow: "Ngôn ngữ", aboutRow: "Thông tin",
+            feedRow: "Nguồn dữ liệu", authorRow: "Tác giả", boxRow: "Bộ thu", versionRow: "Phiên bản",
             useBox: "Dùng mặc định", ownVal: "Giá trị", cpMoveRow: "Di chuyển ô lốp",
             defaults: "Đặt lại mặc định", resetAsk: "Đặt lại mọi cài đặt TPMS về mặc định?",
             yes: "Có", no: "Không", hide: "Ẩn nút",
@@ -80,7 +86,8 @@
         },
         en: {
             item: "Tyre pressure (TPMS)", title: "Tyre pressure", other: "Tiếng Việt",
-            rotate: "Rotate tyres", done: "Done", pick: "Tap two tyres to swap them",
+            rotate: "Rotate tyres", done: "Done", pick: "Choose two tyres", pickSave: "Done to save", picked: "Selected", pickNext: "Choose the other tyre",
+            saving: "Saving…", saved: "Tyre positions saved", saveUnknown: "Save not confirmed. Press Done to retry",
             swapped: "Swapped", saveFail: "Could not save (is the TPMS service running?)",
             reset: "Reset", wasReset: "Tyres back to the receiver's positions",
             cancel: "Cancel", cancelled: "Cancelled, tyres as they were",
@@ -99,8 +106,8 @@
             cpRow: "On CarPlay", cpWarn: "Warnings", cpOn: "Always", cpMove: "Move",
             cpHint: "Drag the tyre box to where it should sit on CarPlay",
             langName: "English", unitRow: "Pressure unit", tunitRow: "Temperature unit",
-            skinRow: "Car picture", viewRow: "View", langRow: "Language", aboutRow: "About",
-            feedRow: "Data feed", authorRow: "Author", boxRow: "Receiver",
+            skinRow: "Theme", viewRow: "View", langRow: "Language", aboutRow: "About",
+            feedRow: "Data feed", authorRow: "Author", boxRow: "Receiver", versionRow: "Version",
             useBox: "Use the default", ownVal: "Value", cpMoveRow: "Move the box",
             defaults: "Reset to defaults", resetAsk: "Reset all TPMS settings to their defaults?",
             yes: "Yes", no: "No", hide: "Hide buttons",
@@ -321,6 +328,15 @@
     var cfg = { low: null, high: null, temp: null };
     var cfgLocal = { low: false, high: false, temp: false };
     var cfgAdopted = false;
+    // The car's browser forgets every preference at a restart, so until the
+    // saved ones come back with the first data.json the skin, view and
+    // language are only the defaults: the tyre screen shows no car or tyres
+    // (the ring and the status still show) rather than the red car that
+    // turns into the x-ray one a moment later. PREF_WAIT_MS: give up and
+    // use the defaults if no data comes at all.
+    var PREF_WAIT_MS = window.TPMS_PREF_WAIT_MS || 15000;   // the simulator's check lengthens it
+    var startedAt = new Date().getTime();
+    function prefsKnown() { return cfgAdopted || new Date().getTime() - startedAt >= PREF_WAIT_MS; }
     // On/off switches, both on by default: the home-screen widget and the
     // status-bar notification. Saved with the values above
     // ("home=on|off&notify=on|off"), so they also survive lost browser storage.
@@ -495,13 +511,127 @@
         if (parent) { parent.appendChild(e); }
         return e;
     }
+    // render() runs on every poll for the whole drive: write a node only when
+    // what it shows changes. Presto re-parses innerHTML and restyles on every
+    // write, even of the same text, and ~60 of them every 2 s is churn the
+    // car's browser carries for hours (17 Oct 2026). Only render's own nodes
+    // go through putH: nothing else writes them.
+    function putH(e, html) {
+        if (e._tpmsH !== html) { e.innerHTML = html; e._tpmsH = html; }
+    }
+    function putC(e, c) {
+        if (e.className !== c) { e.className = c; }
+    }
+    function putD(e, d) {
+        if (e.style.display !== d) { e.style.display = d; }
+    }
 
     function tap(node, fn) {
         // The CMU delivers touch as mouse events; stop them reaching the HMI below.
+        // A press that does something beeps (a handler returns false when it did not).
         node.addEventListener("mousedown", function (e) { e.stopPropagation(); }, false);
         node.addEventListener("mouseup", function (e) { e.stopPropagation(); }, false);
-        node.addEventListener("click", function (e) { e.stopPropagation(); if (fn) { fn(e); } }, false);
+        node.addEventListener("click", function (e) {
+            e.stopPropagation();
+            if (fn && fn(e) !== false) { keyBeep(); }
+        }, false);
     }
+
+    // The add-on's own buttons beep as the HMI's own do (List2Ctrl and
+    // ButtonCtrl: a short touch beep through Common.beep, MMUI PlayAudioBeep).
+    // Knob presses beep in the commander, as on every stock screen.
+    function keyBeep() {
+        try { framework.common.beep("Short", "Touch"); } catch (e) { /* no sound, no harm */ }
+    }
+
+    // ------------------------------------------------------------ motion
+    // Screen changes move the way the stock HMI moves between the same kinds
+    // of screen (common/transitions: Transitions.js picks, TransitionsGen.css
+    // has the classes, loaded on every screen), with its own classes and
+    // timings (owner, 16 Oct 2026: "like Fuel Economy"):
+    //   Applications / Home -> tyres   the screen under fades out 0-300 ms,
+    //                                  the tyres in 300-600 (List -> Detail
+    //                                  with UMP, as Fuel Economy opens)
+    //   tyres -> back                  the tyres out 0-300, the list in 200-400
+    //   tyres -> Settings              the same, Settings in 200-400
+    //   Settings -> tyres              Settings out 0-300, the tyres in 300-600
+    //   Settings, a level down / up    the list slides left / right in 400 ms,
+    //                                  the Back arc and chrome stay (List ->
+    //                                  List, "Slide Left / Right YY")
+    //   the yes/no question            fades in and out in 200 ms (Fadeover)
+    // A class comes off by a timer, so a change of screen halfway through
+    // leaves nothing half done: fxEnd finishes it. With "atEnd" it comes off
+    // when the animation really ends (animationend, as Transitions.js
+    // cleans up) and the timer is only the watchdog: on the car's CPU an
+    // animation can start well after the script that set it, and a timer
+    // then ended it halfway - Settings still see-through while the tyre
+    // screen under it was already back at full strength, the flash on
+    // opening Settings (car, 17 Oct 2026).
+    var fxOn = [];
+    var FX_EVENTS = ["animationend", "oanimationend", "oAnimationEnd"];
+    function fxRun(node, cls, ms, done, atEnd) {
+        if (!node) { return; }
+        fxEnd(node);
+        node.classList.add(cls);
+        var f = { node: node, cls: cls, done: done || null };
+        if (atEnd) {
+            f.ev = function (e) { if (e.target === node) { fxEnd(node); } };
+            for (var i = 0; i < FX_EVENTS.length; i++) { node.addEventListener(FX_EVENTS[i], f.ev, false); }
+            ms += 600;
+        }
+        f.t = setTimeout(function () { fxEnd(node); }, ms);
+        fxOn.push(f);
+    }
+    // finish what is running on node ("all": everywhere): class off, then its done
+    function fxEnd(node) {
+        // taken off the list first: a done may end other nodes' runs
+        var ending = [], i, f;
+        for (i = fxOn.length - 1; i >= 0; i--) {
+            if (node === "all" || fxOn[i].node === node) { ending.push(fxOn.splice(i, 1)[0]); }
+        }
+        for (i = 0; i < ending.length; i++) {
+            f = ending[i];
+            clearTimeout(f.t);
+            if (f.ev) {
+                for (var k = 0; k < FX_EVENTS.length; k++) { f.node.removeEventListener(FX_EVENTS[k], f.ev, false); }
+            }
+            try { f.node.classList.remove(f.cls); } catch (e) { /* gone */ }
+            if (f.done) { try { f.done(); } catch (e2) { /* the rest still ends */ } }
+        }
+    }
+    function reFx(node) {
+        for (var i = 0; i < fxOn.length; i++) {
+            if (fxOn[i].node === node && !node.classList.contains(fxOn[i].cls)) { node.classList.add(fxOn[i].cls); }
+        }
+    }
+    function fxEndIn(root) {
+        var nodes = [], i;
+        for (i = 0; i < fxOn.length; i++) { if (fxOn[i].node !== root && root.contains(fxOn[i].node)) { nodes.push(fxOn[i].node); } }
+        for (i = 0; i < nodes.length; i++) { fxEnd(nodes[i]); }
+    }
+    // The template the HMI is showing under the tyre screen (the
+    // Applications list, or Home), which the HMI would fade the same way.
+    function stockTmplt() {
+        try {
+            var t = framework._currTmpltInstance;
+            return (t && t.divElt && t.divElt.parentNode) ? t.divElt : null;
+        } catch (e) { return null; }
+    }
+    // What makes up the tyre screen on the screen
+    function tyreNodes() {
+        var n = [el.view, el.title, el.umpShow];
+        if (ump.layer) { n.push(ump.layer); }
+        if (fromHome()) { n.push(el.back); }
+        return n;
+    }
+    function fxTyres(cls, ms) {
+        var n = tyreNodes();
+        for (var i = 0; i < n.length; i++) { fxRun(n[i], cls, ms); }
+    }
+    // Shown, as far as the eye goes: not yet while the screen under fades
+    // out, still while the tyres fade out.
+    var scr = { hold: false, leaving: false, under: null };
+    function onScreen() { return (state.open && !scr.hold) || scr.leaving; }
 
     function fmtP(p) { return (typeof p === "number") ? p.toFixed(1) : "--"; }
     function fmtT(t) { return (typeof t === "number") ? String(Math.round(t)) : "--"; }
@@ -512,31 +642,45 @@
     // in the lists' secondary grey, framed in the button bar's own tooltip
     // balloon with its red glow (Ump3 UmpPopupLt/Md/Rt), scaled from 86 to
     // ST_H high. No pill, no coloured dot (owner, 15 Oct 2026: the chip did
-    // not look like Mazda Connect). Notes and hints stay plain text.
+    // not look like Mazda Connect). Guidance and notes share this frame,
+    // without the Bluetooth icon; the next action uses the secondary grey.
     var ST_ICON = "common/images/icons/IcnSbBluetooth";
     var ST_POP = "common/controls/Ump3/images/", ST_H = 52;
     var ST_L = Math.round(49 * ST_H / 86), ST_R = Math.round(99 * ST_H / 86);
+    var ST_PAD = 24;    // .tpmsChip's padding, left and right
     // Ump3Ctrl's own way (_showTooltip): three pieces, the middle one sized
     // to whatever the text leaves between the ends.
     function statusBalloon() {
         var c = el.status.firstChild;
         if (!c || !/tpmsChip/.test(c.className || "")) { return; }
-        var mid = Math.max(0, c.offsetWidth - ST_L - ST_R);
+        // a whole number of pixels wide, so the three pieces meet exactly: at
+        // a fractional width the middle one overlapped the right one, and
+        // their glows drew a line across the frame
+        c.style.width = "";
+        var w = Math.ceil(c.getBoundingClientRect().width);
+        if (!w) { return false; }
+        c.style.width = (w - 2 * ST_PAD) + "px";
+        var mid = Math.max(0, w - ST_L - ST_R);
         c.style.backgroundImage = "url(" + ST_POP + "UmpPopupLt.png), url(" + ST_POP + "UMPPopupRt.png), url(" +
                                   ST_POP + "UMPPopupMd.png)";
         c.style.backgroundPosition = "left top, right top, " + ST_L + "px 0";
         c.style.backgroundSize = ST_L + "px " + ST_H + "px, " + ST_R + "px " + ST_H + "px, " + mid + "px " + ST_H + "px";
     }
-    function statusChip(kind, text, sub) {
-        return '<span class="tpmsChip ' + kind + '"><i style="background-image:url(' + ST_ICON +
-               (kind === "tpmsChipOk" ? "" : "_Ds") + '.png)"></i>' + text +
+    function statusChip(kind, text, sub, icon) {
+        return '<span class="tpmsChip ' + kind + '">' + (icon === false ? '' :
+               '<i style="background-image:url(' + ST_ICON + (kind === "tpmsChipOk" ? "" : "_Ds") + '.png)"></i>') + text +
                (sub ? '<em> · ' + sub + '</em>' : '') + '</span>';
     }
 
-    // What's wrong with one tyre, if anything: the receiver's limits first,
-    // then its own alarm bit, then a flat sensor battery.
+    // What's wrong with one tyre, if anything: the limits (Settings', else
+    // the receiver's) first, then the receiver's own alarm bit, then a flat
+    // sensor battery. The alarm bit is the box judging by ITS limits, so it
+    // counts only while there is no low limit to judge the pressure by:
+    // otherwise a limit set in Settings changed nothing (owner, 17 Oct
+    // 2026: "the low limit seems stuck at 2.1").
     function problem(tyre, limits) {
         if (!tyre) { return null; }
+        var judged = !!limits && typeof tyre.p === "number" && typeof limits.low === "number";
         if (limits && typeof tyre.p === "number") {
             if (typeof limits.low === "number" && tyre.p < limits.low) { return "low"; }
             if (typeof limits.high === "number" && tyre.p > limits.high) { return "high"; }
@@ -544,7 +688,7 @@
         if (limits && typeof tyre.temp === "number" && typeof limits.temp === "number" && tyre.temp > limits.temp) {
             return "hot";
         }
-        if (tyre.alarm) { return "alarm"; }
+        if (tyre.alarm && !judged) { return "alarm"; }
         if (tyre.batt === 0 || tyre.low_batt === true) { return "batt"; }
         return null;
     }
@@ -647,11 +791,13 @@
         el.title = make("div", "tpmsTitle", document.body);
 
         // Tyre screen: the list area under the status bar, right of the Back arc.
-        // Layers, back to front: floor, scanning ring (while waiting), wheel
-        // glows, the car, tap areas on the wheels, lines to the panels, panels.
+        // Layers, back to front: the stock background, floor, scanning ring
+        // (while waiting), wheel glows, the car, tap areas on the wheels, lines
+        // to the panels, panels.
         // The motion is CSS (tpms.css): it starts each time the screen shows.
         el.view = make("div", "tpmsView", document.body);
         tap(el.view);
+        make("div", "CommonBgImg tpmsViewBg", el.view);
         el.stage = make("div", "tpmsStage", el.view);
         var scan = make("img", "tpmsScan", el.stage);
         scan.src = BASE + "scan.png";
@@ -737,12 +883,19 @@
             (function (id, fn) {
                 var b = make("div", "tpmsRotBtn", el.rotBar);
                 b.style.backgroundImage = "url(" + ROT_IMG + ".png)";
-                b.addEventListener("mousedown", function () { b.style.backgroundImage = "url(" + ROT_IMG + "_Hit.png)"; }, false);
-                b.addEventListener("mouseout", function () { b.style.backgroundImage = "url(" + ROT_IMG + ".png)"; }, false);
-                tap(b, function () { b.style.backgroundImage = "url(" + ROT_IMG + ".png)"; fn(); });
+                b.addEventListener("mousedown", function () { if (!rot.saving) { rot.pressed = id; umpRender(); } }, false);
+                b.addEventListener("mouseout", function () { if (rot.pressed === id) { rot.pressed = null; umpRender(); } }, false);
+                tap(b, function () { rot.pressed = null; var r = fn(); if (r === false) { umpRender(); } return r; });
                 el.rotBtn[id] = b;
             })(rb[i][0], rb[i][1]);
         }
+        // Stock mouse events do not always announce touchActive. Capture
+        // before the native bar's callbacks too, so opening by touch has
+        // no commander highlight. Never consume the event.
+        document.addEventListener("mousedown", rotationTouch, true);
+        document.addEventListener("mouseup", function () {
+            if (rot.pressed) { rot.pressed = null; if (state.rotating) { umpRender(); } }
+        }, true);
 
         // Alerts panel, over the stage: the values to warn at.
         el.panel = make("div", "tpmsPanel", el.view);
@@ -837,7 +990,11 @@
             })(topts[q]);
         }
         // Tapping the stage outside the panel closes it.
-        tap(el.stage, function () { if (state.panel) { state.panel = false; render(); } });
+        tap(el.stage, function () {
+            if (!state.panel) { return false; }
+            state.panel = false;
+            render();
+        });
 
         // The box over CarPlay, and the layer that moves it (Settings > Move).
         // The layer covers the whole screen; a press anywhere puts the box
@@ -884,7 +1041,7 @@
             el.homeVal[k] = make("div", "tpmsHomeVal", hcell);
         }
         el.homeBtn = make("div", "tpmsHomeBtn", el.home);
-        tap(el.homeBtn, function () { show(true); });
+        tap(el.homeBtn, function () { show(true, true); });
 
         // Home has no Back arc of its own (12 Oct 2026, on the car: opened
         // from the widget, the screen had no way out but the Home key). So a
@@ -903,12 +1060,13 @@
         }, false);
         tap(el.back, function () {
             el.back.style.backgroundImage = "url(" + BACK_IMG + "En.png)";
-            show(false);
+            tyreBack();
         });
 
         // Commander knob: keep it off the hidden list while the screen is open.
-        // Back goes on to the HMI, which leaves the list and so closes us -
-        // except on Home, where it has nowhere to go: there it closes us.
+        // Back goes on to the HMI, whose "goBack" comes to hookKnob, which
+        // closes us (and not the list under us) - except on Home, where it
+        // has nowhere to go: there it closes us here.
         function keys(e) {
             if (!state.open || nat.layer) { return; }
             var back = (e.keyCode || e.which) === KEY_BACK;
@@ -922,22 +1080,61 @@
             if (back && !fromHome()) { return; }
             e.stopPropagation();
             e.preventDefault();
-            if (back && e.type === "keyup") { show(false); }
+            if (back && e.type === "keyup") { tyreBack(); }
         }
         window.addEventListener("keydown", keys, true);
         window.addEventListener("keyup", keys, true);
     }
 
-    function show(open) {
+    // open: true / false; fade: as the HMI changes screens (see "motion"),
+    // else at once (the HMI is changing screens itself)
+    function show(open, fade) {
         if (state.placing) { placeEnd(false); }
+        var was = state.open, under = scr.under;
         natClose();
+        fxEnd("all");
+        scr.hold = scr.leaving = false;
+        scr.under = null;
         state.open = open;
         state.rotating = false;
         state.pick = null;
         state.panel = false;
         if (open) { state.openedAt = where(); ackProblems(); scanStop(); scan.at = new Date().getTime(); }
         ump.up = false;
+        if (open && !was && fade) {
+            scr.under = stockTmplt();
+            if (scr.under) {
+                scr.hold = true;
+                // under ours from 600 ms on, so it may come back then
+                fxRun(scr.under, "Transitions_fadeOut_0_300", 650);
+                setTimeout(function () {
+                    if (!scr.hold) { return; }
+                    scr.hold = false;
+                    scan.at = new Date().getTime();
+                    render();
+                    fxTyres("tpmsFxIn", 300);
+                }, 300);
+            }
+        } else if (!open && was && fade) {
+            scr.leaving = true;
+            // gone at 300 ms; the classes come off after, while hidden
+            fxTyres("Transitions_fadeOut_0_300", 350);
+            setTimeout(function () { if (scr.leaving) { scr.leaving = false; render(); } }, 300);
+            if (under && under === stockTmplt()) { fxRun(under, "Transitions_fadeIn_200_200", 400); }
+        }
         render();
+    }
+    // Back on the tyre screen (the Back arc, the knob's Back key): the bar
+    // down if it is up, out of rotating, else back to where it was opened,
+    // as Fuel Economy goes back to the Applications list.
+    function tyreBack() {
+        if (state.rotating) {
+            if (rot.saving) { return false; }
+            if (state.pick) { state.pick = null; state.note = ""; state.noteUntil = 0; render(); return; }
+            return cancelRotation();
+        }
+        if (ump.up) { ump.up = false; render(); return; }
+        show(false, true);
     }
 
     // The scanning ring (owner, 13 Oct 2026: keep it, but never let it stop
@@ -949,7 +1146,7 @@
     var SCAN_MS = 2400, FADE_MS = 300;
     var scan = { on: false, at: 0, timers: [], fading: false };
     function scanClass() {
-        el.scan.className = "tpmsScan" + (scan.on ? " tpmsScanOn" : "") + (scan.fading ? " tpmsScanFade" : "");
+        putC(el.scan, "tpmsScan" + (scan.on ? " tpmsScanOn" : "") + (scan.fading ? " tpmsScanFade" : ""));
     }
     function scanStop() {
         while (scan.timers.length) { clearTimeout(scan.timers.pop()); }
@@ -957,12 +1154,16 @@
     }
     function scanTo(waiting) {
         if (!el.scan) { return; }
+        if (!onScreen() || nat.covered) {   // hidden: no spin or run-out timers
+            if (scan.on || scan.timers.length) {
+                scanStop();
+                scan.on = false;
+                scanClass();
+            }
+            return;
+        }
         var now = new Date().getTime();
-        if (!state.open) {                  // nothing to see: no run-out
-            scanStop();
-            scan.on = waiting;
-            scan.at = now;
-        } else if (waiting) {
+        if (waiting) {
             if (scan.timers.length) { scanStop(); }   // waiting again: keep turning
             if (!scan.on) { scan.on = true; scan.at = now; }
         } else if (scan.on && !scan.timers.length) {
@@ -979,7 +1180,7 @@
         scanClass();
     }
 
-    function fromHome() { return state.open && state.openedAt === "system/HomeScreen"; }
+    function fromHome() { return (state.open || scr.leaving) && state.openedAt === "system/HomeScreen"; }
 
     // ------------------------------------------------------------ moving the CarPlay box
     var drag = null;
@@ -1305,6 +1506,8 @@
         } else if (page === "about") {
             p.title = T.aboutRow;
             p.items = [
+                { itemStyle: "style06", text1: T.versionRow, label1: TPMS_VERSION, labelWidth: "wide",
+                  appData: "none", hasCaret: false },
                 { itemStyle: "style06", text1: T.boxRow, label1: fresh(state.data) ? T.ok : T.noData.split(" (")[0],
                   label1Warning: !fresh(state.data), labelWidth: "wide2", appData: "none", hasCaret: false },
                 { itemStyle: "style06", text1: T.feedRow, label1: state.feed || "-", labelWidth: "wide",
@@ -1316,8 +1519,28 @@
         return p;
     }
 
-    function natBuild(page, focus, top) {
-        natDrop("list");
+    // dir: "in" a level down, "out" back up (the slides, see "motion"), else
+    // in place
+    var SLIDE = {
+        "in": ["Transitions_slideOutLeftTmpltWithStatusLeftBtn_0_400", "Transitions_slideInRightTmpltWithStatusLeftBtn_0_400"],
+        "out": ["Transitions_slideOutRightTmpltWithStatusLeftBtn_0_400", "Transitions_slideInLeftTmpltWithStatusLeftBtn_0_400"]
+    };
+    function natGone(list, box) {
+        if (list) { try { list.cleanUp(); } catch (e) { /* gone with its div */ } }
+        if (box && box.parentNode) { box.parentNode.removeChild(box); }
+    }
+    function natBuild(page, focus, top, dir) {
+        var oldList = nat.list, oldBox = nat.box;
+        nat.list = null;
+        nat.box = make("div", "TemplateWithStatusLeft tpmsNatBox", nat.layer);
+        nat.box.addEventListener("mousedown", natStepTap, true);
+        if (oldBox && SLIDE[dir]) {
+            fxRun(oldBox, SLIDE[dir][0], 400, function () { natGone(oldList, oldBox); });
+            fxRun(nat.box, SLIDE[dir][1], 400);
+        } else {
+            if (oldBox) { fxEnd(oldBox); }
+            natGone(oldList, oldBox);
+        }
         nat.page = page;
         var p = natPage(page);
         nat.last = p.items;
@@ -1346,7 +1569,7 @@
     // what changed since last time, so a value being changed right now is not
     // pushed back.
     function natRender() {
-        if (!nat.list || nat.dialog) { return; }
+        if (!nat.layer || !nat.list || nat.dialog) { return; }
         var p = natPage(nat.page), was = nat.last, L = nat.list, i, k, a, b, redraw;
         if ((nat.page === "receivers" || nat.page === "sensors") && p.sig !== nat.sig) {
             var fi = 0;
@@ -1373,7 +1596,7 @@
     }
 
     // One level down, remembering where on this page it came from.
-    function natGo(page, ctrl) {
+    function natGo(page, ctrl, still) {
         var i, f = 0;
         for (i = 0; i < nat.last.length; i++) { if (nat.last[i].appData === page) { break; } }
         nat.from = { row: (i < nat.last.length) ? i : 0,
@@ -1384,10 +1607,11 @@
             if (p.items[i].image1 === "radio" && p.items[i].checked) { f = i; }
             if (p.items[i].itemStyle === "styleStep") { f = i; }
         }
-        natBuild(page, f, 0);
+        natBuild(page, f, 0, still ? null : "in");
     }
 
     function natSelect(ctrl, a, params) {
+        if (!nat.layer || ctrl !== nat.list) { return; }   // a list sliding or fading away
         var v = params ? params.additionalData : null;
         if (a === "tunit") { setTUnit((v === 2) ? "F" : "C"); }
         else if (a === "view") { if (SKIN === "xray") { setView((v === 2) ? "front" : "top"); } else { render(); } }
@@ -1396,7 +1620,7 @@
         else if (a === "move") { placeStart(); }
         else if (a === "unit" || a === "skin" || a === "cp" || a === "lang" || a === "about" ||
                  a === "low" || a === "high" || a === "temp" || a === "learn") { natGo(a, ctrl); }
-        else if (a === "receivers" || a === "sensors") { natBuild(a, 0, 0); }
+        else if (a === "receivers" || a === "sensors") { natBuild(a, 0, 0, "in"); }
         else if (a && a.receiver) {
             var path = a.receiver === "default" ? "learn?clear=1" : "receiver?id=" + a.receiver;
             cmdSend(path, function (ok) {
@@ -1411,11 +1635,11 @@
             nat.learnId = a.near;
             var w = learnWheel(a.near), f = 4, ks = TYRE_KEYS, s;
             for (s = 0; s < ks.length; s++) { if (ks[s] === w) { f = s; } }
-            natBuild("learnw", f, 0);
+            natBuild("learnw", f, 0, "in");
         }
         else if (a && a.wheel) {
             learnSet(nat.learnId, a.wheel);
-            natBuild("sensors", nat.learnFrom ? nat.learnFrom.row : 0, nat.learnFrom ? nat.learnFrom.top : 0);
+            natBuild("sensors", nat.learnFrom ? nat.learnFrom.row : 0, nat.learnFrom ? nat.learnFrom.top : 0, "out");
         }
         else if (a && a.unit) { setUnit(a.unit); }
         else if (a && a.skin) { setSkin(a.skin); }
@@ -1447,9 +1671,10 @@
             defaultSelectCallback: function (c, appData) { natAnswer(appData === "yes"); }
         });
         nat.dialog.handleControllerEvent("acceptFocusInit");
+        fxRun(nat.ask, "Transitions_fadeIn_0_200", 200);
     }
     function natAnswer(yes) {
-        natDrop("dialog");
+        natDrop(true);
         if (yes && nat.askYes) { nat.askYes(); }
         nat.askYes = null;
         if (nat.askBack === "learn") { natBuild("learn", 0, 0); }
@@ -1476,28 +1701,56 @@
     function natBack() {
         if (nat.dialog) { natAnswer(false); return; }
         if (nat.page === "learnw") {
-            natBuild("sensors", nat.learnFrom ? nat.learnFrom.row : 0, nat.learnFrom ? nat.learnFrom.top : 0);
+            natBuild("sensors", nat.learnFrom ? nat.learnFrom.row : 0, nat.learnFrom ? nat.learnFrom.top : 0, "out");
             return;
         }
         if (nat.page === "receivers" || nat.page === "sensors") {
-            natBuild("learn", nat.page === "receivers" ? 0 : 1, 0); return;
+            natBuild("learn", nat.page === "receivers" ? 0 : 1, 0, "out"); return;
         }
-        if (nat.page !== "main") { natBuild("main", nat.from.row, nat.from.top); return; }
-        natClose();
+        if (nat.page !== "main") { natBuild("main", nat.from.row, nat.from.top, "out"); return; }
+        natClose(true);
         render();
     }
 
     function natOpen(page) {
-        var L = nat.layer = make("div", "tpmsNat", document.body);
+        // built unseen: Presto paints while a long script runs, so the half
+        // built layer showed at full strength, then dropped to the fade's
+        // start (nothing) and the tyre screen came back before Settings faded
+        // in - the flash on tapping Settings (17 Oct 2026)
+        var L = nat.layer = make("div", "tpmsNat tpmsNatBuild", document.body);
         make("div", "CommonBgImg tpmsNatBg", L);
         make("div", "CommonRightChrome tpmsNatChrome", L);
-        nat.box = make("div", "TemplateWithStatusLeft tpmsNatBox", L);
-        nat.box.addEventListener("mousedown", natStepTap, true);
+        nat.box = null;
         nat.left = new LeftBtnCtrl("common", L, "tpmsBackArc", { selectCallback: function () { natBack(); } });
         nat.leftFocus = false;
         nat.from = { row: 0, top: 0 };
         natBuild("main", 0, 0);
-        if (page && page !== "main") { natGo(page, nat.list); }
+        if (page && page !== "main") { natGo(page, nat.list, true); }
+        L.classList.remove("tpmsNatBuild");
+        // from the tyre screen: it fades out, Settings in (see "motion");
+        // it stays faded until Settings covers it, and then it is not drawn
+        // at all (nat.covered): an alarm's pulsing glows went on being painted
+        // under the opaque Settings, and on the car's Presto that made the
+        // whole screen stall (17 Oct 2026)
+        if (onScreen()) {
+            // the tyre screen stays faded out (fill-mode) until Settings has
+            // really finished fading in over it; only then is it let go,
+            // under an opaque layer, and no longer drawn
+            var n = tyreNodes(), under = [];
+            for (var i = 0; i < n.length; i++) {
+                if (n[i] === el.title) { continue; }
+                fxRun(n[i], "Transitions_fadeOut_0_300", 2000);
+                under.push(n[i]);
+            }
+            fxRun(L, "Transitions_fadeIn_200_200", 400, function () {
+                if (nat.layer !== L) { return; }
+                nat.covered = true;
+                render();
+                for (var j = 0; j < under.length; j++) { fxEnd(under[j]); }
+            }, true);
+        } else {
+            nat.covered = true;
+        }
     }
     // The stepper's - and + show all the time (tpms.css) and step on the
     // first tap. Stock List2Ctrl hides them until a first tap has put the
@@ -1524,24 +1777,38 @@
             return;
         }
     }
-    function natDrop(what) {
-        if ((what === "dialog" || what === "all") && nat.dialog) {
-            try { nat.dialog.cleanUp(); } catch (e) { /* gone with its div */ }
-            if (nat.ask && nat.ask.parentNode) { nat.ask.parentNode.removeChild(nat.ask); }
-            nat.dialog = null; nat.ask = null;
+    // the question away (fading, or at once)
+    function natDrop(fade) {
+        if (!nat.dialog) { return; }
+        var dialog = nat.dialog, ask = nat.ask;
+        nat.dialog = null; nat.ask = null;
+        function gone() {
+            try { dialog.cleanUp(); } catch (e) { /* gone with its div */ }
+            if (ask && ask.parentNode) { ask.parentNode.removeChild(ask); }
         }
-        if ((what === "list" || what === "all") && nat.list) {
-            try { nat.list.cleanUp(); } catch (e) { /* gone with its div */ }
-            nat.box.innerHTML = "";
-            nat.list = null;
-        }
+        if (fade && ask) { fxRun(ask, "Transitions_fadeOut_0_200", 200, gone); } else { if (ask) { fxEnd(ask); } gone(); }
     }
-    function natClose() {
+    // Settings away; fade: back to the tyre screen, which fades in (see "motion")
+    function natClose(fade) {
         if (!nat.layer) { return; }
-        natDrop("all");
-        if (nat.left) { try { nat.left.cleanUp(); } catch (e) { /* gone with the layer */ } nat.left = null; }
-        nat.layer.parentNode.removeChild(nat.layer);
-        nat.layer = null; nat.box = null; nat.last = null; nat.page = "main";
+        var layer = nat.layer, list = nat.list, box = nat.box, left = nat.left;
+        natDrop(false);
+        fxEndIn(layer);
+        nat.layer = null; nat.box = null; nat.list = null; nat.left = null; nat.last = null; nat.page = "main";
+        function gone() {
+            natGone(list, box);
+            if (left) { try { left.cleanUp(); } catch (e) { /* gone with the layer */ } }
+            if (layer.parentNode) { layer.parentNode.removeChild(layer); }
+        }
+        if (fade && state.open) {
+            fxRun(layer, "Transitions_fadeOut_0_300", 300, gone, true);
+            var n = tyreNodes();
+            for (var i = 0; i < n.length; i++) { if (n[i] !== el.title) { fxRun(n[i], "Transitions_fadeIn_300_300", 600); } }
+        } else {
+            fxEnd(layer);
+            gone();
+        }
+        if (nat.covered) { nat.covered = false; render(); }   // drawn again, under its fade-in
     }
 
     // Settings, on the car's controls if they are all there, else the panel.
@@ -1601,8 +1868,17 @@
         if (c._tpmsKnob) { return true; }
         var origKnob = c.handleControllerEvent;
         c.handleControllerEvent = function (ev, first) {
+            if (ev === "touchActive") { rot.controller = false; }
+            else if (/^(controllerActive|cw|ccw|up|down|left|right|select)(Start)?$/.test(ev)) { rot.controller = true; }
             if (nat.layer) {
                 try { natKnob(ev, first); } catch (e) { /* keep the knob alive */ }
+                return;
+            }
+            if (state.open && state.rotating) { rotationKnob(ev, first); return; }
+            // Back on the tyre screen closes it, back on the list it was
+            // opened from (as Fuel Economy's does), not the list too
+            if (ev === "goBack" && state.open && !state.placing) {
+                try { tyreBack(); } catch (e) { show(false); }
                 return;
             }
             if (umpKnobOn()) {
@@ -1617,6 +1893,7 @@
         if (typeof origLeft === "function") {
             c._leftBtnSelectEvent = function () {
                 if (nat.layer) { natBack(); return; }
+                if (state.open && !state.placing) { tyreBack(); return; }
                 return origLeft.apply(this, arguments);
             };
         }
@@ -1658,7 +1935,7 @@
     function umpSelect(ctrl, appData) {
         if (appData === "hide") { ump.up = false; render(); }
         else if (appData === "rotate") { ump.up = false; toggleRotate(); }
-        else if (appData === "settings") { settingsOpen("main"); }
+        else if (appData === "settings") { ump.up = false; settingsOpen("main"); }   // down as it goes, as UMP Depart
     }
 
     // Ump3Ctrl comes with the first screen that has a bar: load it the way
@@ -1694,27 +1971,53 @@
     }
 
     function umpRender() {
+        var visible = onScreen() && !nat.covered && !state.placing;
+        if (!visible) {
+            if (!ump.painting) { return; }
+            ump.painting = false;
+            if (ump.ctrl && ump.shownUp) { ump.shownUp = false; ump.ctrl.setRetracted(true); }
+            // display:none cancels the stock slide's animationend. Finish
+            // it once before hiding, so it cannot resume on the next open.
+            if (ump.ctrl && ump.ctrl._inRetractTransition && typeof ump.ctrl._slideAnimationEnd === "function") {
+                ump.ctrl._slideAnimationEnd();
+            }
+            if (ump.layer) { putC(ump.layer, "tpmsUmp"); }
+            putC(el.umpShow, "tpmsUmpShow");
+            putC(el.rotBar, "tpmsRotBar");
+            return;
+        }
+        ump.painting = true;
         var on = umpOn();
         var old = [el.lang, el.reset, el.rotate, el.cancel, el.set];
-        for (var i = 0; i < old.length; i++) { if (on) { old[i].style.display = "none"; } }
-        el.rotBar.className = "tpmsRotBar" + ((on && state.rotating) ? " tpmsShow" : "");
+        for (var i = 0; i < old.length; i++) { if (on) { putD(old[i], "none"); } }
+        putC(el.rotBar, "tpmsRotBar" + ((on && state.rotating) ? " tpmsShow" : "") + (rot.saving ? " tpmsSaving" : ""));
         if (on && state.rotating) {
-            el.rotBtn.cancel.innerHTML = T.cancel;
-            el.rotBtn.reset.innerHTML = T.reset;
-            el.rotBtn.done.innerHTML = T.done;
+            putH(el.rotBtn.cancel, T.cancel);
+            putH(el.rotBtn.reset, T.reset);
+            putH(el.rotBtn.done, rot.saving ? T.saving : T.done);
+            var ids = ["cancel", "reset", "done"];
+            for (var j = 0; j < ids.length; j++) {
+                var id = ids[j], b = el.rotBtn[id];
+                var focused = rot.controller && rot.focus === id && !rot.saving;
+                putC(b, "tpmsRotBtn" + (focused ? " tpmsFocus" : ""));
+                var image = "url(" + ROT_IMG + (rot.pressed === id && !rot.saving ? "_Hit" : (focused ? "_Focus" : "")) + ".png)";
+                if (b._tpmsImage !== image) { b._tpmsImage = image; b.style.backgroundImage = image; }
+            }
         }
-        if (!on) { el.umpShow.className = "tpmsUmpShow"; return; }
+        if (!on) { putC(el.umpShow, "tpmsUmpShow"); reFx(el.umpShow); return; }
         if (!ump.ctrl) {
             if (state.open && !ump.loading) { umpLoad(); }
-            el.umpShow.className = "tpmsUmpShow";
+            putC(el.umpShow, "tpmsUmpShow");
+            reFx(el.umpShow);
             return;
         }
         if (LANG !== ump.set) { ump.set = LANG; ump.ctrl.setUmpConfig(umpButtons()); }
         var up = state.open && !state.placing && !state.rotating && ump.up;
         if (up !== ump.shownUp) { ump.shownUp = up; ump.ctrl.setRetracted(!up); }
-        ump.layer.className = "tpmsUmp" + (state.open ? " tpmsShow" : "");
-        el.umpShow.className = "tpmsUmpShow" +
-            ((state.open && !up && !state.placing && !state.rotating) ? " tpmsShow" : "");
+        putC(ump.layer, "tpmsUmp" + (onScreen() ? " tpmsShow" : ""));
+        putC(el.umpShow, "tpmsUmpShow" +
+            ((onScreen() && !up && !state.placing && !state.rotating) ? " tpmsShow" : ""));
+        reFx(ump.layer); reFx(el.umpShow);
     }
 
     // The knob while the tyre screen is open: Back hides the bar (or leaves,
@@ -1722,12 +2025,7 @@
     // the rest goes to the bar, the way Common hands it to a template.
     function umpKnob(ev, first) {
         var up = ump.up && !state.rotating;
-        if (ev === "goBack") {
-            if (state.rotating) { toggleRotate(); return; }
-            if (up) { ump.up = false; render(); return; }
-            if (fromHome()) { show(false); return; }
-            return "pass";
-        }
+        if (ev === "goBack") { tyreBack(); return; }
         if (first) { return; }
         if (ev === "touchActive" || ev === "controllerActive") { ump.ctrl.handleControllerEvent(ev); return; }
         if (!up) {
@@ -1738,6 +2036,159 @@
     }
 
     // ------------------------------------------------------------ rotation
+    // A draft is local: tapping tyres must not wait for flash writes, the
+    // daemon's 3 s map refresh, or a data poll. Done saves one absolute map,
+    // so a retry cannot swap a pair twice. Its script reply uses the same
+    // transport as the car's working data feed, with no file:// XHR/CORS
+    // dependency. Keep a confirmed preview until the daemon echoes it.
+    var rot = { from: null, draft: null, preview: null, saving: false, uncertain: false,
+                target: null, before: null, echoChanged: false, serial: 0, timer: null, cancel: null, message: "", quiet: false,
+                focus: "fl", controller: false, pressed: null, ignoreSelect: false };
+    function rotationOrder() {
+        // Follow the visible corners, including the reversed front X-ray.
+        var v = (SKIN === "simple") ? VIEWS.top : (VIEWS[VIEW] || VIEWS.top);
+        var corners = ["TL", "TR", "BL", "BR"], order = [];
+        for (var i = 0; i < corners.length; i++) {
+            for (var j = 0; j < TYRES.length; j++) {
+                if (v.cell[TYRES[j]] === corners[i]) { order.push(TYRES[j]); }
+            }
+        }
+        return order.concat(["cancel", "reset", "done"]);
+    }
+    function rotationTouch(e) {
+        var changed = rot.controller, node = e.target, i;
+        rot.controller = false;
+        if (!state.rotating) { return; }
+        while (node && node !== document) {
+            for (i = 0; i < TYRES.length; i++) {
+                if (node === el.cell[TYRES[i]].box || node === el.wheel[TYRES[i]]) { rot.focus = TYRES[i]; }
+            }
+            for (var id in el.rotBtn) {
+                if (el.rotBtn.hasOwnProperty(id) && node === el.rotBtn[id]) { rot.focus = id; }
+            }
+            node = node.parentNode;
+        }
+        if (changed) { render(); }
+    }
+    function rotationKnob(ev, first) {
+        if (ev === "goBack") { tyreBack(); return; }
+        if (first && ev === "selectStart") { rot.ignoreSelect = true; }
+        if (ev === "touchActive" || ev === "controllerActive" || first) { render(); return; }
+        if (rot.saving) { return; }
+        var order = rotationOrder(), i = order.indexOf(rot.focus), next = i;
+        if (i < 0) { i = next = 0; }
+        if (ev === "selectStart") {
+            rot.ignoreSelect = false;
+            rot.pressed = TYRES.indexOf(rot.focus) < 0 ? rot.focus : null;
+            if (rot.pressed) { umpRender(); }
+            return;
+        }
+        if (ev === "selectCancel") { rot.ignoreSelect = true; rot.pressed = null; umpRender(); return; }
+        if (ev === "select") {
+            if (rot.ignoreSelect) { rot.ignoreSelect = false; return; }
+            rot.pressed = null;
+            var result;
+            if (rot.focus === "cancel") { result = cancelRotation(); }
+            else if (rot.focus === "reset") { result = resetMap(); }
+            else if (rot.focus === "done") { result = toggleRotate(); }
+            else { result = pickTyre(rot.focus)(); }
+            // Each action owns its render. A refusal only releases the button.
+            if (result === false) { umpRender(); }
+            return;
+        }
+        if (ev === "cw") { next = Math.min(6, i + 1); }
+        else if (ev === "ccw") { next = Math.max(0, i - 1); }
+        else if (ev === "left") { next = i < 4 ? i - i % 2 : Math.max(4, i - 1); }
+        else if (ev === "right") { next = i < 4 ? i + (1 - i % 2) : Math.min(6, i + 1); }
+        else if (ev === "up") { next = i < 4 ? Math.max(i % 2, i - 2) : (i === 6 ? 3 : 2); }
+        else if (ev === "down") { next = i < 2 ? i + 2 : (i < 4 ? (i === 2 ? 4 : 6) : i); }
+        else { return; }
+        rot.focus = order[next]; rot.pressed = null; render();
+    }
+    function validMap(m) {
+        if (typeof m !== "string" || !/^(fl|fr|rl|rr)( (fl|fr|rl|rr)){3}$/.test(m)) { return null; }
+        var a = m.split(" ");
+        for (var i = 0; i < TYRES.length; i++) { if (a.indexOf(TYRES[i]) < 0) { return null; } }
+        return m;
+    }
+    function rotationMap() { return rot.preview || validMap(state.data && state.data.map); }
+    function rotationTarget() { return (state.open && state.rotating) ? rot.draft : rot.preview; }
+    function remapTyres(tyres, from, to) {
+        if (!tyres || !validMap(from) || !validMap(to) || from === to) { return tyres; }
+        var a = from.split(" "), b = to.split(" "), out = {};
+        for (var i = 0; i < TYRES.length; i++) { out[TYRES[i]] = tyres[TYRES[a.indexOf(b[i])]]; }
+        return out;
+    }
+    function rotationData(d) {
+        var target = rotationTarget();
+        if (!d || !target || d.map === target) { return d; }
+        var out = {}, k;
+        for (k in d) { if (d.hasOwnProperty(k)) { out[k] = d[k]; } }
+        out.tyres = remapTyres(d.tyres, d.map, target);
+        return out;
+    }
+    function rotationLast(last, d) {
+        if (!last) { return last; }
+        // after the daemon echoes a rotation there is no target any more, but
+        // readings kept under an older map still need moving to the current one
+        var to = rotationTarget() || validMap(d && d.map);
+        return { t: last.t, tyres: remapTyres(last.tyres, last.map || (d && d.map), to) };
+    }
+    // A rotation saved while nothing is live (the usual case in a workshop):
+    // keepLive cannot re-save the last readings, so move them here, both this
+    // start's and the daemon's copy, which is kept by position with no map.
+    function rotationKeepLast(target) {
+        var d = state.data, last = lastSeen(d);
+        if (!last || fresh(d) || !validMap(target)) { return; }
+        var from = state.live ? state.live.map : rot.from;
+        if (!validMap(from) || from === target) { return; }
+        var tyres = remapTyres(last.tyres, from, target), q = "";
+        for (var i = 0; i < TYRES.length; i++) {
+            var t = tyres[TYRES[i]] || {};
+            q += "&" + TYRES[i] + "=" + ((typeof t.p === "number") ? t.p.toFixed(1) : "-") + "," +
+                 ((typeof t.temp === "number") ? String(Math.round(t.temp)) : "-");
+        }
+        state.live = { t: last.t, tyres: tyres, map: target };
+        saved.map = target;
+        cmdSend("last?t=" + Math.floor(last.t / 1000) + q, function () { /* best effort */ });
+    }
+    function rotationFinish(target, message) {
+        if (rot.from) { rotationKeepLast(target); }
+        clearTimeout(rot.timer);
+        rot.saving = rot.uncertain = false;
+        rot.cancel = null;
+        rot.preview = (state.data && state.data.map === target) ? null : target;
+        rot.from = rot.draft = null;
+        state.rotating = false;
+        state.pick = null;
+        rot.quiet = true;
+        note(message || "");
+        rot.quiet = false;
+    }
+    function rotationRead(d) {
+        var m = validMap(d && d.map);
+        if (!m) { return; }
+        if (rot.preview === m) { rot.preview = null; }
+        if (m !== rot.before) { rot.echoChanged = true; }
+        // If the save reply was lost, a changed map echoed by the daemon
+        // is also confirmation; an old, matching sample alone proves nothing.
+        if (rot.uncertain && rot.echoChanged && m === rot.target) { rotationFinish(m, rot.message); }
+    }
+    function rotationSend(target, id, done) {
+        var s = document.createElement("script"), over = false;
+        function clean() {
+            window.TPMS_MAP = null;
+            if (s.parentNode) { s.parentNode.removeChild(s); }
+        }
+        function end(ok) { if (over) { return; } over = true; clean(); done(ok); }
+        window.TPMS_MAP = function (n, ok) { if (n === id) { end(ok === true); } };
+        s.onerror = function () { end(null); };   // the write may have happened
+        s.onload = function () { setTimeout(function () { end(null); }, 0); };
+        s.src = CMD + "map.js?m=" + target.split(" ").join(",") + "&id=" + id + "&_=" + new Date().getTime();
+        try { (document.getElementsByTagName("head")[0] || document.body).appendChild(s); }
+        catch (e) { end(false); }
+        return function () { if (!over) { over = true; clean(); } };
+    }
     function note(text) {
         state.note = text;
         state.noteUntil = new Date().getTime() + 4000;
@@ -1745,59 +2196,83 @@
     }
 
     function toggleRotate() {
-        state.rotating = !state.rotating;
+        if (rot.saving) { return false; }
+        if (state.rotating) { return saveRotation(rot.draft, T.saved); }
+        if (rot.uncertain) { state.rotating = true; render(); return; }   // resume an unconfirmed save
+        var m = rotationMap();
+        if (!m) { note(T.waiting); return false; }
+        state.rotating = true;
         state.pick = null;
-        // what Cancel goes back to: the map as this round of swaps starts
-        state.rotFrom = (state.rotating && state.data && typeof state.data.map === "string") ? state.data.map : null;
-        state.rotChanged = false;
+        rot.from = rot.draft = m;
+        rot.focus = rotationOrder()[0];
+        rot.pressed = null;
+        rot.ignoreSelect = false;
+        state.note = "";
+        state.noteUntil = 0;
+        trace("rot start " + m + (rot.controller ? " knob" : " touch"));
         render();
+    }
+
+    function saveRotation(target, message) {
+        if (rot.saving || !validMap(target)) { return false; }
+        if (target === rot.from && !rot.uncertain) { rotationFinish(target, ""); return; }
+        var id = ++rot.serial, wasUncertain = rot.uncertain;
+        rot.saving = rot.uncertain = true;
+        rot.target = target;
+        rot.before = validMap(state.data && state.data.map);
+        rot.echoChanged = rot.before !== target;
+        rot.message = message;
+        state.pick = null;
+        trace("rot save " + target + " #" + id);
+        rot.timer = setTimeout(function () {
+            if (!rot.saving || id !== rot.serial) { return; }
+            if (rot.cancel) { rot.cancel(); }
+            rot.saving = false;
+            note(T.saveUnknown);     // the write may have happened; retry is idempotent
+        }, 10000);
+        render();
+        rot.cancel = rotationSend(target, id, function (ok) {
+            if (id !== rot.serial || !rot.saving) { return; }
+            trace("rot saved #" + id + " " + ok);
+            if (ok === true) { rotationFinish(target, message); poll(); }
+            else if (ok === false) {
+                clearTimeout(rot.timer);
+                rot.saving = false;
+                rot.uncertain = wasUncertain;
+                note(T.saveFail);     // keep the draft, so Done can retry
+            } else { poll(); }        // lost reply: wait for rotationRead
+        });
     }
 
     function cancelRotation() {
-        var from = state.rotFrom;
-        state.rotating = false;
-        state.pick = null;
-        state.rotFrom = null;
-        var now = (state.data && typeof state.data.map === "string") ? state.data.map : null;
-        var changed = state.rotChanged;
-        state.rotChanged = false;
-        // a swap sent a moment ago is not in data.json yet (the daemon reads
-        // the map every 3 s): rotChanged covers that
-        if (from && (changed || from !== now) && /^(fl|fr|rl|rr)( (fl|fr|rl|rr)){3}$/.test(from)) {
-            cmdSend("map?m=" + from.split(" ").join(","), function (ok) {
-                if (ok === false) { note(T.saveFail); return; }
-                note(T.cancelled);
-                setTimeout(poll, 3500);     // the daemon re-reads the map every 3 s
-            });
-        }
-        render();
+        if (rot.saving) { return false; }
+        if (rot.uncertain) { return saveRotation(rot.from, T.cancelled); }
+        trace("rot cancel");
+        rotationFinish(rot.from, rot.draft !== rot.from ? T.cancelled : "");
     }
 
     function resetMap() {
+        if (!state.rotating || rot.saving || rot.uncertain) { return false; }
         state.pick = null;
-        state.rotChanged = true;
-        cmdSend("reset", function (ok) {
-            if (ok === false) { note(T.saveFail); return; }
-            note(T.wasReset);
-            setTimeout(poll, 3500);     // the daemon re-reads the map every 3 s
-        });
-        render();
+        rot.draft = TYRES.join(" ");
+        trace("rot reset");
+        note(T.wasReset);
     }
 
     function pickTyre(k) {
         return function () {
-            if (!state.rotating) { return; }
-            if (state.pick === null) { state.pick = k; render(); return; }
+            if (!state.rotating || rot.saving || rot.uncertain) { return false; }
+            state.note = "";
+            state.noteUntil = 0;
+            if (state.pick === null) { state.pick = k; trace("rot pick " + k); render(); return; }
             var a = state.pick;
             state.pick = null;
             if (a === k) { render(); return; }
-            state.rotChanged = true;
-            cmdSend("swap?a=" + a + "&b=" + k, function (ok) {
-                if (ok === false) { note(T.saveFail); return; }
-                note(T.swapped + ": " + T[a] + " – " + T[k]);
-                setTimeout(poll, 3500);     // the daemon re-reads the map every 3 s
-            });
-            render();
+            var m = rot.draft.split(" "), i = TYRES.indexOf(a), j = TYRES.indexOf(k), tmp = m[i];
+            m[i] = m[j]; m[j] = tmp;
+            rot.draft = m.join(" ");
+            trace("rot swap " + a + " " + k + " = " + rot.draft);
+            note(T.swapped + ": " + T[a] + " – " + T[k]);
         };
     }
 
@@ -1831,7 +2306,7 @@
         var props = app._contextTable.Applications.controlProperties.List2Ctrl;
         var origSelect = props.selectCallback;
         props.selectCallback = function (listCtrl, appData) {
-            if (appData && appData.appName === "tpms") { show(true); return; }
+            if (appData && appData.appName === "tpms") { show(true, true); return; }
             return origSelect.apply(this, arguments);
         };
 
@@ -1840,128 +2315,171 @@
     }
 
     // ------------------------------------------------------------ render
+    // A render slower than the car's own screen changes is worth a line
+    // (at most one every 10 s).
+    var slowAt = 0;
     function render() {
+        var t0 = new Date().getTime();
+        renderNow();
+        var ms = new Date().getTime() - t0;
+        if (ms > 400 && t0 - slowAt > 10000) {
+            slowAt = t0;
+            trace("slow render " + ms + " ms" + (state.rotating ? " rotating" : ""));
+        }
+    }
+    function renderNow() {
+        var vis = onScreen(), paintTyres = vis && !nat.covered;
+        var wasPainted = state.tyresPainted;
+        if (!paintTyres && wasPainted) { el.last = {}; flashStop(); }
         T = pickText();
-        el.title.innerHTML = T.title;
-        el.lang.innerHTML = T.other;
-        el.lang.style.display = state.rotating ? "none" : "block";
-        el.reset.innerHTML = T.reset;
-        el.reset.style.display = state.rotating ? "block" : "none";
-        el.rotate.innerHTML = state.rotating ? T.done : T.rotate;
-        el.set.style.display = state.rotating ? "none" : "block";
-        el.cancel.innerHTML = T.cancel;
-        el.cancel.style.display = state.rotating ? "block" : "none";
-        el.rotate.className = "tpmsRotate" + (state.rotating ? " tpmsOn" : "");
-        el.setTxt.innerHTML = T.set;
-        var d = state.data;
+        if (vis) { putH(el.title, T.title); }
+        if (paintTyres && !umpOn()) {
+            // Text buttons are only visible without the stock button bar.
+            putH(el.lang, T.other);
+            putD(el.lang, state.rotating ? "none" : "block");
+            putH(el.reset, T.reset);
+            putD(el.reset, state.rotating ? "block" : "none");
+            putH(el.rotate, state.rotating ? (rot.saving ? T.saving : T.done) : T.rotate);
+            putD(el.set, state.rotating ? "none" : "block");
+            putH(el.cancel, T.cancel);
+            putD(el.cancel, state.rotating ? "block" : "none");
+            putC(el.rotate, "tpmsRotate" + (state.rotating ? " tpmsOn" : ""));
+            putH(el.setTxt, T.set);
+        }
+        var d = rotationData(state.data);
         var ok = fresh(d);
         var limits = effLimits(d);
-        var alarms = [];
         var probs = [];
-        var last = ok ? null : lastSeen(d);
-        var badMap = {};                      // also feeds the 3D view (tpms3d.js)
+        var last = ok ? null : rotationLast(lastSeen(d), d);
+        var badMap = paintTyres ? {} : null;  // also feeds the optional 3D view
 
         for (var i = 0; i < TYRES.length; i++) {
             var k = TYRES[i];
             var t = (ok && d.tyres) ? d.tyres[k] : (last ? last.tyres[k] : null);
             var bad = ok ? problem(t, limits) : null;
-            badMap[k] = bad;
+            if (paintTyres) { badMap[k] = bad; }
+            if (bad) { probs.push({ k: k, bad: bad, t: t }); }
+            if (!paintTyres) { continue; }
             var c = el.cell[k];
-            c.name.innerHTML = T[k];
+            putH(c.name, (state.rotating && state.pick === k ? '<img class="tpmsPickMark" src="common/controls/Button/images/IcnButtonCheckBox_Checked.png">' : "") + T[k]);
             var ptext = fmtPU(t && t.p);
-            c.p.innerHTML = ptext + "<small>" + puLabel() + "</small>";
+            putH(c.p, ptext + "<small>" + puLabel() + "</small>");
             flashIfChanged(k, c.p, ptext);
             // Bar: 0 to 3.5 bar, slides to the new value (CSS transition).
             var frac = (t && typeof t.p === "number") ? Math.max(0, Math.min(1, t.p / 3.5)) : 0;
-            c.bar.firstChild.style.width = Math.round(frac * 100) + "%";
+            var width = Math.round(frac * 100) + "%";
+            if (c.bar.firstChild.style.width !== width) { c.bar.firstChild.style.width = width; }
             // The warning goes on the temperature line, on the side facing the car.
             var note = bad ? '<span class="tpmsNote">' + T[bad] + '</span>' : "";
             var temp = fmtTD(t && t.temp) + " " + tuLabel();
-            c.temp.innerHTML = (k === "fl" || k === "rl") ? temp + note : note + temp;
+            putH(c.temp, (k === "fl" || k === "rl") ? temp + note : note + temp);
             var cls = (bad ? " tpmsBad" : "") + (ok ? "" : " tpmsOff");
             if (state.rotating) { cls += (state.pick === k) ? " tpmsPicked" : " tpmsPickable"; }
-            c.box.className = "tpmsCell tpmsCell_" + k + cls;
-            el.wheel[k].className = "tpmsWheel tpmsWheel_" + k + cls;
-            el.glow[k].className = "tpmsGlow tpmsGlow_" + k + (bad ? " tpmsBad" : "") + (ok ? "" : " tpmsOff");
-            el.tyre[k].className = "tpmsTyre tpmsTyre_" + k + (bad ? " tpmsBad" : "");
-            el.line[k].className = "tpmsLine tpmsLine_" + k + (bad ? " tpmsBad" : "") + (ok ? "" : " tpmsOff");
-            if (bad) {
-                alarms.push(T[k] + ": " + T[bad] + (t && typeof t.p === "number" ? " " + fmtPU(t.p) + puLabel() : ""));
-                probs.push({ k: k, bad: bad, t: t });
+            var focused = state.rotating && rot.controller && rot.focus === k && !rot.saving;
+            putC(c.box, "tpmsCell tpmsCell_" + k + cls + (focused ? " tpmsFocus" : ""));
+            putC(el.wheel[k], "tpmsWheel tpmsWheel_" + k + cls);
+            putC(el.glow[k], "tpmsGlow tpmsGlow_" + k + (bad ? " tpmsBad" : "") + (ok ? "" : " tpmsOff"));
+            putC(el.tyre[k], "tpmsTyre tpmsTyre_" + k + (bad ? " tpmsBad" : ""));
+            putC(el.line[k], "tpmsLine tpmsLine_" + k + (bad ? " tpmsBad" : "") + (ok ? "" : " tpmsOff"));
+        }
+
+        if (paintTyres) {
+            // under the ring; at the top while something else holds the bottom
+            // (the rotation row, or the add-on's own buttons when there is no bar)
+            var stHtml, stCls;
+            var stUp = (state.rotating || !umpOn()) ? " tpmsStatusUp" : "";
+            if (state.rotating && rot.saving) {
+                stHtml = statusChip("tpmsHint", T.saving, "", false);
+                stCls = "tpmsStatus tpmsStatusPick" + stUp;
+            } else if (state.rotating && rot.uncertain) {
+                stHtml = statusChip("tpmsHint", T.saveUnknown, "", false);
+                stCls = "tpmsStatus tpmsStatusPick" + stUp;
+            } else if (state.noteUntil > new Date().getTime()) {
+                stHtml = state.note ? statusChip("tpmsHint", state.note, "", false) : "";
+                stCls = "tpmsStatus" + stUp;
+            } else if (state.rotating) {
+                // Keep guidance above the cells and their focus frames.
+                stHtml = statusChip("tpmsHint", state.pick ? T[state.pick] : T.pick,
+                                    state.pick ? T.pickNext : T.pickSave, false);
+                stCls = "tpmsStatus tpmsStatusPick" + stUp;
+            } else if (ok) {
+                // A state, not a message: see statusChip.
+                // no time until the car has said what time it is (see wallMs)
+                stHtml = statusChip("tpmsChipOk", T.ok,
+                                                 clockOk(state.liveAt) ? T.updated + " " + when(state.liveAt) : "");
+                stCls = "tpmsStatus" + stUp;
+            } else {
+                // Waiting and lost are states too, greyed icon, plus when the
+                // values shown (greyed) were last seen.
+                stHtml = statusChip(d ? "tpmsChipBad" : "tpmsChipWait", d ? T.noData : T.waiting,
+                                                 last ? T.lastAt + " " + when(last.t) : "");
+                stCls = "tpmsStatus" + stUp;
+            }
+
+            // only when it changes: rebuilding it every poll (2 s) re-laid the
+            // balloon each time, and on the car it twitched
+            // and the balloon is measured on screen only (hidden it has no
+            // width): once after each change, on the first render that shows it
+            var stKey = stCls + "|" + stHtml;
+            if (stKey !== state.stKey) {
+                el.status.innerHTML = stHtml;
+                el.status.className = stCls;
+                state.stKey = stKey;
+                state.stFit = false;
             }
         }
-
-        if (state.noteUntil > new Date().getTime()) {
-            el.status.innerHTML = state.note;
-            el.status.className = "tpmsStatus";
-        } else if (state.rotating) {
-            // in a dark pill of its own: the picked tyre's red frame reaches up here
-            el.status.innerHTML = '<span class="tpmsHint">' + T.pick + '</span>';
-            el.status.className = "tpmsStatus tpmsStatusPick";
-        } else if (ok) {
-            // A state, not a message: see statusChip.
-            el.status.innerHTML = statusChip("tpmsChipOk", T.ok, T.updated + " " + when(state.liveAt));
-            el.status.className = "tpmsStatus";
-        } else {
-            // Waiting and lost are states too, greyed icon, plus when the
-            // values shown (greyed) were last seen.
-            el.status.innerHTML = statusChip(d ? "tpmsChipBad" : "tpmsChipWait", d ? T.noData : T.waiting,
-                                             last ? T.lastAt + " " + when(last.t) : "");
-            el.status.className = "tpmsStatus";
-        }
-
-        statusBalloon();
         state.probs = probs;
         notify(probs);
-        window.TPMS_3D = { ok: ok, bad: badMap };   // read by tpms3d.js when present
+        if (paintTyres) { window.TPMS_3D = { ok: ok, bad: badMap }; }
 
         // Alerts panel.
-        var pn = state.panel && !state.rotating;
-        el.panel.className = "tpmsPanel" + (pn ? " tpmsShow" : "");
-        if (el.pView) { el.pView.style.display = (SKIN === "xray") ? "block" : "none"; }
+        var pn = paintTyres && state.panel && !state.rotating;
+        if (pn || state.panelShown) { putC(el.panel, "tpmsPanel" + (pn ? " tpmsShow" : "")); }
+        state.panelShown = pn;
         if (pn) {
-            el.pTitle.innerHTML = T.set;
+            if (el.pView) { putD(el.pView, (SKIN === "xray") ? "block" : "none"); }
+            putH(el.pTitle, T.set);
             var rl = (d && d.limits) ? d.limits : {};
             for (var j = 0; j < CFG_ROWS.length; j++) {
                 var ck = CFG_ROWS[j];
                 var isTemp = (ck === "temp");
-                el.rowLbl[ck].innerHTML = T[ck + "Row"];
-                el.rowVal[ck].innerHTML = (cfg[ck] === null)
+                putH(el.rowLbl[ck], T[ck + "Row"]);
+                putH(el.rowVal[ck], (cfg[ck] === null)
                     ? "–"
                     : (isTemp ? fmtTD(cfg[ck]) : fmtPU(cfg[ck])) +
-                      "<small>" + (isTemp ? " " + tuLabel() : puLabel()) + "</small>";
+                      "<small>" + (isTemp ? " " + tuLabel() : puLabel()) + "</small>");
                 var rv = rl[ck];
-                el.rowBox[ck].innerHTML = T.box + ": " +
-                    ((typeof rv === "number") ? (isTemp ? fmtTD(rv) : fmtPU(rv)) : "--");
+                putH(el.rowBox[ck], T.box + ": " +
+                    ((typeof rv === "number") ? (isTemp ? fmtTD(rv) : fmtPU(rv)) : "--"));
             }
             for (var sk = 0; sk < SW_ROWS.length; sk++) {
                 var sn = SW_ROWS[sk];
-                el.swLbl[sn].innerHTML = T[sn + "Row"];
-                el.swOn[sn].innerHTML = T.on;
-                el.swOff[sn].innerHTML = T.off;
-                el.swOn[sn].className = "tpmsPSeg" + (sw[sn] ? " tpmsOn" : "");
-                el.swOff[sn].className = "tpmsPSeg tpmsPSegOff" + (sw[sn] ? "" : " tpmsOn");
+                putH(el.swLbl[sn], T[sn + "Row"]);
+                putH(el.swOn[sn], T.on);
+                putH(el.swOff[sn], T.off);
+                putC(el.swOn[sn], "tpmsPSeg" + (sw[sn] ? " tpmsOn" : ""));
+                putC(el.swOff[sn], "tpmsPSeg tpmsPSegOff" + (sw[sn] ? "" : " tpmsOn"));
             }
-            el.cpLbl.innerHTML = T.cpRow;
-            el.cpSeg.off.innerHTML = T.off;
-            el.cpSeg.warn.innerHTML = T.cpWarn;
-            el.cpSeg.on.innerHTML = T.cpOn;
+            putH(el.cpLbl, T.cpRow);
+            putH(el.cpSeg.off, T.off);
+            putH(el.cpSeg.warn, T.cpWarn);
+            putH(el.cpSeg.on, T.cpOn);
             for (var cm in el.cpSeg) {
                 if (el.cpSeg.hasOwnProperty(cm)) { el.cpSeg[cm].className = "tpmsPSeg tpmsPCp" + (CP === cm ? " tpmsOn" : ""); }
             }
-            el.cpMove.innerHTML = T.cpMove;
-            el.pFoot.innerHTML = T.dashHint;
-            el.pFeed.innerHTML = "data: " + (state.feed || "-");
+            putH(el.cpMove, T.cpMove);
+            putH(el.pFoot, T.dashHint);
+            putH(el.pFeed, "data: " + (state.feed || "-"));
             var skBtns = el.pSkin.childNodes;
-            skBtns[0].innerHTML = T.skinSimple;
-            skBtns[1].innerHTML = T.skinXray;
-            skBtns[0].className = "tpmsPUnitBtn" + ((SKIN === "simple") ? " tpmsOn" : "");
-            skBtns[1].className = "tpmsPUnitBtn" + ((SKIN === "xray") ? " tpmsOn" : "");
+            putH(skBtns[0], T.skinSimple);
+            putH(skBtns[1], T.skinXray);
+            putC(skBtns[0], "tpmsPUnitBtn" + ((SKIN === "simple") ? " tpmsOn" : ""));
+            putC(skBtns[1], "tpmsPUnitBtn" + ((SKIN === "xray") ? " tpmsOn" : ""));
             var vBtns = el.pView.childNodes;
             for (var vb = 0; vb < vBtns.length; vb++) {
                 var vkey = vBtns[vb].getAttribute("data-v");
-                vBtns[vb].innerHTML = T["view" + vkey.charAt(0).toUpperCase() + vkey.slice(1)];
-                vBtns[vb].className = "tpmsPUnitBtn" + ((VIEW === vkey) ? " tpmsOn" : "");
+                putH(vBtns[vb], T["view" + vkey.charAt(0).toUpperCase() + vkey.slice(1)]);
+                putC(vBtns[vb], "tpmsPUnitBtn" + ((VIEW === vkey) ? " tpmsOn" : ""));
             }
             var uBtns = el.pUnit.childNodes;
             for (var u = 0; u < uBtns.length; u++) {
@@ -1970,24 +2488,38 @@
                 var isOn = (ub.textContent.charAt(0) === "\u00b0")
                     ? (ub.textContent === "\u00b0" + TUNIT)
                     : (ub.textContent === UNIT);
-                ub.className = "tpmsPUnitBtn" + (isOn ? " tpmsOn" : "");
+                putC(ub, "tpmsPUnitBtn" + (isOn ? " tpmsOn" : ""));
             }
         }
 
         scanTo(!ok);
-        el.view.className = "tpmsView" + (state.open ? " tpmsShow" : "") + (ok ? "" : " tpmsWait") +
-                            ((SKIN === "xray") ? " tpmsXr" : "");
-        el.title.className = "tpmsTitle" + (state.open ? " tpmsShow" : "");
-        el.back.className = "tpmsBack" + (fromHome() ? " tpmsShow" : "");
+        if (paintTyres || wasPainted || vis !== !!state.viewShown) {
+            putC(el.view, "tpmsView" + (vis ? " tpmsShow" : "") + (ok ? "" : " tpmsWait") +
+                            ((SKIN === "xray") ? " tpmsXr" : "") + (prefsKnown() ? "" : " tpmsPrefWait") +
+                            (nat.covered ? " tpmsUnder" : ""));
+            reFx(el.view);
+        }
+        if (vis || state.viewShown) {
+            // the title waits for the saved language too (the status bar keeps its own until then)
+            putC(el.title, "tpmsTitle" + ((vis && prefsKnown()) ? " tpmsShow" : ""));
+            putC(el.back, "tpmsBack" + ((fromHome() && vis) ? " tpmsShow" : ""));
+            reFx(el.title); reFx(el.back);
+        }
+        state.viewShown = vis;
+        state.tyresPainted = paintTyres;
+        // Measure only after the view is displayed, including the first open.
+        if (paintTyres && !state.stFit) { state.stFit = statusBalloon() !== false; }
 
         // Home-screen widget: four pressures at a glance, only on Home, and
         // only while it is turned on in Settings.
         var onHome = homeWanted();
+        if (onHome || homeShown) {
+            putC(el.home, "tpmsHome" + (onHome ? " tpmsShow" : "") + ((onHome && !ok) ? " tpmsOff" : ""));
+        }
         homeShown = onHome;
-        el.home.className = "tpmsHome" + (onHome ? " tpmsShow" : "") + ((onHome && !ok) ? " tpmsOff" : "");
         if (onHome) {
-            el.homeTitle.innerHTML = "TPMS · " + UNIT + (last ? '<span class="tpmsHomeWhen">' + when(last.t) + "</span>" : "");
-            el.homeBtn.innerHTML = T.homeBtn;
+            putH(el.homeTitle, "TPMS · " + UNIT + (last ? '<span class="tpmsHomeWhen">' + when(last.t) + "</span>" : ""));
+            putH(el.homeBtn, T.homeBtn);
             var pos = HOME_POS[LANG] || HOME_POS.en;
             for (var m = 0; m < TYRES.length; m++) {
                 var mk = TYRES[m];
@@ -1995,10 +2527,10 @@
                 // Like the phone app: pressure plus temperature per tyre,
                 // with the unit in the title line.
                 var tmp = (mt && typeof mt.temp === "number") ? fmtTD(mt.temp) : "--";
-                el.homePos[mk].innerHTML = pos[mk];
-                el.homeVal[mk].innerHTML = fmtPU(mt && mt.p) +
-                                           "<small>" + tmp + "°</small>";
-                el.homeVal[mk].className = "tpmsHomeVal" + ((ok && problem(mt, limits)) ? " tpmsBad" : "");
+                putH(el.homePos[mk], pos[mk]);
+                putH(el.homeVal[mk], fmtPU(mt && mt.p) +
+                                           "<small>" + tmp + "°</small>");
+                putC(el.homeVal[mk], "tpmsHomeVal" + ((ok && problem(mt, limits)) ? " tpmsBad" : ""));
             }
         }
         renderCp(ok, d, last, limits, probs);
@@ -2016,41 +2548,59 @@
     function renderCp(ok, d, last, limits, probs) {
         var on = cpWanted(ok, last, probs);
         cpCtx = !!CP_CTX[where()];
-        el.cpEdit.className = "tpmsCpEdit" + (state.placing ? " tpmsShow" : "");
+        if (state.placing || state.cpEditShown) {
+            putC(el.cpEdit, "tpmsCpEdit" + (state.placing ? " tpmsShow" : ""));
+        }
+        state.cpEditShown = state.placing;
+        if (!on && !state.cpShown) { return; }
+        state.cpShown = on;
         if (state.placing) {
-            el.cpHint.innerHTML = T.cpHint;
-            el.cpDone.innerHTML = T.done;
-            el.cpUndo.innerHTML = T.cancel;
+            putH(el.cpHint, T.cpHint);
+            putH(el.cpDone, T.done);
+            putH(el.cpUndo, T.cancel);
         }
         var anyBad = false;
         if (on) {
-            el.cp.style.left = CPX + "px";
-            el.cp.style.top = CPY + "px";
+            if (el.cp.style.left !== CPX + "px") { el.cp.style.left = CPX + "px"; }
+            if (el.cp.style.top !== CPY + "px") { el.cp.style.top = CPY + "px"; }
             var pos = HOME_POS[LANG] || HOME_POS.en;
-            el.cpTitle.innerHTML = "TPMS<span>" + ((!ok && last) ? when(last.t) : UNIT) + "</span>";
+            putH(el.cpTitle, "TPMS<span>" + ((!ok && last) ? when(last.t) : UNIT) + "</span>");
             for (var i = 0; i < TYRES.length; i++) {
                 var k = TYRES[i];
                 var t = (ok && d && d.tyres) ? d.tyres[k] : (last ? last.tyres[k] : null);
                 var bad = ok && !!problem(t, limits);
                 anyBad = anyBad || bad;
-                el.cpPos[k].innerHTML = pos[k];
-                el.cpVal[k].innerHTML = fmtPU(t && t.p) + "<small>" +
-                    ((t && typeof t.temp === "number") ? fmtTD(t.temp) : "--") + "°</small>";
-                el.cpCell[k].className = "tpmsCpCell tpmsCpCell_" + k + (bad ? " tpmsBad" : "");
+                putH(el.cpPos[k], pos[k]);
+                putH(el.cpVal[k], fmtPU(t && t.p) + "<small>" +
+                    ((t && typeof t.temp === "number") ? fmtTD(t.temp) : "--") + "°</small>");
+                putC(el.cpCell[k], "tpmsCpCell tpmsCpCell_" + k + (bad ? " tpmsBad" : ""));
             }
         }
-        el.cp.className = "tpmsCp" + (on ? " tpmsShow" : "") + ((on && !ok) ? " tpmsOff" : "") +
-                          (anyBad ? " tpmsCpAlarm" : "") + (state.placing ? " tpmsCpMoving" : "");
+        putC(el.cp, "tpmsCp" + (on ? " tpmsShow" : "") + ((on && !ok) ? " tpmsOff" : "") +
+                          (anyBad ? " tpmsCpAlarm" : "") + (state.placing ? " tpmsCpMoving" : ""));
     }
 
     // A short flash on a pressure that changed while the screen is open.
+    var flashes = {};
+    function flashStop(k) {
+        for (var id in flashes) {
+            if (!flashes.hasOwnProperty(id) || (k && id !== k)) { continue; }
+            var f = flashes[id];
+            clearTimeout(f.start); clearTimeout(f.end);
+            putC(f.node, "tpmsP");
+            delete flashes[id];
+        }
+    }
     function flashIfChanged(k, node, text) {
         var before = el.last[k];
         el.last[k] = text;
-        if (!state.open || before === undefined || before === text || text === "--") { return; }
-        node.className = "tpmsP";
-        setTimeout(function () { node.className = "tpmsP tpmsFlash"; }, 20);
-        setTimeout(function () { node.className = "tpmsP"; }, 1200);
+        if (!state.open || !onScreen() || nat.covered || state.rotating || rot.preview || rot.quiet || before === undefined || before === text || text === "--") { return; }
+        flashStop(k);
+        putC(node, "tpmsP");
+        var f = { node: node };
+        flashes[k] = f;
+        f.start = setTimeout(function () { putC(node, "tpmsP tpmsFlash"); }, 20);
+        f.end = setTimeout(function () { putC(node, "tpmsP"); delete flashes[k]; }, 1200);
     }
 
     // ------------------------------------------------------------ last values
@@ -2063,17 +2613,53 @@
     // A write when what is shown changes (at most once a minute), else every
     // SAVE_IDLE_MS: a few small writes an hour.
     var SAVE_MIN_MS = 60 * 1000, SAVE_IDLE_MS = 5 * 60 * 1000;
-    var saved = { at: 0, key: "" };
+    var saved = { at: 0, key: "", map: null };
     state.live = null;      // { t: ms, tyres } from this start
     state.liveAt = 0;
 
     function clockOk(ms) { return new Date(ms).getFullYear() >= 2024; }
 
+    // The time of day. The car's Linux clock starts at 1970 on every boot,
+    // and so does the browser's: "Updated" said 00:00 on the car (owner,
+    // 16 Oct 2026), and no last values were ever kept. The status bar's
+    // clock is right because MMUI sends it the time (syssettings
+    // SendCurrentTimeEpoch -> framework.common.updateSbClock): each time it
+    // does, keep how far the browser's clock is from it.
+    var clockOff = null;
+    function clockFrom(ms) {
+        if (ms && typeof ms.getTime === "function") { ms = ms.getTime(); }
+        if (typeof ms === "number" && clockOk(ms)) { clockOff = ms - new Date().getTime(); }
+    }
+    function hookClock() {
+        var c = window.framework && framework.common;
+        if (!c || typeof c.updateSbClock !== "function") { return false; }
+        if (c._tpmsClock) { return true; }
+        var orig = c.updateSbClock;
+        c.updateSbClock = function (ms) {
+            try { clockFrom(ms); } catch (e) { /* the clock still updates */ }
+            return orig.apply(this, arguments);
+        };
+        c._tpmsClock = true;
+        // one it was given before we came (a minute out at most)
+        try { if (clockOff === null) { clockFrom(c.getCurrentTime()); } } catch (e2) { /* the next one */ }
+        return true;
+    }
+    // now, as the status bar has it (the browser's own while MMUI has said nothing)
+    function wallMs() {
+        var t = new Date().getTime();
+        return (clockOff === null) ? t : t + clockOff;
+    }
+
     // "20:28" today, "12/10 20:28" another day
     function when(ms) {
-        var t = new Date(ms), n = new Date();
+        var t = new Date(ms), n = new Date(wallMs());
         function two(x) { return (x < 10 ? "0" : "") + x; }
-        var hm = two(t.getHours()) + ":" + two(t.getMinutes());
+        // in the status bar's own format (StatusBarCtrl: 12 h is "2:05", no AM/PM)
+        var h = t.getHours(), hm;
+        var f12 = false;
+        try { f12 = framework.localize.getTimeFormat() === "12hrs"; } catch (e) { f12 = false; }
+        if (f12) { hm = ((h > 12) ? h - 12 : (h === 0) ? 12 : h) + ":" + two(t.getMinutes()); }
+        else { hm = two(h) + ":" + two(t.getMinutes()); }
         if (t.toDateString() === n.toDateString()) { return hm; }
         return two(t.getDate()) + "/" + two(t.getMonth() + 1) + " " + hm;
     }
@@ -2090,11 +2676,11 @@
                                 temp: typeof v[1] === "number" ? v[1] : null };
             any = any || typeof v[0] === "number";
         }
-        return any ? { t: l.t * 1000, tyres: tyres } : null;
+        return any ? { t: l.t * 1000, tyres: tyres, map: d.map } : null;
     }
 
     function keepLive(d) {
-        var now = new Date().getTime();
+        var now = wallMs();
         if (!clockOk(now) || !d.tyres) { return; }
         var tyres = {}, q = "", key = "", any = false;
         for (var i = 0; i < TYRES.length; i++) {
@@ -2107,12 +2693,15 @@
             key += p + "," + c + " ";
         }
         if (!any) { return; }   // the box is there but its sensors asleep
-        state.live = { t: now, tyres: tyres };
+        state.live = { t: now, tyres: tyres, map: d.map };
         state.liveAt = now;
-        var due = (key !== saved.key) ? now - saved.at >= SAVE_MIN_MS : now - saved.at >= SAVE_IDLE_MS;
+        // A confirmed rotation must also update the saved readings' positions.
+        var due = (validMap(d.map) && d.map !== saved.map) ||
+                  ((key !== saved.key) ? now - saved.at >= SAVE_MIN_MS : now - saved.at >= SAVE_IDLE_MS);
         if (!due) { return; }
         saved.at = now;
         saved.key = key;
+        saved.map = d.map;
         cmdSend("last?t=" + Math.floor(now / 1000) + q, function () { /* best effort */ });
     }
 
@@ -2131,13 +2720,23 @@
     //   xhr-http    data.json from tpms-cmd.lua, GET /data (CORS)
     // Which one is in use goes to tpms-cmd.lua's /log (an image request, no
     // CORS needed) and shows at the foot of the Settings panel.
+    // script-http goes first: it is the one the car uses (owner, 16 Oct
+    // 2026), and each feed that fails first costs three polls (6 s) of an
+    // empty screen after every start.
     var DATA_JS = DATA.replace(/\.json$/, ".js");
-    var FEEDS = window.TPMS_FEEDS || ["xhr-file", "script-file", "script-http", "xhr-http"];
-    var feed = { i: 0, miss: 0, busy: false, ok: {}, said: {} };
+    var FEEDS = window.TPMS_FEEDS || ["script-http", "xhr-http", "xhr-file", "script-file"];
+    var feed = { i: 0, miss: 0, busy: false, ok: {}, said: {}, stable: 0, key: null };
 
     function hmiLog(m) {
         if (feed.said[m]) { return; }      // each news once per start
         feed.said[m] = true;
+        trace(m);
+    }
+    // Every time, for the few actions worth a line (each one is a request,
+    // and on the car a Lua start): what the screen did before a freeze is
+    // in /data_persist/tpms/log/hmi.log after the restart (owner, 18 Oct
+    // 2026: the head unit froze on the third tyre picked with the knob).
+    function trace(m) {
         try { new Image().src = CMD + "log?m=" + encodeURIComponent(m) + "&_=" + new Date().getTime(); } catch (e) { /* no log */ }
     }
 
@@ -2174,9 +2773,31 @@
         (document.getElementsByTagName("head")[0] || document.body).appendChild(s);
     }
 
+    // Nothing of ours on screen (the tyre screen, Settings, the home widget,
+    // the box over CarPlay): a poll every IDLE_POLL_MS is enough for the
+    // status-bar warning, and a third of the work for a browser that runs
+    // all drive long. A visible surface can use 4 s after stable samples;
+    // startup, editing and visible alarms retain the 2 s cadence.
+    var IDLE_POLL_MS = 6000, CALM_POLL_MS = 4000, lastPoll = 0;
+    function idle() {
+        return !!state.seqAt && !state.open && !nat.layer && !state.panel && !homeWanted() &&
+               !(CP !== "off" && CP_CTX[where()]);
+    }
+    function tick() {
+        // Four identical fresh samples allow nominal 4 s polls on visible
+        // surfaces. Editing, visible alarms and recovery keep 2 s; the
+        // existing fully hidden 6 s cadence is unchanged.
+        var period = idle() ? IDLE_POLL_MS :
+            (feed.stable >= 3 && !state.rotating && !nat.layer && !state.panel && !state.probs.length ? CALM_POLL_MS : POLL_MS);
+        var elapsed = new Date().getTime() - lastPoll;
+        if (elapsed >= 0 && elapsed < period - 200) { return; }
+        poll();
+    }
+
     function poll() {
         if (feed.busy) { return; }
         feed.busy = true;
+        lastPoll = new Date().getTime();
         var name = FEEDS[feed.i % FEEDS.length];
         var now = new Date().getTime();
         var got = function (d, why) {
@@ -2184,7 +2805,12 @@
             // new = a seq we have not seen (or no seq at all: the simulator)
             var isNew = d && (typeof d.seq !== "number" || d.seq !== state.seq);
             if (d && d.seq !== state.seq) { state.seq = d.seq; state.seqAt = new Date().getTime(); }
-            if (d) { state.data = d; state.fails = 0; adoptCfg(d.cfg); }
+            if (d && isNew && fresh(d)) {
+                var key = JSON.stringify([d.connected, d.map, d.tyres, d.limits, d.cfg, d.last]);
+                feed.stable = key === feed.key ? Math.min(3, feed.stable + 1) : 0;
+                feed.key = key;
+            } else { feed.stable = 0; feed.key = null; }
+            if (d) { state.data = d; state.fails = 0; adoptCfg(d.cfg); rotationRead(d); }
             if (d && fresh(d)) { keepLive(d); }
             else if (++state.fails >= 3) { state.data = { connected: false }; }
             if (isNew) {
@@ -2216,6 +2842,7 @@
                 try { hooked = hookSystem(); } catch (e) { hooked = false; }
             }
             try { hookKnob(); } catch (e) { /* the panel's key handling still works */ }
+            try { hookClock(); } catch (e) { /* the browser's clock, then */ }
             if (state.open && where() !== state.openedAt) { show(false); }
             if (el.home && homeWanted() !== homeShown) { render(); }
             if (el.cp && !!CP_CTX[where()] !== cpCtx) { render(); }
@@ -2227,11 +2854,38 @@
         build();
         render();
         hmiLog("hmi start " + location.href);
+        // A script error anywhere on the page, once per message: the HMI's
+        // own handler (if any) still runs.
+        var prevError = window.onerror;
+        window.onerror = function (msg, url, line) {
+            hmiLog("js error " + msg + " " + String(url || "").split("/").pop() + ":" + line);
+            return (typeof prevError === "function") ? prevError.apply(this, arguments) : false;
+        };
         poll();
-        setInterval(poll, POLL_MS);
+        setInterval(tick, POLL_MS);
+        setTimeout(render, PREF_WAIT_MS + 50);   // no data by then: the defaults
         watch();
     }
 
+    // The saved settings as the stock HMI gets its own from MMUI at every
+    // start: tpmsd.lua keeps cfg.js beside the cfg file, so they are here at
+    // once, not when the daemon and the loopback service are up (which is
+    // when data.json brings them, and the screen showed the defaults until
+    // then). Same file:// load as tpms.js itself; no query string on a
+    // file:// URL. Missing (a first start): data.json still brings them.
+    function savedLoad() {
+        var s = document.createElement("script");
+        window.TPMS_SAVED = function (c) {
+            window.TPMS_SAVED = null;
+            adoptCfg(c);
+            if (el.view) { render(); }
+        };
+        s.onerror = function () { if (s.parentNode) { s.parentNode.removeChild(s); } };
+        s.src = BASE + "../cfg.js";
+        (document.getElementsByTagName("head")[0] || document.documentElement).appendChild(s);
+    }
+
     cfgLoad();
+    savedLoad();
     start();
 })();

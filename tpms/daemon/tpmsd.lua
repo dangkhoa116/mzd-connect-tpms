@@ -44,6 +44,10 @@ Alert settings: the cfg file (same writer) is one line
 "limits" stays the receiver's own (the THACO app sets those on the box), so
 the HMI can show both. "home" and "notify" (true/false, null = not set) are
 the on/off switches for the home-screen widget and the status-bar notification.
+The same "cfg" also goes to cfg.js beside the cfg file (TPMS_SAVED({...});),
+rewritten only when it changes. tpms.js loads it over file:// as it starts,
+the way MMUI hands the stock HMI its settings at every start, so the saved
+skin and language are there before this daemon or the loopback service are.
 
 Sensors with no box (16 Oct 2026): A lines are decoded by brand (BRANDS
 below). What was heard lately goes into data.json as "near", for the screen's
@@ -252,6 +256,7 @@ local CFG_CHOICES = {
 -- where the CarPlay box sits (screen px, tpms-cmd.lua checks the same)
 local CFG_SPOTS = { cpx = 800, cpy = 480 }
 local cfg_read_at = nil
+local cfgjs_said = nil   -- what cfg.js holds (nil: not written by this start)
 
 local function read_cfg()
     local c = { low = nil, high = nil, temp = nil, home = nil, notify = nil }
@@ -336,6 +341,27 @@ local function choices_json()
         if CFG[k] then out[#out + 1] = string.format(',"%s":%d', k, CFG[k]) end
     end
     return table.concat(out)
+end
+
+local function cfg_json()
+    return string.format('{"low":%s,"high":%s,"temp":%s,"home":%s,"notify":%s%s}',
+        num(CFG.low), num(CFG.high), num(CFG.temp), bool(CFG.home), bool(CFG.notify), choices_json())
+end
+
+-- cfg.js for tpms.js's start (see the top). On flash, so only on a change.
+local function write_cfgjs()
+    local j = cfg_json()
+    if j == cfgjs_said or not opt.cfg then return end
+    local js = opt.cfg .. ".js"
+    local g = io.open(js .. ".tmp", "w")
+    if not g then return end
+    g:write("TPMS_SAVED(", j, ");\n")
+    g:close()
+    if not os.rename(js .. ".tmp", js) then
+        os.remove(js)   -- Windows (tests) won't rename over a file; Linux does
+        if not os.rename(js .. ".tmp", js) then return end
+    end
+    cfgjs_said = j
 end
 
 -- ,"last":{"t":1791812659,"fl":[2.4,30],...} or nothing
@@ -556,6 +582,7 @@ end
 local function to_json()
     refresh_map()
     refresh_cfg()
+    write_cfgjs()
     local now = uptime()
     local tyres, limits, extra = S.tyres, S.limits, ""
     local connected = S.bridge == "up" and S.have_frame
@@ -600,10 +627,10 @@ local function to_json()
             t.low_batt ~= nil and (',"low_batt":' .. bool(t.low_batt)) or "")
     end
     return string.format(
-        '{"connected":%s,"age":%s,"tyres":{%s},"limits":{"low":%s,"high":%s,"temp":%s},"cfg":{"low":%s,"high":%s,"temp":%s,"home":%s,"notify":%s%s},"bridge":"%s","rssi":%s,"map":"%s %s %s %s","seq":%d%s%s%s%s}',
+        '{"connected":%s,"age":%s,"tyres":{%s},"limits":{"low":%s,"high":%s,"temp":%s},"cfg":%s,"bridge":"%s","rssi":%s,"map":"%s %s %s %s","seq":%d%s%s%s%s}',
         connected and "true" or "false", num(age), table.concat(parts, ","),
         num(limits.low), num(limits.high), num(limits.temp),
-        num(CFG.low), num(CFG.high), num(CFG.temp), bool(CFG.home), bool(CFG.notify), choices_json(),
+        cfg_json(),
         S.bridge, num(S.rssi),
         MAP.fl, MAP.fr, MAP.rl, MAP.rr, S.seq, last_json(), extra, near_json(now), receivers_json(now))
 end

@@ -13,6 +13,7 @@ Files are copied byte for byte (LF endings) and checked for CR bytes, which
 BusyBox sh would choke on.
 """
 import os
+import re
 import shutil
 import sys
 import time
@@ -71,8 +72,10 @@ else:
 # The touch install: Mazda's update dialog, through TouchTune's trigger, runs
 # install-patches.sh (our launcher) -> tpms-touch.sh, which drives the same
 # tpms-install.sh / tpms-rollback.sh, and tpms-v3.sh to switch a trial off.
-ROOT_FILES["install-patches.sh"] = os.path.join(HERE, "install-patches.sh")
+LAUNCHER = os.path.join(HERE, "install-patches.sh")   # the launcher shared by all touch kits
 ROOT_FILES["tpms-touch.sh"] = os.path.join(HERE, "tpms-touch.sh")
+ROOT_FILES["cmu-logs.sh"] = os.path.join(HERE, "cmu-logs.sh")
+ROOT_FILES["LOG-STEPS.txt"] = os.path.join(HERE, "LOG-STEPS.txt")
 ROOT_FILES["tpms-v3.sh"] = os.path.join(TPMS, "tools", "tpms-v3.sh")
 ROOT_FILES["tpms-hci-probe.sh"] = os.path.join(TPMS, "tools", "tpms-hci-probe.sh")   # tpms-v3.sh on-hci
 # TouchTune's own trigger files (GPL-3.0, Miatafy) are not in this repo; they
@@ -80,9 +83,58 @@ ROOT_FILES["tpms-hci-probe.sh"] = os.path.join(TPMS, "tools", "tpms-hci-probe.sh
 TOUCHTUNE = os.environ.get("TPMS_TOUCHTUNE") or os.path.join(
     os.path.expanduser("~"), "Downloads", "mzd-wireless-carplay-v1.0.3-ALL-IN-ONE")
 TOUCHTUNE_FILES = ("jci-autoupdate", "LAUNCHER.NAME", "TOUCHTUNE.ID", "LICENSE", "NOTICE")
-# This launcher marks itself, so a CarPlay payload already on the stick can
-# be told apart and kept (renamed, never overwritten).
-LAUNCHER_MARK = b"the touch launcher for this stick"
+# --- the shared touch launcher ----------------------------------------------
+# install-patches.sh is the same file in every kit (TPMS, VIETNAV, ...): it
+# only picks one of the *-touch.sh payloads on the stick. Keep this block in
+# step with the VIETNAV kit's build-kit.py (mzd-vietnav-hud).
+SHARED_MARK = re.compile(rb"^# mzd-touch-launcher: (\d+)$", re.M)
+# The first launchers (TPMS, VIETNAV) said this and knew one other kit only.
+OLD_MARK = b"the touch launcher for this stick"
+
+
+def launcher_version(body):
+    m = SHARED_MARK.search(body)
+    return int(m.group(1)) if m else None
+
+
+def place_launcher(dest, ours_path):
+    """Puts the shared launcher at dest/install-patches.sh without losing any
+    kit's payload. Returns None, or an error string (nothing written then)."""
+    with open(ours_path, "rb") as f:
+        ours = f.read()
+    old = os.path.join(dest, "install-patches.sh")
+    plan = []                                   # renames, done only if all is well
+    # An older stick of ours kept the CarPlay payload as other-touch.sh.
+    other = os.path.join(dest, "other-touch.sh")
+    wcp = os.path.join(dest, "wcp-touch.sh")
+    if os.path.isfile(other) and not os.path.exists(wcp):
+        with open(other, "rb") as f:
+            if b"wcp-enable.sh" in f.read():
+                plan.append((other, wcp))
+    if os.path.isfile(old):
+        with open(old, "rb") as f:
+            body = f.read()
+        v = launcher_version(body)
+        if v is not None:
+            if v > launcher_version(ours):
+                print("note: the stick has a newer shared launcher (v%d) - kept" % v)
+                ours = None
+        elif OLD_MARK not in body:
+            # Another kit's own payload (the CarPlay kit's, typically): keep it.
+            keep = wcp if b"wcp-enable.sh" in body else other
+            leaving = [src for src, _ in plan]
+            if (os.path.exists(keep) and keep not in leaving) or any(dst == keep for _, dst in plan):
+                return ("%s is another kit's payload and %s already exists - sort "
+                        "the stick out by hand" % (old, keep))
+            plan.append((old, keep))
+    for src, dst in plan:
+        os.rename(src, dst)
+        print("kept %s as %s" % (os.path.basename(src), os.path.basename(dst)))
+    if ours is not None:
+        with open(old, "wb") as f:
+            f.write(ours)
+    return None
+
 
 # Anything that is really bytes, not text: the CR check below is about shell
 # and JS line endings and would reject every PNG on sight.
@@ -108,27 +160,36 @@ def copy(src, dst):
         f.write(data)
 
 
+def version():
+    """tpms/VERSION, and the error if tpms.js does not carry the same one."""
+    with open(os.path.join(TPMS, "VERSION")) as f:
+        v = f.read().strip()
+    with open(KIT_FILES["hmi/tpms.js"], encoding="utf-8") as f:
+        m = re.search(r'var TPMS_VERSION = "([^"]*)";', f.read())
+    if not re.match(r"^\d+\.\d+\.\d+$", v):
+        return v, "tpms/VERSION is %r, not x.y.z" % v
+    if not m or m.group(1) != v:
+        return v, "tpms.js TPMS_VERSION is %s, tpms/VERSION is %s" % (m and m.group(1), v)
+    return v, None
+
+
 def main():
     dest = sys.argv[1] if len(sys.argv) > 1 else os.path.join(TPMS, "dist")
     # Check everything first, so a bad file never leaves a half-built stick.
     errors = [e for name, src in list(ROOT_FILES.items()) + list(KIT_FILES.items())
+              + [("install-patches.sh", LAUNCHER)]
               for e in [check(src, name)] if e]
+    ver, err = version()
+    if err:
+        errors.append(err)
     if errors:
         sys.exit("!! " + "\n!! ".join(errors) + "\nnothing written")
     os.makedirs(dest, exist_ok=True)
-    # A wireless-CarPlay touch payload already on the stick keeps working:
-    # it becomes wcp-touch.sh, which our launcher offers next to TPMS.
-    old = os.path.join(dest, "install-patches.sh")
-    if os.path.isfile(old):
-        with open(old, "rb") as f:
-            body = f.read()
-        if LAUNCHER_MARK not in body:
-            keep = os.path.join(dest, "wcp-touch.sh")
-            if os.path.exists(keep):
-                sys.exit("!! %s is not ours and %s already exists - sort the "
-                         "stick out by hand; nothing written" % (old, keep))
-            os.rename(old, keep)
-            print("kept the CarPlay touch payload as wcp-touch.sh")
+    # The launcher shared by all touch kits goes in first: it is the only
+    # file another kit might also own, and it fails before anything is written.
+    err = place_launcher(dest, LAUNCHER)
+    if err:
+        sys.exit("!! " + err + "; nothing written")
     # TouchTune's trigger: copied when the stick does not have it yet.
     up = [f for f in os.listdir(TOUCHTUNE) if f.endswith(".up")] if os.path.isdir(TOUCHTUNE) else []
     if os.path.isdir(TOUCHTUNE) and len(up) == 1:
@@ -166,7 +227,7 @@ def main():
                 raise
             time.sleep(0.5)
     n = len(ROOT_FILES) + len(KIT_FILES)
-    print("kit written to %s (%d files)" % (dest, n))
+    print("kit %s written to %s (%d files)" % (ver, dest, n))
 
 
 if __name__ == "__main__":

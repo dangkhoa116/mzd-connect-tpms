@@ -33,7 +33,7 @@ TARGETS = [
     ("stage.svg",    "stage.png",    720, 416, ".tpmsStage, the whole screen"),
     ("glow.svg",     "glow.png",     124, 124, ".tpmsGlow at its largest (96 views scale down)"),
     ("glow-bad.svg", "glow-bad.png", 124, 124, "same, alarm colour"),
-    ("scan.svg",     "scan.png",     300, 300, ".tpmsScan"),
+    ("scan.svg",     "scan.png",     340, 340, ".tpmsScan"),
     ("gear.svg",     "gear.png",      18,  18, "settings button"),
 ]
 

@@ -99,13 +99,18 @@ You need root on the head unit (see mzd-evo/mzd-connect-1-root).
 
 1. Build the kit onto the stick: `python tpms/install/build-kit.py E:\`.
 2. Car parked, engine on, THACO phone app closed. Insert the stick, tap
-   install on Mazda's update dialog, then **TPMS → CAI DAT**.
-3. Remove the stick. Do a real power-down: ignition off, door open, screen
-   dark, then 30 s. Start again.
+   install on Mazda's update dialog, then **CAI DAT → TPMS → CAI DAT**.
+3. Remove the stick. The head unit restarts by itself. If TPMS or
+   Bluetooth is not back after that, do a real power-down: ignition off,
+   door open, screen dark, then 30 s. Start again.
 
 The step cards are `tpms/install/TPMS-INSTALL-STEPS.txt` (with a terminal
 fallback) and `TPMS-UNINSTALL-STEPS.txt`. To uninstall, insert the stick and
-choose **TPMS → GO BO**.
+choose **CAI DAT → TPMS → GO BO**; it restarts by itself too.
+
+For diagnostics, choose **Log** on the first USB menu and wait for completion.
+One `cmu-logs-*` folder contains available CMU, TPMS and SpeedMap evidence,
+with privacy filters and size limits. **HUY** only exits. See `LOG-STEPS.txt`.
 
 ### Building the kit
 
@@ -130,12 +135,21 @@ BUSYBOX=busybox.exe python tpms/tools/test-hci-probe.py   # busybox-w32
 # in WSL:
 BUSYBOX=none python3 tpms/install/test_install.py         # installer, fake CMU, failure injection
 BUSYBOX=none python3 tpms/install/test_wrapper.py         # the bds wrapper
+python3 tpms/install/test_cmu_logs.py                     # shared Log menu/collector, fake CMU
 sh tpms/v3/run_tests.sh --arm                             # library unit + end-to-end, ARM build gate
 ASH="busybox sh" sh tpms/v3/dry_run.sh                    # as root: tpms-v3.sh against a fake CMU
 ```
 
 Do not run `test_install.py` under a full Linux BusyBox. Its own `mount`
 applet ignores the stub and remounts your root read-only. Use `BUSYBOX=none`.
+
+## Version
+
+`tpms/VERSION` holds the version (x.y.z), and each release is tagged `vx.y.z`.
+The car shows it in Settings > About, and the touch installer shows the
+stick's version in its title and the installed one in its status line. To bump
+it, change `tpms/VERSION` and `TPMS_VERSION` in `tpms/hmi/tpms.js` together:
+`build-kit.py` refuses a kit where they differ.
 
 ## License
 
@@ -155,11 +169,20 @@ tự đọc bộ thu.
 **Cài:**
 1. `python tpms/install/build-kit.py E:\` để chép bộ cài ra USB.
 2. Đỗ xe, nổ máy, đóng hẳn app THACO. Cắm USB, bấm cài đặt trên hộp thoại
-   cập nhật của Mazda, rồi chọn **TPMS → CAI DAT**.
-3. Rút USB và **tắt nguồn thật**: tắt máy, mở cửa, đợi màn hình tối hẳn, thêm
-   30 giây. Nổ máy lại.
+   cập nhật của Mazda, rồi chọn **CAI DAT → TPMS → CAI DAT**.
+3. Rút USB. Màn hình tự khởi động lại. Nếu sau đó TPMS hay Bluetooth không
+   lên thì **tắt nguồn thật**: tắt máy, mở cửa, đợi màn hình tối hẳn, thêm
+   30 giây, rồi nổ máy lại.
 
-**Gỡ:** cắm USB, chọn **TPMS → GO BO**, rồi tắt nguồn thật.
+**Gỡ:** cắm USB, chọn **CAI DAT → TPMS → GO BO**, xe cũng tự khởi động lại.
+
+**Lấy log:** chọn **Log** ở màn hình USB đầu tiên, đợi báo xong. Thư mục
+`cmu-logs-*` gom chẩn đoán CMU, TPMS và SpeedMap đang có, có lọc thông tin
+riêng tư và giới hạn dung lượng. **HUỶ** chỉ thoát. Xem `LOG-STEPS.txt`.
+
+**Phiên bản:** ghi trong `tpms/VERSION`, mỗi bản có tag `vx.y.z`. Trên xe xem ở
+Settings > Thông tin. Hộp thoại cài hiện bản trên USB ở tiêu đề và bản đang cài
+ở dòng trạng thái.
 
 **Cảm biến hãng khác:** nhiều loại cảm biến BLE rẻ tự phát số liệu, không cần
 bộ thu. Hiện hỗ trợ TP630 (ZEEPIN) và BR. Vào **Cài đặt → Thiết bị TPMS** để

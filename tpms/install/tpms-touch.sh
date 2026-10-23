@@ -16,8 +16,13 @@
 #             the SAME tested installer as the terminal:
 #                 tpms-install.sh --sw --yes
 #   GO BO:    runs the same tested tpms-rollback.sh.
-#   It never reboots: the bds wrapper and the BLE service pack need a real
-#   power-down, so the last screen asks for one.
+#   Done, it restarts the car's screen (owner, 16 Oct 2026), as the CarPlay
+#   touch kit does: Mazda's own SafeReboot over D-Bus, plain reboot only if
+#   that is not there. The wrapper and the BLE service pack take effect at
+#   bds's next start, which a reboot is. It then exits 75, which tells the
+#   shared launcher the unit is restarting, so it offers no other kit.
+#   Anything that did not finish restarts nothing, and says so. If TPMS or Bluetooth does not come back
+#   after the restart, a real power-down is the next step (the card).
 #
 # Everything it changes is what those scripts change, with their backups,
 # checks and rollback. It fails closed: if the car is not fully up (the
@@ -31,13 +36,18 @@ set -u
 HERE=$(cd "$(dirname "$0")" 2>/dev/null && pwd) || HERE=$(dirname "$0")
 
 DIALOG=/jci/tools/jci-dialog
+DBUS=/usr/bin/dbus-send
+REBOOT_WAIT=3      # seconds for the last screen to be read
 WDOG="/sys/class/gpio/Watchdog Disable/value"
 BDS=/jci/bds/bds
 STAGE=/jci/scripts/stage_wifi.sh
 DIR=/data_persist/tpms
 WSIG="TPMS bds wrapper, production"
 TSIG="tpms-v3 trial wrapper"
-T="TPMS"
+# The version in a tpms.js (var TPMS_VERSION = "x.y.z"), empty if none.
+ver() { sed -n 's/^ *var TPMS_VERSION = "\([0-9.]*\)";.*/\1/p' "$1" 2>/dev/null | head -n 1; }
+KV=`ver "$HERE/tpms-kit/hmi/tpms.js"`
+T="TPMS${KV:+ $KV}"
 
 # Log to the USB when it will take a write; otherwise wherever stdout goes.
 mount -o rw,remount "$HERE" 2>/dev/null || true
@@ -71,50 +81,13 @@ for f in tpms-install.sh tpms-rollback.sh tpms-precheck.sh tpms-v3.sh tpms-kit/t
     fi
 done
 
-# ------------------------------------------------------------- the logs
-# Every insertion takes the add-on's logs home, whatever is tapped next:
-# the live ones from /tmp, the keeper's copies on flash (this start's and
-# the one before), the wrapper's notes, a watchdog's evidence, and the
-# install and rollback logs. None of them carries Bluetooth payload bytes.
-SAVE="$HERE/tpms-logs-`date +%Y%m%d-%H%M%S 2>/dev/null`"
-for f in /tmp/tpms/v3.log /tmp/tpms/v3b.log /tmp/tpms/v3.pulse /tmp/tpms/boot.log \
-         /tmp/tpms/data.json /tmp/tpms/data.js /tmp/tpms/hmi.log /tmp/tpms/tpmsd.log "$DIR"/log/* "$DIR/wrapper.log" "$DIR/v3-watchdog.log" \
-         /data_persist/tpms-install.log /data_persist/tpms-rollback.log; do
-    [ -f "$f" ] || continue
-    mkdir -p "$SAVE" 2>/dev/null || break
-    case "$f" in
-        "$DIR"/log/*) n="flash-`basename "$f"`" ;;
-        /tmp/*)       n="live-`basename "$f"`" ;;
-        *)            n=`basename "$f"` ;;
-    esac
-    cp "$f" "$SAVE/$n" 2>/dev/null
-done
-# and what is in place right now, so a missing screen entry or a silent
-# radio can be told apart at home: files, switches, processes
-if mkdir -p "$SAVE" 2>/dev/null; then
-    {
-        echo "uptime `cat /proc/uptime 2>/dev/null`"
-        for p in /data/integration /data_persist/tpms /data_persist/tpms/hmi /data_persist/tpms/log /tmp/tpms /jci/bds; do
-            echo "--- ls $p"; ls -la "$p" 2>&1
-        done
-        echo "--- the screen loader"; cat /data/integration/developer_mode_GuiConfig.js 2>&1
-        echo "--- stage_wifi.sh"; cat "$STAGE" 2>&1
-        echo "--- bds, first lines"; head -n 3 "$BDS" 2>&1
-        for s in route disabled bds-off bds-fails keep-logs; do
-            [ -e "$DIR/$s" ] && echo "--- $s: `head -n 1 "$DIR/$s" 2>/dev/null`"
-        done
-        echo "--- processes"; ps 2>/dev/null | grep -E "bds|tpms|lua|tcpsvd|opera" | grep -v grep
-        echo "--- mounts"; grep -E " / | /tmp/mnt/data | /tmp/mnt/data_persist " /proc/mounts 2>&1
-    } > "$SAVE/diag.txt" 2>&1
-fi
-[ -d "$SAVE" ] && log "logs saved to `basename "$SAVE"`"
-# FAT on a stick the owner pulls out without warning: write it down now
-sync
+# Diagnostics are collected only by the shared launcher's Log button.
 
 # ------------------------------------------------------------- the status
 if grep -q "$WSIG" "$BDS" 2>/dev/null; then
     STATE=installed
-    ST="DA CAI / INSTALLED"
+    IV=`ver "$DIR/hmi/tpms.js"`
+    ST="DA CAI / INSTALLED${IV:+ $IV}"
     [ -f "$DIR/bds-off" ] && ST="$ST\nDANG TAT / switched OFF: `head -n 1 "$DIR/bds-off" 2>/dev/null`"
     TY=`sh "$HERE/tpms-v3.sh" 2>/dev/null | grep "tyres :" | head -n 1 | sed 's/^ *tyres : *//'`
     [ -n "$TY" ] && ST="$ST\n$TY"
@@ -129,7 +102,7 @@ log "status: $STATE"
 
 killall -q jci-dialog 2>/dev/null || true
 "$DIALOG" --3-button-dialog --title="$T" \
-    --text="Trang thai / Status:\n$ST\n\nCAI DAT = Install.  GO BO = Remove.  HUY = Cancel.\n\n- by dangkhoa116 -" \
+    --text="$ST\nCAI DAT = Install.  GO BO = Remove.\nHUY = Cancel." \
     --ok-label="CAI DAT" --cancel-label="GO BO" --button3-label="HUY" \
     > /dev/null 2>&1
 case "$?" in
@@ -199,8 +172,22 @@ if [ "$rc" != 0 ]; then
 fi
 
 if [ "$action" = install ]; then
-    popup "Da cai TPMS. Rut USB.\nTAT MAY, MO CUA, cho man hinh TOI HAN them 30 giay, roi no may lai.\n\nTPMS installed. Remove the USB.\nIgnition off, open the door, wait for a dark screen + 30 s, start again.\n\n- by dangkhoa116 -"
+    popup "Da cai TPMS. Rut USB. Dang khoi dong lai...\n\nTPMS installed. Remove the USB. Restarting...\n\n- by dangkhoa116 -"
 else
-    popup "Da go TPMS. Rut USB.\nTAT MAY, MO CUA, cho man hinh TOI HAN them 30 giay, roi no may lai.\n\nTPMS removed. Remove the USB.\nIgnition off, open the door, wait for a dark screen + 30 s, start again."
+    popup "Da go TPMS. Rut USB. Dang khoi dong lai...\n\nTPMS removed. Remove the USB. Restarting..."
 fi
-exit 0
+sleep "$REBOOT_WAIT"
+sync
+# Mazda's managed reboot, as the CarPlay kit; plain reboot only if it is unavailable.
+log "restarting"
+if [ -x "$DBUS" ]; then
+    "$DBUS" --address=unix:path=/tmp/dbus_service_socket --print-reply --reply-timeout=5000 \
+        --type=method_call --dest=com.jci.blm.system /com/jci/blm/system \
+        com.jci.blmsystem.Interface.SafeReboot > /dev/null 2>&1 || { log "SafeReboot failed: plain reboot"; sync; reboot; }
+else
+    log "no dbus-send: plain reboot"
+    sync
+    reboot
+fi
+# 75: the unit is restarting - the shared launcher ends the session here.
+exit 75
