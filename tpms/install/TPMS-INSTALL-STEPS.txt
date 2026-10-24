@@ -41,8 +41,8 @@ Tat nhanh: sh /tmp/mnt/sda1/tpms-rollback.sh --off roi reboot.
 
 NEU
 -----------------------------------------------------------------
-Mat Bluetooth / CarPlay   xe tu tat TPMS sau 3 lan khoi dong hong
-                          lien tiep; hoac GO BO (cach 1 hoac 2).
+Mat Bluetooth / CarPlay   bds khoi dong lai thi TPMS tu tat toi lan
+                          no may sau; van mat: GO BO (cach 1 hoac 2).
 Man hinh TPMS toan "--"   cam bien chua phat: lai them vai phut.
 Hop thoai bao loi         mang USB ve (tpms-touch.log tren USB).
 
@@ -77,6 +77,6 @@ WAY 2 - TERMINAL (if no dialog appears)
 5. As way 1, plus:     sh /tmp/mnt/sda1/tpms-v3.sh      PHOTO.
 Remove: sh /tmp/mnt/sda1/tpms-rollback.sh, then reboot.
 
-Bluetooth / CarPlay lost: it switches itself off after 3 bad starts in
-a row; or remove it (way 1 or 2). All "--": drive a little more.
+Bluetooth / CarPlay lost: if bds restarts, TPMS stays off until the next
+drive; still lost: remove it (way 1 or 2). All "--": drive a little more.
 A dialog shows an error: bring the USB home (tpms-touch.log).

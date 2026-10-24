@@ -33,8 +33,10 @@ THACO box --BLE--> the car's own Bluetooth chip --(libtpms-v3 inside bds)-->
 
 ## Safety
 
-- The bds wrapper switches itself off after 3 bad starts in a row, so the car
-  cannot bootloop. A start that survives 120 s resets the count.
+- The library gets one bds start per boot. If bds starts again in the same
+  boot (it crashed, hung and was killed by the watchdog, or was restarted),
+  the rest of that boot runs stock bds, so the car cannot bootloop. The next
+  boot tries again by itself: short drives and reboots never switch TPMS off.
 - Dry run by default. Backups go to `/data_persist` and the stick. The restore
   is byte-verified. `tpms-rollback.sh --off` is a one-command kill switch.
 - The library never logs bds's UART payload bytes (they carry pairing keys).
@@ -131,6 +133,7 @@ riêng tư và giới hạn dung lượng. **HUỶ** chỉ thoát. Xem `LOG-STEP
 Settings > Thông tin. Hộp thoại cài hiện bản trên USB ở tiêu đề và bản đang cài
 ở dòng trạng thái.
 
-**An toàn:** wrapper tự tắt sau 3 lần khởi động lỗi liên tiếp nên xe không bị
-bootloop. Mọi thay đổi đều có bản sao lưu và gỡ ra được. Không dùng MZD-AIO
+**An toàn:** mỗi lần nổ máy thư viện chỉ được nạp vào bds một lần. Nếu bds
+khởi động lại trong cùng lần đó, phần còn lại chạy bds gốc nên xe không bị
+bootloop; lần nổ máy sau tự thử lại. Mọi thay đổi đều có bản sao lưu và gỡ ra được. Không dùng MZD-AIO
 với firmware này.
