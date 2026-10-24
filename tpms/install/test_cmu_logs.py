@@ -79,7 +79,10 @@ def main():
 
         calls = base / "calls"
         for command, body in {
-            "mount": 'echo "mount $*" >> "$CALLS"; exit 0',
+            # The car mounts the stick read-only: run() makes it so, and
+            # only a rw remount of it makes it writable again.
+            "mount": 'echo "mount $*" >> "$CALLS"\n'
+                     'case "$*" in *rw,remount*) for L; do :; done; chmod u+w "$L" ;; esac\nexit 0',
             "killall": 'echo "killall $*" >> "$CALLS"; exit 0',
             "sync": 'exit 0',
             "dmesg": 'printf "early OOM killed opera\\nSerialNumber: secret-serial\\n"',
@@ -127,7 +130,11 @@ exit 0
             cmd = [shell, str(usb / "install-patches.sh")]
             if shell == "busybox":
                 cmd.insert(1, "sh")
-            return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=45)
+            usb.chmod(0o555)
+            try:
+                return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=45)
+            finally:
+                usb.chmod(0o755)
 
         r = run("2\n")
         assert r.returncode == 0 and not list(usb.glob("cmu-logs-*")), r

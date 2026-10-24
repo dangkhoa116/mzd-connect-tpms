@@ -2,7 +2,7 @@
 # install-patches.sh - the shared touch launcher for this stick.
 # Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
 # SPDX-License-Identifier: MIT
-# mzd-touch-launcher: 8
+# mzd-touch-launcher: 9
 #
 # TouchTune's update trigger (github.com/Miatafy/TouchTune, GPL-3.0, by
 # Miatafy) runs a file of this name from the stick root, as root, when
@@ -169,6 +169,9 @@ case "$?" in
             say "USB thieu tep / Missing file:\\ncmu-logs.sh\\nChep lai bo Log / Copy the Log kit again."
             exit 1
         fi
+        # The car mounts the stick read-only; the menu log below is written
+        # before cmu-logs.sh runs, so make it writable here.
+        mount -o rw,remount "$HERE" 2>/dev/null || true
         killall -q jci-dialog 2>/dev/null || true
         "$DIALOG" --info --title="USB: Log" \
             --text="Dang lay log... / Collecting logs...\\nCMU + TPMS + SpeedMap.\\nDung rut USB / Do not remove USB.\\nDoi bao xong / Wait for completion." --no-cancel > /dev/null 2>&1 &
