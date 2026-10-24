@@ -25,8 +25,10 @@ printf '%s\n' 'CMU diagnostics v1' 'Text tails: 512 KiB each; system archives: 4
 
 # Drop sensitive lines before redacting identifiers. Existing producer logs
 # are not trusted to have removed contacts, network credentials or positions.
+# The range is written with literal ends: the car's BusyBox 1.19.2 tr does
+# not expand a range between octal escapes and kept only " -~" of it.
 redact() {
-    LC_ALL=C tr -cd '\11\12\15\40-\176' |
+    LC_ALL=C tr -cd '\11\12\15 -~' |
     sed -e 's/"lat":[ ]*[-0-9.eE]*/"lat":"[redacted]"/g' \
         -e 's/"lon":[ ]*[-0-9.eE]*/"lon":"[redacted]"/g' \
         -e 's/"lng":[ ]*[-0-9.eE]*/"lng":"[redacted]"/g' |

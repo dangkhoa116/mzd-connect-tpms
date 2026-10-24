@@ -112,6 +112,9 @@ exit 0
 
         for name in ("cmu-logs.sh", "install-patches.sh"):
             assert b"\r" not in (HERE / name).read_bytes()
+            # BusyBox 1.19.2 on the car: tr does not expand "\40-\176"
+            # (newer BusyBox does, so the runs below cannot catch it).
+            assert not re.search(r"\btr\b[^\n]*\\[0-7]+-\\[0-7]", (HERE / name).read_text()), name
             put("usb/" + name, rewrite(HERE / name), True)
         for kit in ("tpms", "wcp", "vietnav", "other"):
             put("usb/" + kit + "-touch.sh", '#!/bin/sh\necho "payload ' + kit + '" >> "$CALLS"\n', True)
