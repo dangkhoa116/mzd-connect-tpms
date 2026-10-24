@@ -2113,6 +2113,69 @@ static void test_drop_waits_for_bds_write(void)
     ck(tx_busy == 0, "bds write: our send left the wire locked");
 }
 
+/* Review of 24 Oct 2026, second pass, P1: tx_busy ordered the writers, but
+ * the reader took a reply before the writer of its command had noted it: a
+ * bds Disconnect on the wire, its thread not yet in tx_feed, the reply read,
+ * then the note - the queue kept an entry and bds_outstanding stayed at 1.
+ * Single-threaded here: tx_busy held is that writer, and the reader's 1 ms
+ * nap (a poll with no fds) is where the writer gets to run and finish. */
+static const unsigned char *pending_cmd;
+static unsigned pending_n;
+static int writer_ran;
+static void writer_finishes(void)
+{
+    if (!pending_cmd) return;
+    tx_feed(pending_cmd, pending_n);            /* bds's write hook notes it */
+    pending_cmd = 0;
+    tx_busy = 0;
+}
+static int nap_lets_writer_run(struct pollfd *f, nfds_t n, int ms)
+{
+    if (!f && pending_cmd) { writer_ran++; writer_finishes(); return 0; }
+    return poll(f, n, ms);
+}
+
+static void test_reply_waits_for_the_note(void)
+{
+    static const unsigned char disc[] = { 0x01, 0x06, 0x04, 0x03, 0x01, 0x00, 0x13 };
+    static const unsigned char status[] = { 0x04, 0x0F, 0x04, 0x00, 0x01, 0x06, 0x04 };
+    static const unsigned char reset[] = { 0x01, 0x03, 0x0c, 0x00 };
+    static const unsigned char reset_cc[] = { 0x04, 0x0E, 0x04, 0x01, 0x03, 0x0c, 0x00 };
+    poll_fn save = real_poll;
+
+    rig_reset();
+    tx_busy = 1;                                /* bds's Disconnect is out, not noted */
+    pending_cmd = disc; pending_n = sizeof disc; writer_ran = 0;
+    real_poll = nap_lets_writer_run;
+    rx_feed(status, sizeof status);             /* the chip answers at once */
+    real_poll = save;
+    writer_finishes();                          /* (unfixed: the note only now) */
+    ck(writer_ran == 1, "reply order: the reply was read before bds's note");
+    ck(disc_q_n == 0, "reply order: an answered Disconnect stays queued");
+    ck(bds_outstanding == 0, "reply order: bds_outstanding counts an answered command");
+    ck(out_len() == sizeof status, "reply order: bds did not get its reply");
+
+    /* the same for any command of bds's, not only a Disconnect */
+    rig_reset();
+    tx_busy = 1;
+    pending_cmd = reset; pending_n = sizeof reset; writer_ran = 0;
+    real_poll = nap_lets_writer_run;
+    rx_feed(reset_cc, sizeof reset_cc);
+    real_poll = save;
+    writer_finishes();
+    ck(bds_outstanding == 0, "reply order: a Command Complete beat its note");
+
+    /* nobody writing: a reply costs no wait at all */
+    rig_reset();
+    pending_cmd = 0; writer_ran = 0;
+    tx_feed(reset, sizeof reset);
+    real_poll = nap_lets_writer_run;
+    rx_feed(reset_cc, sizeof reset_cc);
+    real_poll = save;
+    ck(writer_ran == 0 && bds_outstanding == 0 && tx_busy == 0,
+       "reply order: a reply waited with the wire free");
+}
+
 static void test_no_box_no_connect(void)
 {
     rig_reset();
@@ -2402,6 +2465,7 @@ int main(void)
     test_connect_hides_the_address();
     test_close_wait_starts_at_the_drop();
     test_drop_waits_for_bds_write();
+    test_reply_waits_for_the_note();
     test_no_box_no_connect();
     test_arming();
     test_clock();
