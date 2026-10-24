@@ -78,6 +78,9 @@ snapshot() {
             cksum "$C" 2>/dev/null
             grep -e '<services ' -e 'name="Opera"' -e 'name="bds"' -e 'name="jciLDS"' "$C" 2>/dev/null
         done
+        # the service manager execs stage_wifi.sh: without x no boot hook runs
+        echo "--- boot hook files (mode matters)"
+        ls -l /jci/scripts/stage_wifi.sh /jci/bds/bds /jci/bds/bds.real /data_persist/tpms/tpms-boot.sh 2>/dev/null
         echo "--- storage"; df /tmp /data /data_persist
         echo "--- reset report inventory"; ls -l /data/*.out 2>/dev/null
         echo "--- crash dump inventory (contents not collected)"

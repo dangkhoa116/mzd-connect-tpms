@@ -93,6 +93,9 @@ if [ -f "$S" ]; then
     else
         ok "stock, no tpms hook yet"
     fi
+    # the service manager execs it: without x, no line in it runs
+    if [ -x "$S" ]; then ok "executable, as the firmware ships it"
+    else warn "NOT executable (another kit's cp?) - nothing in it runs; the install sets 755 again"; fi
 else
     bad "$S not found"
 fi

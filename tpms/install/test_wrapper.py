@@ -158,6 +158,29 @@ def main():
     check("the start is marked for this boot only, in /tmp",
           c.read("tmp/tpms/bds-when") is not None and c.read("data_persist/tpms/bds-fails") is None)
 
+    # ---------------------------------------------- the daemon, from here as well
+    # 25 Oct 2026: another kit's cp left stage_wifi.sh without its execute
+    # bit, no hook ran, and the screen had no data. bds starts every boot.
+    BOOT = '#!/bin/sh\necho "boot pre=${LD_PRELOAD:-none}" >> "@T@/booted.txt"\n'
+    for why, setup, want in (("installed", None, True),
+                             ("the owner's switch is on", "data_persist/tpms/bds-off", True),
+                             ("this boot already had its try", "tmp/tpms/bds-when", True),
+                             ("TPMS is disabled", "data_persist/tpms/disabled", False)):
+        c = Car()
+        c.write("data_persist/tpms/tpms-boot.sh", BOOT.replace("@T@", c.t).encode())
+        if setup:
+            c.write(setup, b"x\n")
+        c.run()
+        time.sleep(1)
+        b = (c.read("booted.txt") or b"").decode()
+        check("tpms-boot.sh %s when %s" % ("started" if want else "NOT started", why),
+              (b.count("boot ") == 1) == want and "args=" in c.started(), b + c.started())
+        if want:
+            check("...without the preload (%s)" % why, "boot pre=none" in b, b)
+    c = Car()
+    c.run()
+    check("no tpms-boot.sh: bds still starts", "args=" in c.started(), c.started())
+
     # ------------------------------------------------- every refusal still starts bds
     # This block is the whole point of the file. In each case the add-on must
     # stand down AND bds must still run.
@@ -462,6 +485,8 @@ def main():
           src.count("/proc/$ME/cmdline") == 1, src.count("/proc/$ME/cmdline"))
     check("nothing the wrapper switches off by itself is written to flash",
           '> "$OFF"' not in src, "")
+    check("tpms-boot.sh is started before the preload is exported",
+          src.index("LD_PRELOAD=$SO") > src.index('sh "$D/tpms-boot.sh"'), "")
     check("the keeper is started before the preload is exported",
           src.index("LD_PRELOAD=$SO") > src.index("the keeper"), "")
 
