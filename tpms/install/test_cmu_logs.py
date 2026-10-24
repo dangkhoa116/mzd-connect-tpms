@@ -41,7 +41,7 @@ def main():
         put("proc/825/status", "Name:\topera\nVmRSS:\t123456 kB\nThreads:\t24\n")
         put("proc/825/stat", "825 (opera) S 1 0 0 0\n")
         put("jci/version.ini", "MAZ_CMU-150_74.00.331\n")
-        put("jci/scripts/stage_wifi.sh", "#!/bin/sh\n# tpms-boot\n# speedmap-boot\n")
+        put("jci/scripts/stage_wifi.sh", "#!/bin/sh\n# tpms-boot\n# speedmap-boot\n", True)
         put("jci/sm/sm.conf", '<service name="Opera" reset_board="yes"/>\n')
         put("jci/bds/bds", "stock bds\n")
         put("data/integration/developer_mode_GuiConfig.js", "// both loaders\n")
@@ -158,6 +158,7 @@ exit 0
                      "incident-before.txt", "incident-after.txt", "reset-reports/meminfo.out"):
             assert (out / name).is_file(), name
         assert "123456" in (out / "incident-before.txt").read_text()
+        assert re.search(r"-rwx\S* .*stage_wifi\.sh", (out / "incident-before.txt").read_text())
         assert "CPU utilization" in (out / "native/live.txt").read_text()
         assert "VIP Rebooted" in alltext and "Memory utilization" in alltext
         assert '"seq":5' in (out / "speedmap/live-data.json").read_text()

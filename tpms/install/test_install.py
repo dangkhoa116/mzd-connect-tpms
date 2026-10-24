@@ -98,6 +98,7 @@ class Car:
                   "sys/module", "tmp", "usr/bin", "proc", "usb/tpms-kit/hmi", "bin"):
             os.makedirs(os.path.join(t, d), exist_ok=True)
         self.write("jci/scripts/stage_wifi.sh", STOCK_STAGE)
+        os.chmod(os.path.join(t, "jci/scripts/stage_wifi.sh"), 0o755)   # as the firmware ships it
         self.write("jci/bds/bds", STOCK_BDS)
         os.chmod(os.path.join(t, "jci/bds/bds"), 0o755)
         self.write("usb/tpms-kit/libtpms-v3.so", FAKE_SO)
@@ -314,6 +315,29 @@ def main():
     check("root fs remounted rw then ro", "mount -o remount,rw /" in log and log.rstrip().endswith("mount -o remount,ro /"), log)
     rc, out = c.run("jci/scripts/stage_wifi.sh", env={"TPMS_BOOT_DELAY": "0"})
     check("stage_wifi.sh still valid sh", subprocess.run(SH + ["-n", c.t + "/jci/scripts/stage_wifi.sh"]).returncode == 0)
+    STAGE_P = os.path.join(c.t, "jci/scripts/stage_wifi.sh")
+    check("stage_wifi.sh stays executable", os.stat(STAGE_P).st_mode & 0o777 == 0o755, oct(os.stat(STAGE_P).st_mode))
+
+    # 25 Oct 2026: another kit cp'd its copy over stage_wifi.sh with the car's
+    # BusyBox, which gives the SOURCE's mode: 644, and the service manager
+    # could no longer run it - no hook ran. A reinstall puts 755 back.
+    cx = Car()
+    cx.run("usb/tpms-install.sh", "--yes")
+    SX = os.path.join(cx.t, "jci/scripts/stage_wifi.sh")
+    os.chmod(SX, 0o644)
+    rc, out = cx.run("usb/tpms-install.sh")
+    check("dry run names a stage_wifi.sh that lost its execute bit",
+          rc == 0 and "NOT executable" in out and os.stat(SX).st_mode & 0o777 == 0o644, out)
+    rc, out = cx.run("usb/tpms-install.sh", "--yes")
+    check("reinstall makes stage_wifi.sh executable again",
+          rc == 0 and os.stat(SX).st_mode & 0o777 == 0o755 and "execute bit" in out, out)
+    check("...with the hook still there once",
+          len([l for l in cx.read("jci/scripts/stage_wifi.sh").splitlines() if b"tpms-boot" in l]) == 1,
+          cx.read("jci/scripts/stage_wifi.sh"))
+    os.chmod(SX, 0o644)
+    rc, out = cx.run("usb/tpms-rollback.sh")
+    check("rollback leaves stage_wifi.sh stock and executable",
+          rc == 0 and cx.read("jci/scripts/stage_wifi.sh") == STOCK_STAGE and os.stat(SX).st_mode & 0o777 == 0o755, out)
 
     c2 = Car()
     c2.run("usb/tpms-install.sh", "--yes")

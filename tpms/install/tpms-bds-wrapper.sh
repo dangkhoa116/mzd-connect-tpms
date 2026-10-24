@@ -84,6 +84,16 @@ LS=`wc -c < "$LOG" 2>/dev/null`
 case "$LS" in ''|*[!0-9]*) LS=0 ;; esac
 [ "$LS" -gt 65536 ] && mv -f "$LOG" "$LOG.old" 2>/dev/null
 
+# ------------------------------------------------------------- the daemon too
+# stage_wifi.sh starts tpms-boot.sh, but only while that file keeps its
+# execute bit, and another kit's cp can take it (25 Oct 2026: no hook ran
+# at all, so the screen had no data while the library read the box). bds
+# starts on every boot, so start it from here as well; tpms-boot.sh keeps
+# one copy only (boot.pid), so whichever comes second leaves. Before the
+# export below, so it never carries the preload, and in the background, so
+# bds is not held.
+[ -f "$DISABLED" ] || [ ! -f "$D/tpms-boot.sh" ] || ( sh "$D/tpms-boot.sh" < /dev/null > /dev/null 2>&1 & )
+
 # ---------------------------------------------------------------- the switches
 # Any reason at all to not be here ends at the exec at the bottom.
 [ -f "$OFF" ] && { note "switched off, running stock"; exec /jci/bds/bds.real "$@"; }
