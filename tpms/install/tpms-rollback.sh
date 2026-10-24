@@ -184,7 +184,7 @@ if [ -f "$BDS" ] && grep -q "$WSIG" "$BDS" 2>/dev/null; then
             sync
             mount -o remount,ro /
             echo "5. real bds back in $BDS, byte for byte; wrapper and library removed"
-            rm -f "$DIR/bds-off" "$DIR/bds-fails" "$DIR/bds-when"
+            rm -f "$DIR/bds-off" "$DIR/bds-fails" "$DIR/bds-when" "$DIR/keep-next"
         else
             rm -f "$BDS.new"
             sync

@@ -104,10 +104,12 @@ for F in v3.log v3b.log v3.pulse v3.mute boot.log mem.log hmi.log hmi.log.1 tpms
     save "/data_persist/tpms/log/$F" "tpms/flash-$F"
     save "/data_persist/tpms/log/$F.prev" "tpms/flash-$F.prev"
 done
-for F in wrapper.log v3-watchdog.log cfg map route disabled bds-off bds-fails; do
+for F in wrapper.log wrapper.log.old v3-watchdog.log cfg map route disabled bds-off keep-next; do
     save "/data_persist/tpms/$F" "tpms/$F"
 done
 save /tmp/tpms/data.json tpms/data.json
+save /tmp/tpms/bds-off tpms/boot-bds-off
+save /tmp/tpms/bds-when tpms/boot-bds-when
 save /data_persist/tpms-install.log tpms/install.log
 save /data_persist/tpms-rollback.log tpms/rollback.log
 

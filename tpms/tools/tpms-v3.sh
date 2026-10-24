@@ -223,8 +223,8 @@ if [ -z "$cmd" ] || [ "$cmd" = "help" ] || [ "$cmd" = "-h" ] || [ "$cmd" = "--he
     say "tpms-v3.sh v$VERSION (scan, connect, read the TPMS box)"
     if [ -n "$PROD" ]; then
         say "  state : INSTALLED for good - undo: sh $HERE/tpms-rollback.sh"
-        say "  starts: `cat /data_persist/tpms/bds-fails 2>/dev/null` bad in a row (3 = it switches itself off)"
-        [ -f /data_persist/tpms/bds-off ] && say "  OFF   : `head -n 1 /data_persist/tpms/bds-off` - bds runs stock"
+        [ -f /tmp/tpms/bds-off ] && say "  OFF   : this boot only (`head -n 1 /tmp/tpms/bds-off`) - the next boot tries again"
+        [ -f /data_persist/tpms/bds-off ] && say "  OFF   : `head -n 1 /data_persist/tpms/bds-off` - bds runs stock until it is removed"
     elif [ -f "$BACKUP/bds" ]; then
         if [ -f "$MODE" ]; then
             say "  state : ARMED (`cat "$MODE"`) - run: sh $0 off after the drive"

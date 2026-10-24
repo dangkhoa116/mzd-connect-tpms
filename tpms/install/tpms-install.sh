@@ -267,7 +267,7 @@ if [ "$SW" = 1 ]; then
     echo sw > "$DIR/route" || fail "cannot write $DIR/route"
     # A fresh install starts the wrapper's bad-start count from zero and
     # clears any self-disable a previous attempt left behind.
-    rm -f "$DIR/bds-fails" "$DIR/bds-when" "$DIR/bds-off"
+    rm -f "$DIR/bds-fails" "$DIR/bds-when" "$DIR/bds-off" "$DIR/keep-next"
     # The first starts after an install keep their logs on flash, so they
     # can be brought home; after that the wrapper stops writing them.
     echo "${TPMS_KEEP_STARTS:-10}" > "$DIR/keep-logs"
@@ -383,8 +383,8 @@ fi
 if [ "$SW" = 1 ]; then
     echo "Software route: no board to plug in. The car's own Bluetooth reads"
     echo "the tyres, and the phone and CarPlay keep working as they do now."
-    echo "If Bluetooth misbehaves after the reboot, the wrapper switches itself"
-    echo "off after 3 bad starts in a row - or do it yourself with --off below."
+    echo "If bds restarts with the library inside, the wrapper runs it stock for"
+    echo "the rest of that boot and tries again the next; --off below for good."
 else
     echo "Plug the ESP32 bridge into the USB port (not the CarPlay one)."
 fi
