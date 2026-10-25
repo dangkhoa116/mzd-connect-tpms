@@ -1,8 +1,10 @@
 # Kết quả sửa review multi-brand — 26/10/2026
 
-Nhánh làm việc: `review/multi-brand-data-validity`, từ `639dc82`.
-Đây là bản sửa local của 0.9.15, chưa phải release mới. Không merge main,
-không push, không tạo tag, không đóng gói/copy USB hoặc nạp lên xe/bo mạch.
+Nhánh làm việc ban đầu: `review/multi-brand-data-validity`, từ `639dc82`.
+Commit sửa review `7694c6f` đã được push và merge bằng `--no-ff` vào
+`multi-brand` tại `515adf5` theo yêu cầu chủ repo ngày 26/10/2026.
+Chưa phải release mới; không merge main, không tạo tag, không đóng gói/copy
+USB hoặc nạp lên xe/bo mạch.
 
 ## Đối chiếu từng mục
 
@@ -37,6 +39,7 @@ mới vào flash, kể cả khi đảo lốp. Chi tiết ở `tpms/BR.md`.
 
 | Lệnh/kiểm tra | Kết quả |
 |---|---|
+| python3 tpms/decoder.py | PASS sau khi sửa cả hai assertion BR thiếu estimated/invalid; test này bị bỏ sót trong lượt validation ban đầu |
 | python tpms/daemon/test_tpmsd.py | PASS, all tests passed; gồm THACO, rotate/config, sensors,70mai và sensors file sai định dạng |
 | python tpms/daemon/test_icar.py | PASS — 37 check |
 | python tpms/daemon/test_discovery.py | PASS — 13 check |
@@ -61,3 +64,18 @@ dùng để sửa test/code/bố cục; không tính lượt lỗi là pass.
 Các mục phần cứng vẫn cần receiver thật, radio capture, so4bánh với app/gauge,
 phone đồng thời,2receiver và CMU. Không đưa ra phần trăm thành công từ test
 synthetic, không tự điền company ID, sentinel hay lệnh activation.
+
+## Kiểm tra handoff sau merge — 26/10/2026
+
+`REVIEW-7694c6f.md` chỉ ra self-test decoder còn kỳ vọng dict BR cũ.
+Đã tái hiện AssertionError ở assertion đầu; kiểm tra thêm thấy assertion BR
+thứ hai cũng thiếu hai trường metadata. Sửa cả hai expected dict, không đổi
+decoder runtime, giao thức, thư viện ARM hoặc HMI. Self-test đã đạt sau sửa.
+Đã chạy lại theo thứ tự: decoder self-test, test_tpmsd.py, test_icar.py
+(37), test_discovery.py (13), test_quality.py (19), test_quality_live.py
+(2 FIFO), test_wrapper.py với BusyBox xe qua QEMU, test_receivers.js và
+node --check tpms.js: tất cả PASS. Không build lại ARM; hash vẫn trùng bản
+đã kiểm tra ở trên.
+
+Phần sửa handoff chỉ cập nhật self-test và tài liệu, không đổi runtime;
+giữ version 0.9.15, không tạo tag/release hoặc đóng gói lại USB.

@@ -179,10 +179,12 @@ if __name__ == "__main__":
     b, r = decode_adv(bytes.fromhex("02010613ff000180eaca108a7870820300e60a00005b00"))
     assert b == "TP630" and r == {"p": 2.3, "temp": 27.9, "batt": 91, "alarm": False, "slot": 1}, r
     b, r = decode_adv(bytes.fromhex("0303a5270308425208ff281d130105a376"))
-    assert b == "BR" and r == {"p": 0.8, "temp": 19, "volt": 2.9, "alarm": False}, r   # 11.6 psi
+    assert b == "BR" and r == {"p": 0.8, "temp": 19, "volt": 2.9, "alarm": False,
+                              "estimated": True, "invalid": False}, r   # 11.6 psi
     # upiir/arduino_tpms_tire_pressure's capture: 80 1f 1a 0092 1474 = a sensor
     # open to the air (14.6 psi absolute), 3.1 V, 26 C, status bit 7 = no pressure
     b, r = decode_adv(bytes.fromhex("0303a52708ff801f1a00921474"))
-    assert b == "BR" and r == {"p": 0.01, "temp": 26, "volt": 3.1, "alarm": True}, r
+    assert b == "BR" and r == {"p": 0.01, "temp": 26, "volt": 3.1, "alarm": True,
+                              "estimated": True, "invalid": False}, r
     assert decode_adv(bytes.fromhex("050954504d53"))[0] == "?"                        # name "TPMS" only
     print("decoder self-test OK")
