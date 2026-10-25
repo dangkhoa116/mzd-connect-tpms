@@ -207,7 +207,7 @@ usb_writable() {
 }
 if usb_writable "$HERE"; then USB="$HERE"; fi
 
-echo "stage_wifi.sh hook : $HOOKED"
+echo "stage_wifi.sh hook : $HOOKED`[ -x "$STAGE" ] || echo ' (file NOT executable - nothing in it runs)'`"
 echo "screen loader      : $DEVSTATE"
 echo "tcpsvd             : $TCP`[ $TCP = no ] && echo ' (tyre rotation will not be saved)'`"
 echo "USB backup copy    : ${USB:-<none, /data_persist only>}"
@@ -217,7 +217,9 @@ echo "  1. back up $STAGE`[ $DEVSTATE = foreign ] && echo " and $DEVJS"` -> $PBA
 echo "     (an existing backup is never overwritten)"
 echo "  2. copy the kit to $DIR"
 echo "  3. put the screen loader block in $DEVJS (other lines in it kept)"
-if [ "$HOOKED" = yes ]; then
+if [ "$HOOKED" = yes ] && [ ! -x "$STAGE" ]; then
+    echo "  4. stage_wifi.sh hook already there, but the file is NOT executable: remount / rw, chmod 755, remount ro"
+elif [ "$HOOKED" = yes ]; then
     echo "  4. stage_wifi.sh hook already there - root fs not touched"
 else
     echo "  4. remount / rw, add one line to $STAGE, check it, remount ro"
@@ -267,7 +269,7 @@ if [ "$SW" = 1 ]; then
     echo sw > "$DIR/route" || fail "cannot write $DIR/route"
     # A fresh install starts the wrapper's bad-start count from zero and
     # clears any self-disable a previous attempt left behind.
-    rm -f "$DIR/bds-fails" "$DIR/bds-when" "$DIR/bds-off"
+    rm -f "$DIR/bds-fails" "$DIR/bds-when" "$DIR/bds-off" "$DIR/keep-next"
     # The first starts after an install keep their logs on flash, so they
     # can be brought home; after that the wrapper stops writing them.
     echo "${TPMS_KEEP_STARTS:-10}" > "$DIR/keep-logs"
@@ -302,7 +304,21 @@ mv "$DEVJS.new" "$DEVJS" || fail "could not write $DEVJS"
 grep -q "$LSIG" "$DEVJS" || fail "$DEVJS check failed"
 echo "3. screen loader block in $DEVJS (`loader_others "$DEVJS"` other add-on block(s) kept)"
 
+# A running bds can keep the root mount busy until the requested reboot.
+root_readonly() {
+    if mount -o remount,ro /; then
+        echo "root fs back to read-only"
+    else
+        echo "root fs remains writable until restart (remount read-only failed)"
+    fi
+}
+
 # --- 4. the boot hook ---------------------------------------------------------------
+# The service manager execs stage_wifi.sh itself, so without its execute bit
+# no line in it runs - and the car's BusyBox 1.19.2 cp gives a file it
+# overwrites the SOURCE's mode: a kit that writes its copy and cp's it over
+# leaves 644 (25 Oct 2026, after another add-on's install, no hook ran at
+# all). 755 is the firmware's own mode; it is put back on every install.
 if [ "$HOOKED" = no ]; then
     mount -o remount,rw / || fail "remount,rw failed - root fs not touched. Files from steps 2-3 stay; run tpms-rollback.sh to remove them"
     echo "$HOOK" >> "$STAGE"
@@ -310,13 +326,22 @@ if [ "$HOOKED" = no ]; then
     if [ "$N" != 1 ] || ! sh -n "$STAGE"; then
         echo "!! hook check failed ($N lines) - restoring $STAGE" >&2
         cp "$PBACKUP/stage_wifi.sh" "$STAGE"
+        chmod 755 "$STAGE"
         sync
-        mount -o remount,ro /
+        root_readonly
         exit 1
     fi
+    chmod 755 "$STAGE"
     sync
-    mount -o remount,ro /
-    echo "4. boot hook added to $STAGE, root fs back to read-only"
+    root_readonly
+    echo "4. boot hook added to $STAGE"
+elif [ ! -x "$STAGE" ]; then
+    mount -o remount,rw / || fail "remount,rw failed - $STAGE is not executable, so the boot hook cannot run. Files from steps 2-3 stay"
+    chmod 755 "$STAGE"
+    sync
+    root_readonly
+    [ -x "$STAGE" ] || fail "$STAGE is still not executable"
+    echo "4. boot hook already in $STAGE; the file had lost its execute bit (no line in it ran) - 755 again"
 else
     echo "4. boot hook already in $STAGE"
 fi
@@ -355,12 +380,12 @@ if [ "$SW" = 1 ]; then
         fi
         rm -f "$BDSREAL" "$BDSSO"
         sync
-        mount -o remount,ro /
+        root_readonly
         fail "the bds wrapper was not installed, and bds is back to stock"
     fi
     sync
-    mount -o remount,ro /
-    echo "4b. bds wrapper in $BDS, real bds kept as $BDSREAL, root fs back to read-only"
+    root_readonly
+    echo "4b. bds wrapper in $BDS, real bds kept as $BDSREAL"
 fi
 
 # --- 5. start now (optional) -------------------------------------------------------
@@ -383,8 +408,8 @@ fi
 if [ "$SW" = 1 ]; then
     echo "Software route: no board to plug in. The car's own Bluetooth reads"
     echo "the tyres, and the phone and CarPlay keep working as they do now."
-    echo "If Bluetooth misbehaves after the reboot, the wrapper switches itself"
-    echo "off after 3 bad starts in a row - or do it yourself with --off below."
+    echo "If bds restarts with the library inside, the wrapper runs it stock for"
+    echo "the rest of that boot and tries again the next; --off below for good."
 else
     echo "Plug the ESP32 bridge into the USB port (not the CarPlay one)."
 fi

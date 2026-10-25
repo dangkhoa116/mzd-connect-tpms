@@ -40,7 +40,7 @@
 
     // Equal to tpms/VERSION (build-kit.py refuses a kit where they differ);
     // shown in Settings > About and on the touch installer's dialog.
-    var TPMS_VERSION = "0.9.6";
+    var TPMS_VERSION = "0.9.13";
 
     // Set by the loader (tpms-loader.js) on the car; the defaults are the old
     // index.html layout.
@@ -2308,6 +2308,15 @@
         props.selectCallback = function (listCtrl, appData) {
             if (appData && appData.appName === "tpms") { show(true, true); return; }
             return origSelect.apply(this, arguments);
+        };
+        // AIO's CASDK proxy replaces the select callback above without
+        // chaining it, then hands every item to _menuItemSelectCallback.
+        // The stock table holds its own bound copy, so this one only runs
+        // on that path.
+        var origItem = app._menuItemSelectCallback;
+        app._menuItemSelectCallback = function (listCtrl, appData) {
+            if (appData && appData.appName === "tpms") { show(true, true); return; }
+            return origItem.apply(this, arguments);
         };
 
         app._tpmsHooked = true;

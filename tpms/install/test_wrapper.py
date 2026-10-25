@@ -150,12 +150,36 @@ def main():
     check("told to run the whole chain", "stop=all" in s, s)
     check("and to stay on it with no scan limit", "runms=0 rounds=0" in s, s)
     check("the wrapper's notes go to its own file, not the library's",
-          "start 1 of" in c.log() and c.read("data_persist/tpms/v3.log") is None, c.log())
+          "one try this boot" in c.log() and c.read("data_persist/tpms/v3.log") is None, c.log())
     check("told where the spliced pack is", "ble.bts" in s, s)
     check("bds's own arguments are passed through", "args=-interface dbus" in s, s)
     check("the fifo exists before bds starts",
           os.path.exists(os.path.join(c.t, "tmp/tpms/tpms.fifo")), "")
-    check("the first start is counted", (c.read("data_persist/tpms/bds-fails") or b"").strip() == b"1")
+    check("the start is marked for this boot only, in /tmp",
+          c.read("tmp/tpms/bds-when") is not None and c.read("data_persist/tpms/bds-fails") is None)
+
+    # ---------------------------------------------- the daemon, from here as well
+    # 25 Oct 2026: another kit's cp left stage_wifi.sh without its execute
+    # bit, no hook ran, and the screen had no data. bds starts every boot.
+    BOOT = '#!/bin/sh\necho "boot pre=${LD_PRELOAD:-none}" >> "@T@/booted.txt"\n'
+    for why, setup, want in (("installed", None, True),
+                             ("the owner's switch is on", "data_persist/tpms/bds-off", True),
+                             ("this boot already had its try", "tmp/tpms/bds-when", True),
+                             ("TPMS is disabled", "data_persist/tpms/disabled", False)):
+        c = Car()
+        c.write("data_persist/tpms/tpms-boot.sh", BOOT.replace("@T@", c.t).encode())
+        if setup:
+            c.write(setup, b"x\n")
+        c.run()
+        time.sleep(1)
+        b = (c.read("booted.txt") or b"").decode()
+        check("tpms-boot.sh %s when %s" % ("started" if want else "NOT started", why),
+              (b.count("boot ") == 1) == want and "args=" in c.started(), b + c.started())
+        if want:
+            check("...without the preload (%s)" % why, "boot pre=none" in b, b)
+    c = Car()
+    c.run()
+    check("no tpms-boot.sh: bds still starts", "args=" in c.started(), c.started())
 
     # ------------------------------------------------- every refusal still starts bds
     # This block is the whole point of the file. In each case the add-on must
@@ -189,49 +213,39 @@ def main():
     check("and the log says the radio gets the car's own pack",
           "car's own service pack" in c.log(), c.log())
 
-    # A counter it cannot write means we cannot tell a good start from a bad
-    # one, so there is no safe way to be here at all. Made unwritable as a
-    # DIRECTORY rather than by permissions: these tests often run as root,
-    # and root ignores the mode bits, so a chmod would quietly test nothing.
+    # A start mark it cannot write would make the next start in this boot look
+    # like the first, so there is no safe way to be here at all. Made
+    # unwritable as a DIRECTORY rather than by permissions: these tests often
+    # run as root, and root ignores the mode bits.
     c = Car()
-    c.rm("data_persist/tpms/bds-fails")
-    os.makedirs(os.path.join(c.t, "data_persist/tpms/bds-fails"), exist_ok=True)
+    os.makedirs(os.path.join(c.t, "tmp/tpms/bds-when"), exist_ok=True)
     rc, out = c.run()
-    check("unwritable counter: bds still starts, unpreloaded",
+    check("unwritable start mark: bds still starts, unpreloaded",
           "pre=none" in c.started(), c.started() + out)
     check("and says why", "cannot write" in c.log(), c.log())
 
     # ------------------------------------------------- junk in the state files
-    # These live on /data_persist across power cuts. Anything could be in them.
-    for junk, name in ((b"abc", "garbage"), (b"", "empty"), (b"-5", "negative"),
-                       (b"99999999999999999999", "absurd")):
+    # A counter left on flash by an older version means nothing now.
+    for junk in (b"3", b"abc", b"99999999999999999999"):
         c = Car()
         c.write("data_persist/tpms/bds-fails", junk)
         rc, out = c.run()
-        check("a %s start counter is treated as zero, not trusted" % name,
+        check("an old bds-fails (%s) is ignored" % junk.decode()[:6],
               "libtpms-v3.so" in c.started() and rc == 0, c.started() + out)
 
+    # Any start mark at all, whatever is in it, means this boot had its try.
     for junk, name in ((b"abc", "garbage"), (b"", "empty")):
         c = Car()
         c.write("tmp/tpms/bds-when", junk)
         rc, out = c.run()
-        check("a %s restart clock does not stop bds starting" % name,
-              "args=" in c.started() and rc == 0, c.started() + out)
+        check("a %s start mark still counts as this boot's try, and bds starts" % name,
+              "pre=none" in c.started() and rc == 0, c.started() + out)
 
     c = Car()
     c.write("proc/uptime", b"not a number")
     rc, out = c.run()
-    check("an unreadable uptime does not stop bds starting",
-          "args=" in c.started() and rc == 0, c.started() + out)
-
-    # The car's clock restarts at boot, so "now" can be BEFORE the last start.
-    # That must not read as a fast restart and switch everything off.
-    c = Car()
-    c.uptime(5000); c.run()
-    c.uptime(30)                      # a reboot: uptime went backwards
-    c.run()
-    check("a clock that went backwards is not read as a fast restart",
-          c.started().count("libtpms-v3.so") == 2, c.started())
+    check("an unreadable uptime does not stop bds starting with the preload",
+          "libtpms-v3.so" in c.started() and rc == 0, c.started() + out)
 
     c = Car()
     os.chmod(os.path.join(c.t, "jci/bds/bds.real"), 0o644)
@@ -239,97 +253,60 @@ def main():
     check("a bds.real that is not executable: exit, do not loop",
           rc == 0 and c.read("started.txt") is None, out)
 
-    # ------------------------------------------------------- the self-disable
+    # ------------------------------------------------------- one try per boot
+    # Customers reboot a lot while installing other add-ons, and switch the
+    # ignition off early: short boots in a row must never switch TPMS off.
     c = Car()
-    for i in range(3):
-        c.uptime(1000 + i * 1000)          # slow restarts, so the fast rule is quiet
-        c.run()
-    check("three starts in a row all preload",
-          c.started().count("libtpms-v3.so") == 3, c.started())
-    c.uptime(5000)
-    c.run()
-    check("the fourth gives up and runs stock", c.started().splitlines()[-1].startswith("pre=none"),
-          c.started())
-    check("and says why in the switch file",
-          b"bad starts" in (c.read("data_persist/tpms/bds-off") or b""), c.read("data_persist/tpms/bds-off"))
-    c.uptime(6000)
-    c.run()
-    check("once off it stays off", c.started().splitlines()[-1].startswith("pre=none"), c.started())
-
-    # ...and that is the difference from the trial wrapper: a good start wipes
-    # the slate, so an ordinary drive never walks towards the limit.
-    c = Car()
-    c.uptime(1000); c.run()
-    c.uptime(2000); c.run()
-    check("two bad starts counted", (c.read("data_persist/tpms/bds-fails") or b"").strip() == b"2")
-    c.bds_real(seconds=3)
-    c.uptime(3000)
-    c.run(env={"TPMS_GOOD_AFTER": "1"}, timeout=60)
-    time.sleep(4)
-    check("a start that survives clears the count",
-          (c.read("data_persist/tpms/bds-fails") or b"").strip() == b"0",
-          c.read("data_persist/tpms/bds-fails"))
-    check("and says so in the log", "counter cleared" in c.log(), c.log())
-    c.bds_real()
-    c.uptime(4000)
-    c.run()
-    check("so the next start preloads again, not disabled",
-          c.started().splitlines()[-1].startswith("pre=" + c.t + "/jci/bds/libtpms-v3.so"),
-          c.started())
-
-    # A start that does NOT survive must not clear anything.
-    c = Car()
-    c.uptime(1000)
-    c.run(env={"TPMS_GOOD_AFTER": "1"})
-    time.sleep(3)
-    check("a start that exited at once does NOT clear the count",
-          (c.read("data_persist/tpms/bds-fails") or b"").strip() == b"1",
-          c.read("data_persist/tpms/bds-fails"))
-
-    # ------------------------------------------------------- the fast-restart rule
-    c = Car()
-    c.uptime(1000); c.run()
-    c.uptime(1020); rc, out = c.run()      # 20 s later: bds is not working
-    check("a restart inside 90 s switches the preload off at once",
-          c.started().splitlines()[-1].startswith("pre=none"), c.started())
-    check("the switch file says it was the fast restart",
-          b"fast restart" in (c.read("data_persist/tpms/bds-off") or b""),
-          c.read("data_persist/tpms/bds-off"))
-
-    c = Car()
-    c.uptime(1000); c.run()
-    c.uptime(1200); c.run()                # 200 s later: a normal restart
-    check("a restart after 90 s is left alone",
-          c.started().count("libtpms-v3.so") == 2, c.started())
-
-    # The car starts bds ~24 s after every power-up, so the next drive starts
-    # it at the SAME uptime as the last. That is a new boot, not a restart:
-    # the rule must not fire (17 Oct 2026, on the car: every second drive after
-    # an install switched the add-on off for good).
-    c = Car()
-    c.uptime(24); c.run()
-    for drive in range(3):
-        c.write("data_persist/tpms/bds-fails", b"0\n")   # a good drive: the helper cleared it at 120 s
+    PRE = "pre=" + c.t + "/jci/bds/libtpms-v3.so"
+    for i in range(6):
         c.reboot()
-        c.uptime(24 + drive % 2); c.run()
-    check("a new boot at the same uptime is not a fast restart",
-          c.started().count("libtpms-v3.so") == 4 and c.read("data_persist/tpms/bds-off") is None,
-          c.started() + (c.log() or ""))
-    c.uptime(40); c.run()                  # and in the same boot it still bites
-    check("a fast restart inside one boot still switches it off",
-          c.started().splitlines()[-1].startswith("pre=none"), c.started())
+        c.uptime(24)
+        c.run()                           # bds exits at once: a short boot
+    check("six short boots in a row all preload",
+          c.started().count(PRE) == 6, c.started())
+    check("...and nothing is switched off on flash",
+          c.read("data_persist/tpms/bds-off") is None and c.read("data_persist/tpms/bds-fails") is None,
+          c.log())
+
+    # A second start in the same boot - at any distance - runs stock until
+    # the next boot.
+    c.uptime(4000)
+    rc, out = c.run()
+    check("a second bds start in one boot runs stock",
+          c.started().splitlines()[-1].startswith("pre=none") and rc == 0, c.started() + out)
+    check("...noted in /tmp, not on flash",
+          (c.read("tmp/tpms/bds-off") or b"").startswith(b"bds restarted")
+          and c.read("data_persist/tpms/bds-off") is None, c.read("tmp/tpms/bds-off"))
+    check("...and the next boot is told to keep its logs", c.read("data_persist/tpms/keep-next") is not None)
+    c.uptime(4100)
+    c.run()
+    check("a third start in that boot stays stock",
+          c.started().splitlines()[-1].startswith("pre=none") and "off for this boot" in c.log(), c.log())
+    c.reboot()
+    c.uptime(24)
+    c.run()
+    check("the next boot tries the preload again by itself",
+          c.started().splitlines()[-1].startswith(PRE), c.started())
+
+    # The owner's switch is the one thing that stays across boots.
+    c.write("data_persist/tpms/bds-off", b"rollback\n")
+    for i in range(2):
+        c.reboot()
+        c.run()
+        check("the owner's switch holds across boot %d" % (i + 1),
+              c.started().splitlines()[-1].startswith("pre=none"), c.started())
 
     # ----------------------------------------------------------- the watchdog
-    # A bds that hangs never increments anything, so the counter cannot save
-    # us. The library's log going quiet with no verdict is the only signal.
+    # A bds that hangs is never restarted, so nothing else would notice. The
+    # library's log going quiet with no verdict is the only signal.
     c = Car()
     c.write("tmp/tpms/v3.log", b"# some lines\n")
     c.bds_real(seconds=8)
     c.run(env={"TPMS_WD1": "1", "TPMS_WD2": "1"}, timeout=60)
     time.sleep(6)
     check("the watchdog fires on a log that stopped growing",
-          b"watchdog" in (c.read("data_persist/tpms/bds-off") or b""),
-          c.read("data_persist/tpms/bds-off"))
+          b"watchdog" in (c.read("tmp/tpms/bds-off") or b""),
+          c.read("tmp/tpms/bds-off"))
 
     c = Car()
     c.write("tmp/tpms/v3.log", b"# TPMS V3 RESULT: TYRE DATA READ FROM THE BOX\n")
@@ -337,7 +314,7 @@ def main():
     c.run(env={"TPMS_WD1": "1", "TPMS_WD2": "1"}, timeout=60)
     time.sleep(5)
     check("a finished run stands the watchdog down",
-          c.read("data_persist/tpms/bds-off") is None, c.read("data_persist/tpms/bds-off"))
+          c.read("tmp/tpms/bds-off") is None, c.read("tmp/tpms/bds-off"))
 
     # The watchdog wakes up well over two minutes after its own start. By
     # then the service manager may have given up and started a NEW bds, and
@@ -348,8 +325,8 @@ def main():
     c.run(env={"TPMS_WD1": "1", "TPMS_WD2": "1"}, timeout=60)
     time.sleep(5)
     check("a watchdog whose own start has ended does nothing",
-          c.read("data_persist/tpms/bds-off") is None,
-          c.read("data_persist/tpms/bds-off"))
+          c.read("tmp/tpms/bds-off") is None,
+          c.read("tmp/tpms/bds-off"))
 
     c = Car()
     c.write("tmp/tpms/v3.log", b"# ABORT: stood down\n")
@@ -357,7 +334,7 @@ def main():
     c.run(env={"TPMS_WD1": "1", "TPMS_WD2": "1"}, timeout=60)
     time.sleep(5)
     check("our own abort stands it down too",
-          c.read("data_persist/tpms/bds-off") is None, c.read("data_persist/tpms/bds-off"))
+          c.read("tmp/tpms/bds-off") is None, c.read("tmp/tpms/bds-off"))
 
     # Phase 2: the add-on stays connected for the whole drive, so a bds that
     # hangs at minute 40 must be caught as surely as one that hangs at boot.
@@ -370,8 +347,8 @@ def main():
     c.run(env={"TPMS_WD1": "1", "TPMS_WD2": "1", "TPMS_WD3": "2"}, timeout=60)
     time.sleep(7)
     check("phase 2: a pulse that stopped changing fires the watchdog",
-          b"pulse still" in (c.read("data_persist/tpms/bds-off") or b""),
-          c.read("data_persist/tpms/bds-off"))
+          b"pulse still" in (c.read("tmp/tpms/bds-off") or b""),
+          c.read("tmp/tpms/bds-off"))
     check("...and the evidence is kept on flash",
           b"alive, state 5" in (c.read("data_persist/tpms/v3-watchdog.log") or b""),
           c.read("data_persist/tpms/v3-watchdog.log"))
@@ -384,7 +361,7 @@ def main():
     c.run(env={"TPMS_WD1": "1", "TPMS_WD2": "1", "TPMS_WD3": "2"}, timeout=60)
     time.sleep(7)
     check("phase 2: a pulse that keeps changing is left alone",
-          c.read("data_persist/tpms/bds-off") is None, c.read("data_persist/tpms/bds-off"))
+          c.read("tmp/tpms/bds-off") is None, c.read("tmp/tpms/bds-off"))
 
     c = Car()
     c.write("tmp/tpms/v3.log", b"# TPMS V3 RESULT: TYRE DATA READ FROM THE BOX\n# uart close\n")
@@ -393,7 +370,7 @@ def main():
     c.run(env={"TPMS_WD1": "1", "TPMS_WD2": "1", "TPMS_WD3": "2"}, timeout=60)
     time.sleep(7)
     check("phase 2: bds closing the uart itself stands it down",
-          c.read("data_persist/tpms/bds-off") is None, c.read("data_persist/tpms/bds-off"))
+          c.read("tmp/tpms/bds-off") is None, c.read("tmp/tpms/bds-off"))
 
     # The keeper: the library's /tmp files reach flash, a power-down later -
     # in the first starts after an install, or after a bad start, and
@@ -427,7 +404,8 @@ def main():
     check("...and counts the start off", (c.read("data_persist/tpms/keep-logs") or b"").strip() == b"1",
           c.read("data_persist/tpms/keep-logs"))
     c.bds_real()
-    c.uptime(5000)
+    c.reboot()                            # the next drive: one try per boot
+    c.uptime(24)
     c.run(env={"TPMS_KEEP": "1"})
     check("the last kept start removes the count", c.read("data_persist/tpms/keep-logs") is None,
           c.read("data_persist/tpms/keep-logs"))
@@ -441,17 +419,18 @@ def main():
     check("a settled install keeps no logs on flash",
           c.read("data_persist/tpms/log/v3.log") is None, c.read("data_persist/tpms/log/v3.log"))
 
-    # ...unless the start before went wrong
+    # ...unless the boot before had trouble
     c = Car()
-    c.write("data_persist/tpms/bds-fails", b"1\n")
+    c.write("data_persist/tpms/keep-next", b"")
     c.write("tmp/tpms/v3.log", b"# alive, state 5\n")
     c.bds_real(seconds=3)
     c.run(env={"TPMS_KEEP": "1"}, timeout=60)
     time.sleep(2)
-    check("a start after a bad one keeps its logs",
+    check("a boot after one with trouble keeps its logs",
           c.read("data_persist/tpms/log/v3.log") == b"# alive, state 5\n",
           c.read("data_persist/tpms/log/v3.log"))
-    check("...and says why", "the start before did not last" in c.log(), c.log())
+    check("...and says why", "the boot before had trouble" in c.log(), c.log())
+    check("...once", c.read("data_persist/tpms/keep-next") is None)
 
     # the wrapper's own notes stay bounded for years of starts
     c = Car()
@@ -500,10 +479,14 @@ def main():
           src.index("LD_PRELOAD=$SO") > src.index("watchdog"), "")
     check("nothing in the wrapper reads or writes the library's log on flash",
           "$D/v3.log" not in src and "/data_persist/tpms/v3.log" not in src, "")
-    check("all three background helpers check the pid they were forked beside",
-          src.count("kill -0 $ME") == 3, src.count("kill -0 $ME"))
-    check("and the two that act on bds guard against that pid being reused",
-          src.count("/proc/$ME/cmdline") == 2, src.count("/proc/$ME/cmdline"))
+    check("both background helpers check the pid they were forked beside",
+          src.count("kill -0 $ME") == 2, src.count("kill -0 $ME"))
+    check("and the watchdog, which kills bds, guards against that pid being reused",
+          src.count("/proc/$ME/cmdline") == 1, src.count("/proc/$ME/cmdline"))
+    check("nothing the wrapper switches off by itself is written to flash",
+          '> "$OFF"' not in src, "")
+    check("tpms-boot.sh is started before the preload is exported",
+          src.index("LD_PRELOAD=$SO") > src.index('sh "$D/tpms-boot.sh"'), "")
     check("the keeper is started before the preload is exported",
           src.index("LD_PRELOAD=$SO") > src.index("the keeper"), "")
 

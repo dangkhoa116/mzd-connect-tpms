@@ -2,7 +2,7 @@
 # install-patches.sh - the shared touch launcher for this stick.
 # Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
 # SPDX-License-Identifier: MIT
-# mzd-touch-launcher: 8
+# mzd-touch-launcher: 11
 #
 # TouchTune's update trigger (github.com/Miatafy/TouchTune, GPL-3.0, by
 # Miatafy) runs a file of this name from the stick root, as root, when
@@ -14,6 +14,7 @@
 #   wcp-touch.sh      wireless-CarPlay kit (its own install-patches.sh,
 #                     renamed by the kit builders, otherwise untouched)
 #   vietnav-touch.sh  VIETNAV HUD
+#   utils-touch.sh    MZD Utils (v10)
 #   other-touch.sh    SpeedMap menu (legacy payload filename)
 #   cmu-logs.sh       shared read-only diagnostic collector
 #
@@ -31,9 +32,10 @@
 # asks whether to pick another kit - unless the payload exited 75, which
 # means "the unit is restarting now" (TPMS does after an install or
 # removal): then the session ends, so no kit can start under a restart. A
-# foreign payload (the CarPlay kit, which restarts the unit) ends it too. Sticks with an extra "other"
-# kit get the plain chooser built from what is actually there: two or
-# three kits on one screen, four on two (TIEP). The kit builders replace
+# foreign payload (the CarPlay kit, which restarts the unit) ends it too. Sticks with an extra
+# kit (Utils, "other") get the plain chooser built from what is actually
+# there: two or three kits on one screen, four or five on two (TIEP).
+# Utils is one of ours, like TPMS. The kit builders replace
 # this file only with the same or a newer "mzd-touch-launcher" version and
 # never overwrite a payload. Each payload checks for itself that the car
 # is up.
@@ -43,14 +45,14 @@
 HERE=$(cd "$(dirname "$0")" 2>/dev/null && pwd) || HERE=$(dirname "$0")
 DIALOG=/jci/tools/jci-dialog
 
-N=0; K1=""; K2=""; K3=""; K4=""
-for k in tpms wcp vietnav other; do
+N=0; K1=""; K2=""; K3=""; K4=""; K5=""
+for k in tpms wcp vietnav utils other; do
     [ -f "$HERE/$k-touch.sh" ] || continue
     N=$((N + 1))
     eval "K$N=$k"
 done
 
-# Several kits and no dialog to ask with: the car is not up yet (the
+# No dialog to ask with: the car is not up yet (the
 # trigger also fires early in boot). Run none of them.
 [ -x "$DIALOG" ] || exit 0
 
@@ -61,6 +63,7 @@ label() {
         tpms)    echo "TPMS" ;;
         wcp)     echo "CARPLAY" ;;
         vietnav) echo "VIETNAV" ;;
+        utils)   echo "UTILS" ;;
         *)       echo "SpeedMap" ;;
     esac
 }
@@ -94,6 +97,14 @@ state() {
             grep -q "data_persist/cp-hud-mod/libpatch" /jci/sm/sm.conf /jci/sm/sm_WCP.conf 2>/dev/null \
                 && s="${s}${s:+ + }CARPLAY"
             if [ -n "$s" ]; then echo "DA CAI $s / installed"; else echo "CHUA CAI / not installed"; fi ;;
+        utils)
+            if grep -q "^# mzd-utils begin$" /jci/scripts/stage_wifi.sh 2>/dev/null; then
+                echo "DA CAI / installed"
+            elif [ -d /data_persist/mzd-utils ]; then
+                echo "DA GO / removed"
+            else
+                echo "CHUA CAI / not installed"
+            fi ;;
     esac
 }
 desc() {
@@ -101,6 +112,7 @@ desc() {
         tpms)    echo "TPMS (ap suat lop): `state tpms`" ;;
         wcp)     echo "CARPLAY (khong day): `state wcp`" ;;
         vietnav) echo "VIETNAV (HUD): `state vietnav`" ;;
+        utils)   echo "UTILS (tat FM): `state utils`" ;;
         *)       echo "SpeedMap (canh bao giao thong / traffic alerts)" ;;
     esac
 }
@@ -131,6 +143,7 @@ legend() {
     i=1
     while [ "$i" -le "$N" ]; do
         eval "k=\$K$i"
+        [ "$k" = utils ] && TEXT="$TEXT`desc utils`\\n"
         [ "$k" = other ] && TEXT="${TEXT}SpeedMap (canh bao giao thong / traffic alerts)\\n"
         i=$((i + 1))
     done
@@ -141,9 +154,9 @@ legend() {
 # at most 5 lines of at most 63 characters, never wrapped, centred in 24 px
 # Sans: keep a line under ~50 characters or it runs off the box. An option
 # it does not know makes it exit 255 at once, showing nothing.
-ask3() { # ask3 <text> <ok> <cancel> <b3> -> exit code 0/1/other
+ask3() { # ask3 <text> <ok> <cancel> <b3> [title] -> exit code 0/1/other
     killall -q jci-dialog 2>/dev/null || true
-    "$DIALOG" --3-button-dialog --title="USB: chon bo cai / choose a kit" \
+    "$DIALOG" --3-button-dialog --title="${5:-USB: chon bo cai / choose a kit}" \
         --text="$1" --ok-label="$2" --cancel-label="$3" --button3-label="$4" \
         > /dev/null 2>&1
 }
@@ -161,7 +174,14 @@ say() { # a note with one OK button; waits for the tap
 
 # Dedicated collection entry. Never enter a kit or change the watchdog on
 # this route. The progress dialog is replaced only after collection returns.
-ask3 "CAI DAT = chon bo cai / choose a kit.\\nLog = lay log / collect logs.\\nCMU + TPMS + SpeedMap.\\nHUY = thoat / cancel." "CAI DAT" "Log" "HUY"
+if [ "$N" = 1 ]; then
+    FIRST="CAI DAT = mo `label \"$K1\"` / open `label \"$K1\"`."
+    FTITLE="USB: `label \"$K1\"`"
+else
+    FIRST="CAI DAT = chon bo cai / choose a kit."
+    FTITLE=""
+fi
+ask3 "$FIRST\\nLog = lay log / collect logs.\\nCMU + TPMS + SpeedMap.\\nHUY = thoat / cancel." "CAI DAT" "Log" "HUY" "$FTITLE"
 case "$?" in
     0) ;;
     1)
@@ -169,6 +189,9 @@ case "$?" in
             say "USB thieu tep / Missing file:\\ncmu-logs.sh\\nChep lai bo Log / Copy the Log kit again."
             exit 1
         fi
+        # The car mounts the stick read-only; the menu log below is written
+        # before cmu-logs.sh runs, so make it writable here.
+        mount -o rw,remount "$HERE" 2>/dev/null || true
         killall -q jci-dialog 2>/dev/null || true
         "$DIALOG" --info --title="USB: Log" \
             --text="Dang lay log... / Collecting logs...\\nCMU + TPMS + SpeedMap.\\nDung rut USB / Do not remove USB.\\nDoi bao xong / Wait for completion." --no-cancel > /dev/null 2>&1 &
@@ -208,7 +231,7 @@ settle() {
 # Returns 0 when a kit ran, 1 when nothing ran.
 run() {
     case "$1" in
-        tpms|vietnav) ;;
+        tpms|vietnav|utils) ;;
         *)
             ask2 "`label \"$1\"`: BAT DAU bay gio?\nStart the `label \"$1\"` kit now?" "BAT DAU" "HUY"
             [ "$?" = 0 ] || return 1
@@ -257,7 +280,9 @@ while :; do
         ask3 "$TEXT" "`label \"$K1\"`" "`label \"$K2\"`" "`label \"$K3\"`"
         case "$?" in 0) run "$K1" ;; 1) run "$K2" ;; 2) run "$K3" ;; *) exit 0 ;; esac
     else
-        ask3 "${TEXT}TIEP = more" "`label \"$K1\"`" "`label \"$K2\"`" "TIEP"
+        # five kits fill the five lines jci-dialog shows: no hint line then
+        if [ "$N" = 4 ]; then MORE="${TEXT}TIEP = more"; else MORE="$TEXT"; fi
+        ask3 "$MORE" "`label \"$K1\"`" "`label \"$K2\"`" "TIEP"
         case "$?" in
             0) run "$K1" ;;
             1) run "$K2" ;;
@@ -265,6 +290,10 @@ while :; do
                 if [ "$N" = 4 ]; then
                     ask3 "${TEXT}HUY = Cancel" "`label \"$K3\"`" "`label \"$K4\"`" "HUY"
                     case "$?" in 0) run "$K3" ;; 1) run "$K4" ;; *) exit 0 ;; esac
+                elif [ "$N" = 5 ]; then
+                    # cancel lives in each kit's own menu, as on the standard face
+                    ask3 "$TEXT" "`label \"$K3\"`" "`label \"$K4\"`" "`label \"$K5\"`"
+                    case "$?" in 0) run "$K3" ;; 1) run "$K4" ;; 2) run "$K5" ;; *) exit 0 ;; esac
                 fi
                 ;;
             *) exit 0 ;;

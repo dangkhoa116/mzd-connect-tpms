@@ -41,7 +41,7 @@ def main():
         put("proc/825/status", "Name:\topera\nVmRSS:\t123456 kB\nThreads:\t24\n")
         put("proc/825/stat", "825 (opera) S 1 0 0 0\n")
         put("jci/version.ini", "MAZ_CMU-150_74.00.331\n")
-        put("jci/scripts/stage_wifi.sh", "#!/bin/sh\n# tpms-boot\n# speedmap-boot\n")
+        put("jci/scripts/stage_wifi.sh", "#!/bin/sh\n# tpms-boot\n# speedmap-boot\n", True)
         put("jci/sm/sm.conf", '<service name="Opera" reset_board="yes"/>\n')
         put("jci/bds/bds", "stock bds\n")
         put("data/integration/developer_mode_GuiConfig.js", "// both loaders\n")
@@ -79,7 +79,10 @@ def main():
 
         calls = base / "calls"
         for command, body in {
-            "mount": 'echo "mount $*" >> "$CALLS"; exit 0',
+            # The car mounts the stick read-only: run() makes it so, and
+            # only a rw remount of it makes it writable again.
+            "mount": 'echo "mount $*" >> "$CALLS"\n'
+                     'case "$*" in *rw,remount*) for L; do :; done; chmod u+w "$L" ;; esac\nexit 0',
             "killall": 'echo "killall $*" >> "$CALLS"; exit 0',
             "sync": 'exit 0',
             "dmesg": 'printf "early OOM killed opera\\nSerialNumber: secret-serial\\n"',
@@ -109,6 +112,9 @@ exit 0
 
         for name in ("cmu-logs.sh", "install-patches.sh"):
             assert b"\r" not in (HERE / name).read_bytes()
+            # BusyBox 1.19.2 on the car: tr does not expand "\40-\176"
+            # (newer BusyBox does, so the runs below cannot catch it).
+            assert not re.search(r"\btr\b[^\n]*\\[0-7]+-\\[0-7]", (HERE / name).read_text()), name
             put("usb/" + name, rewrite(HERE / name), True)
         for kit in ("tpms", "wcp", "vietnav", "other"):
             put("usb/" + kit + "-touch.sh", '#!/bin/sh\necho "payload ' + kit + '" >> "$CALLS"\n', True)
@@ -127,7 +133,11 @@ exit 0
             cmd = [shell, str(usb / "install-patches.sh")]
             if shell == "busybox":
                 cmd.insert(1, "sh")
-            return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=45)
+            usb.chmod(0o555)
+            try:
+                return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=45)
+            finally:
+                usb.chmod(0o755)
 
         r = run("2\n")
         assert r.returncode == 0 and not list(usb.glob("cmu-logs-*")), r
@@ -148,6 +158,7 @@ exit 0
                      "incident-before.txt", "incident-after.txt", "reset-reports/meminfo.out"):
             assert (out / name).is_file(), name
         assert "123456" in (out / "incident-before.txt").read_text()
+        assert re.search(r"-rwx\S* .*stage_wifi\.sh", (out / "incident-before.txt").read_text())
         assert "CPU utilization" in (out / "native/live.txt").read_text()
         assert "VIP Rebooted" in alltext and "Memory utilization" in alltext
         assert '"seq":5' in (out / "speedmap/live-data.json").read_text()
@@ -171,6 +182,36 @@ exit 0
         assert "KHAC" not in calls.read_text()
         assert len([p for p in usb.glob("cmu-logs-*") if p.is_dir()]) == 2
         print("PASS: SpeedMap button routes to its existing payload without collecting")
+
+        # The first screen names what CAI DAT does: a choice with several kits,
+        # the one kit itself when it is alone on the stick.
+        assert "choose a kit." in calls.read_text() and "open TPMS" not in calls.read_text()
+        for kit in ("wcp", "vietnav", "other"):
+            (usb / (kit + "-touch.sh")).unlink()
+        r = run("0\n")
+        first = [c for c in calls.read_text().splitlines() if "--3-button-dialog" in c][0]
+        assert r.returncode == 0 and "payload tpms" in calls.read_text(), calls.read_text()
+        assert "CAI DAT = mo TPMS / open TPMS." in first and "choose a kit" not in first, first
+        assert "--title=USB: TPMS " in first, first
+        assert "--cancel-label=Log" in first
+        for kit in ("wcp", "vietnav", "other"):
+            put("usb/" + kit + "-touch.sh", '#!/bin/sh\necho "payload ' + kit + '" >> "$CALLS"\n', True)
+        print("PASS: TPMS alone: the first screen says CAI DAT opens it, and it does")
+
+        put("usb/utils-touch.sh", '#!/bin/sh\necho "payload utils" >> "$CALLS"\n', True)
+        r = run("0\n2\n1\n1\n")
+        assert r.returncode == 0 and "payload utils" in calls.read_text(), calls.read_text()
+        assert "--cancel-label=UTILS" in calls.read_text()
+        for kit in ("tpms", "wcp", "vietnav", "other"):
+            (usb / (kit + "-touch.sh")).unlink()
+        r = run("0\n")
+        assert r.returncode == 0 and "payload utils" in calls.read_text(), calls.read_text()
+        assert "CAI DAT = mo UTILS / open UTILS." in calls.read_text()
+        assert "--title=USB: UTILS " in calls.read_text()
+        (usb / "utils-touch.sh").unlink()
+        for kit in ("tpms", "wcp", "vietnav", "other"):
+            put("usb/" + kit + "-touch.sh", '#!/bin/sh\necho "payload ' + kit + '" >> "$CALLS"\n', True)
+        print("PASS: five kits route to Utils; Utils alone opens directly with the correct title")
 
         (usb / "cmu-logs.sh").unlink()
         r = run("1\n")

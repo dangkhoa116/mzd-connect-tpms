@@ -144,6 +144,9 @@ if grep -q "$SIG" "$STAGE" 2>/dev/null; then
         else
             sed -i "/$SIG/d" "$STAGE"
         fi
+        # the firmware's own mode: BusyBox 1.19.2 cp gives the backup's
+        # mode, and other kits' cp's have left this file 644 before
+        chmod 755 "$STAGE"
         rm -f "$NOW"
         sync
         mount -o remount,ro /
@@ -184,7 +187,7 @@ if [ -f "$BDS" ] && grep -q "$WSIG" "$BDS" 2>/dev/null; then
             sync
             mount -o remount,ro /
             echo "5. real bds back in $BDS, byte for byte; wrapper and library removed"
-            rm -f "$DIR/bds-off" "$DIR/bds-fails" "$DIR/bds-when"
+            rm -f "$DIR/bds-off" "$DIR/bds-fails" "$DIR/bds-when" "$DIR/keep-next"
         else
             rm -f "$BDS.new"
             sync

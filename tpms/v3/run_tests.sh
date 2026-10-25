@@ -199,6 +199,13 @@ if [ "${1:-}" = "--arm" ]; then
         V1="$HERE/../v1/libtpms-v1.so"
         RE=${ARMCC%-gcc}-readelf
         if [ -f "$V1" ] && command -v "$RE" > /dev/null 2>&1; then
+            # A packaged readelf may exist but fail to load its own libraries.
+            # Never compare two empty outputs and report compatibility.
+            if ! "$RE" -h "$V1" > "$W/readelf-v1.txt" 2> "$W/readelf-error.txt" \
+                || ! "$RE" -h "$W/libtpms-v3.so" > "$W/readelf-v3.txt" 2>> "$W/readelf-error.txt"; then
+                cat "$W/readelf-error.txt"
+                bad "readelf could not inspect the car libraries"
+            else
             relof() { $RE -r "$1" | awk 'NF>2 && $3 ~ /^R_/ {print $3}' | sort -u; }
             undof() { $RE --dyn-syms -W "$1" | awk '$7=="UND" && $8!=""{print $8}' \
                       | sed 's/@.*//' | sort -u; }
@@ -222,6 +229,7 @@ if [ "${1:-}" = "--arm" ]; then
             F3=`$RE -h "$W/libtpms-v3.so" | grep Flags`
             [ "$F1" = "$F3" ] && echo "same ELF flags as v1:$F3" \
                               || bad "ELF flags differ from v1: $F3 vs $F1"
+            fi
         else
             echo "no v1 library or readelf to compare against - skipped"
         fi

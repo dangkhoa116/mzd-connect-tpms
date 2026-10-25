@@ -1,4 +1,4 @@
-TPMS - CAI DAT HAN (Bluetooth cua xe, khong can mach)  cap nhat 12/10/2026
+TPMS - CAI DAT HAN (Bluetooth cua xe, khong can mach)  cap nhat 24/10/2026
 =================================================================
 Cai thang duoc, khong can chay thu truoc: ban cai chinh la ban thu,
 va go ra duoc bat cu luc nao.
@@ -11,7 +11,8 @@ TAT NGUON THAT = tat may, MO CUA, cho man hinh TOI HAN, them 30 giay.
 CACH 1 - CHAM (khong can ban phim)
 -----------------------------------------------------------------
 1. Cam USB. Hop thoai cap nhat cua Mazda hien ra -> bam cai dat.
-2. Chon CAI DAT -> TPMS (TIEP de xem cac bo khac).
+2. Bam CAI DAT. USB chi co TPMS: vao thang man hinh TPMS.
+   USB co them bo khac (CarPlay, VIETNAV...): chon tiep TPMS.
 3. Man hinh trang thai -> bam CAI DAT. Doi chu "Da cai TPMS".
    (Neu ban thu con bat, no tu tat truoc. Neu xe khong dat kiem
    tra, no dung lai va khong doi gi.)
@@ -21,7 +22,8 @@ CACH 1 - CHAM (khong can ban phim)
    BAT Bluetooth dien thoai: CarPlay len? Goi thu mot cuoc.
    CHUP MAN HINH.
 
-Go bo: cam USB -> CAI DAT -> TPMS -> GO BO -> xe tu khoi dong lai.
+Go bo: cam USB -> CAI DAT (-> TPMS neu USB co nhieu bo) -> GO BO
+       -> xe tu khoi dong lai.
 Lay log: cam USB -> cai dat -> Log; doi thong bao xong roi rut USB.
 Thu muc cmu-logs-* gom CMU, TPMS va SpeedMap. HUY chi thoat.
 
@@ -41,8 +43,8 @@ Tat nhanh: sh /tmp/mnt/sda1/tpms-rollback.sh --off roi reboot.
 
 NEU
 -----------------------------------------------------------------
-Mat Bluetooth / CarPlay   xe tu tat TPMS sau 3 lan khoi dong hong
-                          lien tiep; hoac GO BO (cach 1 hoac 2).
+Mat Bluetooth / CarPlay   bds khoi dong lai thi TPMS tu tat toi lan
+                          no may sau; van mat: GO BO (cach 1 hoac 2).
 Man hinh TPMS toan "--"   cam bien chua phat: lai them vai phut.
 Hop thoai bao loi         mang USB ve (tpms-touch.log tren USB).
 
@@ -57,7 +59,8 @@ Real power-down = ignition off, door open, screen fully dark, 30 s
 
 WAY 1 - TOUCH (no keyboard)
 1. Insert the USB. Mazda's update dialog appears -> tap install.
-2. Choose CAI DAT -> TPMS (TIEP opens the other kits).
+2. Tap CAI DAT. TPMS alone on the USB: its screen opens straight away.
+   Other kits on it too (CarPlay, VIETNAV...): then choose TPMS.
 3. Status screen -> CAI DAT (install). Wait for "TPMS installed".
    (An armed trial is switched off first. If the car check fails it
    stops and changes nothing.)
@@ -65,7 +68,8 @@ WAY 1 - TOUCH (no keyboard)
    TPMS or Bluetooth not back: one real power-down.
 5. Applications -> Tyre pressure (TPMS): four tyres with values.
    Phone Bluetooth ON: CarPlay up? One test call. PHOTO.
-Remove: insert the USB -> CAI DAT -> TPMS -> GO BO -> it restarts by itself.
+Remove: insert the USB -> CAI DAT (-> TPMS with other kits) -> GO BO
+        -> it restarts by itself.
 Logs: insert USB -> install -> Log; wait for completion before removal.
 cmu-logs-* includes CMU, TPMS and SpeedMap. HUY only exits.
 
@@ -77,6 +81,6 @@ WAY 2 - TERMINAL (if no dialog appears)
 5. As way 1, plus:     sh /tmp/mnt/sda1/tpms-v3.sh      PHOTO.
 Remove: sh /tmp/mnt/sda1/tpms-rollback.sh, then reboot.
 
-Bluetooth / CarPlay lost: it switches itself off after 3 bad starts in
-a row; or remove it (way 1 or 2). All "--": drive a little more.
+Bluetooth / CarPlay lost: if bds restarts, TPMS stays off until the next
+drive; still lost: remove it (way 1 or 2). All "--": drive a little more.
 A dialog shows an error: bring the USB home (tpms-touch.log).

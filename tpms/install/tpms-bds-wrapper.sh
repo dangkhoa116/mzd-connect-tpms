@@ -8,27 +8,34 @@
 # execs the real bds. bds keeps the radio the whole time, so the phone,
 # hands-free and wireless CarPlay are untouched.
 #
-# HOW THIS DIFFERS FROM THE TRIAL WRAPPER (tpms-v3.sh)
+# THE SAFETY RULE: ONE TRY PER BOOT
 #
-# The trial wrapper allows five preloaded starts EVER and then runs stock
-# forever. That is right for an experiment and useless for a car you drive:
-# on the sixth start the add-on would be gone for good.
+# The loop the owner forbids has one shape on this car: bds dies, the service
+# manager starts it again (retry_count 30 in sm.conf) and then resets the
+# board (reset_board yes) - every boot. It always begins with a second bds
+# start in the SAME boot. So the preload gets exactly one bds start per boot:
+#   - a second start in this boot (bds crashed, was killed, or restarted for
+#     any reason) runs stock for the rest of the boot;
+#   - the watchdog below, finding bds hung with us inside, kills it, and the
+#     restart is that second start.
+# Both are written to /tmp, which every boot empties, so the next boot tries
+# again by itself. At worst - a library that always kills bds - each boot
+# costs one bds restart and then runs stock: never a loop, never a board
+# reset, and no reinstall.
 #
-# So this one counts CONSECUTIVE BAD starts instead of total starts. A start
-# that survives GOOD_AFTER seconds resets the counter to zero, which almost
-# every real drive does. Only FAILS_MAX bad starts in a row - no good one in
-# between - switch the preload off, and then it stays off until somebody
-# clears it on purpose. The safety property the owner asked for is unchanged:
-# bds can never be stuck in a loop of our making, because after at most
-# FAILS_MAX starts the service manager is given a completely stock bds.
+# Until 0.9.10 there was also a counter on flash: three starts in a row that
+# did not live 120 s switched the preload off for good. It never caught a
+# fault of ours, but an ignition switched off early, or a customer's reboots
+# while installing other add-ons, counted as bad starts and took TPMS away
+# until a reinstall. It is gone.
 #
 # Everything here fails OPEN. Every path that cannot do what it wanted ends
 # at the same exec, so the worst this file can do is start bds without us.
 #
-# Switch the preload off without removing anything:
+# Switch the preload off without removing anything (owner's switch, stays
+# until removed; tpms-rollback.sh --off sets it too):
 #     touch /data_persist/tpms/bds-off      (then reboot)
-# Clear a self-disable and try again:
-#     rm -f /data_persist/tpms/bds-fails /data_persist/tpms/bds-off
+#     rm -f /data_persist/tpms/bds-off      (then reboot) to switch it on
 #
 # Written for BusyBox ash.
 
@@ -42,13 +49,13 @@ SO=/jci/bds/libtpms-v3.so
 # The spliced service pack is data, not code, and the library opens it by
 # path, so /data_persist is the right home for it: one less rootfs file.
 BTS=$D/ble.bts
-CNT=$D/bds-fails          # consecutive bad starts
-# uptime at the last start, THIS boot only: /tmp is empty at every boot.
-# It was on /data_persist until 17 Oct 2026, and since bds always starts
-# ~24 s after power-up, every second drive after an install read as "restarted
-# 0 s after the last start" and switched the add-on off for good.
-TS=/tmp/tpms/bds-when
-OFF=$D/bds-off            # the owner's or our own kill switch
+# Both of these are THIS boot only: /tmp is empty at every boot. (The start
+# mark was on /data_persist until 17 Oct 2026, and every second drive after an
+# install read as a restart and switched the add-on off for good.)
+TS=/tmp/tpms/bds-when     # uptime of this boot's preloaded start
+BOOTOFF=/tmp/tpms/bds-off # stock for the rest of this boot, and why
+OFF=$D/bds-off            # the owner's switch: stock until removed
+KEEPNEXT=$D/keep-next     # this boot had trouble: keep the next boot's logs
 DISABLED=$D/disabled      # the add-on's own switch, which tpms-boot.sh obeys
 REAL=/jci/bds/bds.real
 BACKUP=/data_persist/tpms-backup/bds   # last resort if bds.real is gone
@@ -59,9 +66,6 @@ BACKUP=/data_persist/tpms-backup/bds   # last resort if bds.real is gone
 # their own.
 LOG=$D/wrapper.log
 
-FAILS_MAX=${TPMS_FAILS_MAX:-3}
-GOOD_AFTER=${TPMS_GOOD_AFTER:-120}   # alive this long = that start was fine
-FAST_S=${TPMS_FAST_S:-90}            # restarted sooner than this = trouble
 WD1=${TPMS_WD1:-100}                 # watchdog: first look
 WD2=${TPMS_WD2:-40}                  # watchdog: and again, must have grown
 WD3=${TPMS_WD3:-40}                  # watchdog: the pulse must change this often
@@ -79,6 +83,16 @@ note() { echo "`cut -d. -f1 /proc/uptime 2>/dev/null` wrapper: $*" >> "$LOG" 2>/
 LS=`wc -c < "$LOG" 2>/dev/null`
 case "$LS" in ''|*[!0-9]*) LS=0 ;; esac
 [ "$LS" -gt 65536 ] && mv -f "$LOG" "$LOG.old" 2>/dev/null
+
+# ------------------------------------------------------------- the daemon too
+# stage_wifi.sh starts tpms-boot.sh, but only while that file keeps its
+# execute bit, and another kit's cp can take it (25 Oct 2026: no hook ran
+# at all, so the screen had no data while the library read the box). bds
+# starts on every boot, so start it from here as well; tpms-boot.sh keeps
+# one copy only (boot.pid), so whichever comes second leaves. Before the
+# export below, so it never carries the preload, and in the background, so
+# bds is not held.
+[ -f "$DISABLED" ] || [ ! -f "$D/tpms-boot.sh" ] || ( sh "$D/tpms-boot.sh" < /dev/null > /dev/null 2>&1 & )
 
 # ---------------------------------------------------------------- the switches
 # Any reason at all to not be here ends at the exec at the bottom.
@@ -106,58 +120,29 @@ if [ ! -x "$REAL" ]; then
     exec /bin/true
 fi
 
-N=`cat "$CNT" 2>/dev/null`
-case "$N" in ''|*[!0-9]*) N=0 ;; esac
-
-# The counter is read, incremented and written without a lock. Two wrappers
-# starting at the same instant could lose one increment, which costs at worst
-# one extra preloaded start before the limit bites - bounded, and far cheaper
-# than a lock file that could itself be left behind by a power cut.
-#
-# Restarting fast means bds is crashing or being killed, not working. Trip 5
-# cost five minutes of no Bluetooth because the count was the only brake and
-# it took five starts to bite. A second start within FAST_S of the one before
-# IN THE SAME BOOT says it is happening again, so stop now rather than at
-# FAILS_MAX. Across boots the bad-start counter (on flash) is the brake.
-U=${TPMS_NOW:-`cut -d. -f1 /proc/uptime 2>/dev/null`}
-W=`cat "$TS" 2>/dev/null`
-case "$U" in ''|*[!0-9]*) U= ;; esac
-case "$W" in ''|*[!0-9]*) W= ;; esac
-if [ -n "$U" ] && [ -n "$W" ] && [ "$U" -ge "$W" ] && [ `expr $U - $W` -lt "$FAST_S" ]; then
-    note "restarted `expr $U - $W` s after the last start - preload off for good"
-    echo "fast restart" > "$OFF" 2>/dev/null
+# ------------------------------------------------------------ one try per boot
+[ -f "$BOOTOFF" ] && { note "off for this boot (`head -n 1 "$BOOTOFF" 2>/dev/null`), running stock"; exec /jci/bds/bds.real "$@"; }
+# A second start in this boot: bds died or was restarted, with us inside or
+# not. Stock for the rest of the boot; the next boot tries again.
+if [ -f "$TS" ]; then
+    note "bds started again in this boot (first at `cat "$TS" 2>/dev/null` s) - stock until the next boot"
+    echo "bds restarted" > "$BOOTOFF" 2>/dev/null
+    : > "$KEEPNEXT" 2>/dev/null
     exec /jci/bds/bds.real "$@"
 fi
-[ -n "$U" ] && echo "$U" > "$TS" 2>/dev/null
-
-N=`expr $N + 1`
-if ! echo "$N" > "$CNT" 2>/dev/null; then
-    note "cannot write $CNT - running stock rather than untracked"
+# No mark, no preload: a start we could not record would make the next one
+# look like the first.
+U=`cut -d. -f1 /proc/uptime 2>/dev/null`
+if ! echo "${U:-0}" > "$TS" 2>/dev/null; then
+    note "cannot write $TS - running stock rather than untracked"
     exec /jci/bds/bds.real "$@"
 fi
-if [ "$N" -gt "$FAILS_MAX" ]; then
-    note "$FAILS_MAX bad starts in a row - preload off until cleared"
-    echo "too many bad starts" > "$OFF" 2>/dev/null
-    exec /jci/bds/bds.real "$@"
-fi
-note "start $N of $FAILS_MAX before the preload gives up"
-
-# ------------------------------------------------------- was this start good?
-# We cannot know at start time, so leave somebody behind to say so. exec below
-# replaces this shell, so $$ IS the pid bds will run under: if it is still
-# alive and still a bds after GOOD_AFTER seconds, this start was fine and the
-# counter goes back to zero. The cmdline check is against a reused pid.
+note "start with the preload, one try this boot"
 ME=$$
-( sleep "$GOOD_AFTER"
-  kill -0 $ME 2>/dev/null || exit 0
-  grep -qa bds /proc/$ME/cmdline 2>/dev/null || exit 0
-  echo 0 > "$CNT" 2>/dev/null
-  echo "`cut -d. -f1 /proc/uptime 2>/dev/null` wrapper: alive ${GOOD_AFTER}s, counter cleared" >> "$LOG" 2>/dev/null
-) > /dev/null 2>&1 &
 
 # --------------------------------------------------------------- the watchdog
-# For a bds that HANGS rather than crashing: the counter never moves in that
-# case, so the radio would be dead for the whole drive. Started BEFORE the
+# For a bds that HANGS rather than crashing: nobody restarts it in that case,
+# so the radio would be dead for the whole drive. Started BEFORE the
 # export, so it does not inherit the preload: a wedged library must not
 # wedge its own watchdog. Two phases:
 #
@@ -174,9 +159,9 @@ ME=$$
 #    in pass-through (it stops ticking by design), or the uart closed by bds
 #    itself.
 #
-# Either way: switch the preload off, keep the evidence, and let the service
-# manager bring up a stock bds. Off means off until somebody clears it - a
-# bds that hung once with us inside it does not get to try again on its own.
+# Either way: switch the preload off for this boot, keep the evidence, and
+# kill bds so the service manager brings up a stock one. The next boot tries
+# again; the kept logs say what happened.
 ( L1=/tmp/tpms/v3.log
   L2=/tmp/tpms/v3b.log
   PU=/tmp/tpms/v3.pulse
@@ -189,8 +174,9 @@ ME=$$
   }
   give_up() {
       ours
-      echo "watchdog: $1" > "$OFF" 2>/dev/null
-      echo "`cut -d. -f1 /proc/uptime 2>/dev/null` wrapper: watchdog: $1 - preload off" >> "$LOG" 2>/dev/null
+      echo "watchdog: $1" > "$BOOTOFF" 2>/dev/null
+      : > "$KEEPNEXT" 2>/dev/null
+      echo "`cut -d. -f1 /proc/uptime 2>/dev/null` wrapper: watchdog: $1 - stock until the next boot" >> "$LOG" 2>/dev/null
       cat "$L1" "$L2" > "$D/v3-watchdog.log" 2>/dev/null
       K=`ps 2>/dev/null | grep bds.real | grep -v grep | awk '{print $1}'`
       [ -n "$K" ] && kill $K 2>/dev/null
@@ -232,8 +218,8 @@ ME=$$
 # works has no business writing to flash every drive:
 #   - the first starts after an install: tpms-install.sh writes a count to
 #     $D/keep-logs and every start here takes one off (10 by default), and
-#   - any start that follows a bad one (N > 1: the start before did not
-#     survive GOOD_AFTER), so a problem is always recorded.
+#   - the first boot after one that had trouble (a second bds start or the
+#     watchdog left $KEEPNEXT), so a problem that comes back is recorded.
 # Otherwise the logs stay in /tmp only, and the last kept copies stay on
 # flash untouched. The watchdog keeps its evidence whatever this says.
 KEEP=${TPMS_KEEP:-60}
@@ -247,7 +233,7 @@ if [ "$K" -gt 0 ]; then
     K=`expr $K - 1`
     if [ "$K" -gt 0 ]; then echo "$K" > "$KL" 2>/dev/null; else rm -f "$KL"; fi
 fi
-[ "$N" -gt 1 ] && KEEPON="the start before did not last"
+[ -f "$KEEPNEXT" ] && { KEEPON="the boot before had trouble"; rm -f "$KEEPNEXT"; }
 [ -n "$KEEPON" ] && note "keeping logs on flash this start: $KEEPON"
 [ -n "$KEEPON" ] && ( mkdir -p "$LD" 2>/dev/null
   for F in v3.log v3b.log v3.pulse v3.mute boot.log mem.log; do

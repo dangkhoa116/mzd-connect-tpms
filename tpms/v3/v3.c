@@ -813,7 +813,9 @@ static int disc_next_is_ours(void)
  * thread waits for it (LOCK_WAIT_MS); a bds thread that still finds it
  * taken writes anyway rather than wait longer. Held across our whole
  * command, it also keeps a write of bds's out of the middle of a partial
- * one. GCC builtins, as for rx_busy. */
+ * one. The reader takes and drops it before it reads a reply (tx_settle),
+ * so the note is always in before the answer. GCC builtins, as for rx_busy. */
+#define LOCK_WAIT_MS 200
 static volatile int tx_busy;
 static int tx_trylock(void) { return __sync_lock_test_and_set(&tx_busy, 1) == 0; }
 static void tx_unlock(void) { __sync_lock_release(&tx_busy); }
@@ -2125,7 +2127,7 @@ static void inj_tick(void)
          * writes data.json only when a line comes */
         if (stay && now - last_hb_ms >= HB_MS) emit_hb("scan");
         if (scan_on) {
-            if (now < scan_until) return;
+            if (now < scan_until && !(box_found && stop_after >= 2)) return;
         } else if (now < round_at) {
             return;
         }
@@ -2170,7 +2172,7 @@ static int inj_deadline(void)
     }
     else if (st == S_GAP) {
         if (att_step == A_PAUSE) t = att_pause_until;
-        else t = scan_on ? scan_until : round_at;
+        else t = scan_on ? ((box_found && stop_after >= 2) ? now : scan_until) : round_at;
     } else if (leave_due) {                      /* S_SHADOW: drop waits */
         t = now + CANCEL_POLL_MS;
     } else {                                     /* S_SHADOW: waiting to arm */
@@ -2281,12 +2283,26 @@ static void rx_desync(const char *why)
     inj_abort("filter stopped");
 }
 
+/* A reply can only answer a command already on the wire, and whoever wrote
+ * that command holds tx_busy until it has noted it (tx_feed for bds's,
+ * disc_push for ours). Review of 24 Oct 2026, second pass: a reply read in
+ * between was taken off the Disconnect queue and bds_outstanding first, and
+ * the note then left both one too high for good. Taking and dropping the
+ * lock first puts the note before the reply. Bounded as a bds write is;
+ * past that the reply is read anyway. */
+static void tx_settle(void)
+{
+    if (tx_lock_until(now_ms() + LOCK_WAIT_MS, LOCK_WAIT_MS)) tx_unlock();
+}
+
 static void rx_complete(void)
 {
     unsigned char *p = rx_pkt;
     unsigned n = rx_len;
     char buf[160];
     unsigned o;
+
+    if (p[0] == 0x04 && n >= 2 && (p[1] == 0x0E || p[1] == 0x0F)) tx_settle();
 
     switch (p[0]) {
     case 0x04: n_evt++; break;
@@ -2814,8 +2830,8 @@ static ssize_t tp_read_body(int fd, void *buf, size_t count);
  * clear it": the reader stops for good. test_v3.c's rival thread caught it.
  * The holder never blocks: on bds's non-blocking fd the prefill and the
  * read body only look, parse and copy, the longest thing any holder does
- * is our own command write (TXPOLL_MS), and nothing touches flash any more. */
-#define LOCK_WAIT_MS 200
+ * is our own command write (TXPOLL_MS), and nothing touches flash any more.
+ * (LOCK_WAIT_MS is defined with tx_busy, which waits the same.) */
 static volatile int rx_busy;
 static int rx_trylock(void) { return __sync_lock_test_and_set(&rx_busy, 1) == 0; }
 static void rx_unlock(void) { __sync_lock_release(&rx_busy); }

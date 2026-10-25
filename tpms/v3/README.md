@@ -27,7 +27,7 @@ byte stream exactly as it would without us, minus only what is ours.**
 | **A shadow** | Parse the stream, pass everything through unchanged. No behaviour change at all. |
 | **A2 LE host** | Read extended features page 1 and the supported-command list, switch LE Host Support on if it is off, read page 1 back to prove it moved. Radio unused. Why: [trip 6](#what-trip-6-taught-us-the-chip-keeps-le-shut-until-it-is-asked). |
 | **B zero-RF** | Ask the chip the LE questions (buffer size, features, states). Radio unused. |
-| **C scan** | Passive scan, 15 ms every 320 ms, bounded rounds, matching the box by name (`CX5-`/`TTC`) or service `FFE0`. Remembers the first **connectable** match. |
+| **C scan** | Passive scan, 15 ms every 320 ms, bounded rounds, matching the box by name (`CX5-`/`TTC`) or service `FFE0`. Remembers the first **connectable** match. In connect/all mode it then disables scanning immediately, waits for the acknowledgement and only then connects; scan-only mode keeps the full census window. |
 | **D connect** | `LE_Create_Connection` at a 100–120 ms connection interval, chosen to be gentle on the phone's classic link. |
 | **E att** | Discover the `FFE1` characteristic and its CCCD, write `0100` to switch notifications on, wait 500 ms, then write `BLE` to start the stream (`../PROTOCOL.md`). |
 | **F run** | Notifications → `F <hex>` lines plus `H up` heartbeats, for `TPMS_V3_RUNMS`, then a clean disconnect. |
