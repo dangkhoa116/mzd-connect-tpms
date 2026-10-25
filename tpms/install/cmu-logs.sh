@@ -78,9 +78,8 @@ snapshot() {
             cksum "$C" 2>/dev/null
             grep -e '<services ' -e 'name="Opera"' -e 'name="bds"' -e 'name="jciLDS"' "$C" 2>/dev/null
         done
-        # the service manager execs stage_wifi.sh: without x no boot hook runs
         echo "--- boot hook files (mode matters)"
-        ls -l /jci/scripts/stage_wifi.sh /jci/bds/bds /jci/bds/bds.real /data_persist/tpms/tpms-boot.sh 2>/dev/null
+        ls -l /jci/scripts/stage_wifi.sh /jci/bds/bds /jci/bds/bds.real /data_persist/tpms/tpms-boot.sh /data_persist/mzd-utils/service/utils-boot.sh 2>/dev/null
         echo "--- storage"; df /tmp /data /data_persist
         echo "--- reset report inventory"; ls -l /data/*.out 2>/dev/null
         echo "--- crash dump inventory (contents not collected)"
@@ -107,12 +106,13 @@ for F in v3.log v3b.log v3.pulse v3.mute boot.log mem.log hmi.log hmi.log.1 tpms
     save "/data_persist/tpms/log/$F" "tpms/flash-$F"
     save "/data_persist/tpms/log/$F.prev" "tpms/flash-$F.prev"
 done
-for F in wrapper.log wrapper.log.old v3-watchdog.log cfg map route disabled bds-off keep-next; do
+for F in wrapper.log wrapper.log.old v3-watchdog.log cfg map route disabled bds-off keep-next keep-logs; do
     save "/data_persist/tpms/$F" "tpms/$F"
 done
 save /tmp/tpms/data.json tpms/data.json
 save /tmp/tpms/bds-off tpms/boot-bds-off
 save /tmp/tpms/bds-when tpms/boot-bds-when
+save /tmp/tpms/ldcheck.txt tpms/ldcheck.txt
 save /data_persist/tpms-install.log tpms/install.log
 save /data_persist/tpms-rollback.log tpms/rollback.log
 
@@ -129,8 +129,20 @@ for F in hmi.log hmi.log.1 boot.log drive.log drive.log.1; do
     save "/data_persist/speedmap/log/$F.prev" "speedmap/flash-$F.prev"
 done
 
+# Utils: the watcher's log (every SetLastMode it saw, what it stored) and its
+# state, which live in /tmp and so belong to this boot only; what the previous
+# shutdown stored; the setting and the kill switch. Backups are not copied.
+for F in service.log fm.state lastmode.prev; do
+    save "/tmp/mzd-utils/$F" "utils/live-$F"
+done
+for F in cfg disabled lastmode.last; do
+    save "/data_persist/mzd-utils/$F" "utils/$F"
+done
+mkdir -p "$OUT/utils" || FAILED=1
+capture utils/files.txt ls -l /data_persist/mzd-utils /data_persist/mzd-utils/service /data_persist/mzd-utils/hmi
+
 # Touch/install logs for every kit; no full configuration/backups are copied.
-for F in tpms-touch.log tpms-install.log speedmap-touch.log wcp-touch.log \
+for F in tpms-touch.log tpms-install.log speedmap-touch.log wcp-touch.log utils-touch.log \
          vietnav-touch.log vietnav-install.log vietnav-rollback.log \
          speedmap-install.log speedmap-fix.log install.log; do
     save "$USB/$F" "touch/$F"
@@ -150,7 +162,7 @@ native_filter() {
         -e oom -e 'killed process' -e lowmem -e 'low memory' -e segfault \
         -e 'abnormally' -e coredump -e 'not responding' -e heartbeat \
         -e 'StoppedService' -e 'stopped!' -e SIGSEGV -e SIGABRT -e SIGKILL \
-        -e 'opera' -e 'speedmap' -e 'tpms' | tail -n 1500
+        -e 'opera' -e 'speedmap' -e 'tpms' -e 'mzd-utils' | tail -n 1500
 }
 if [ -f /var/log/running_log/log ] && [ ! -L /var/log/running_log/log ]; then
     note 'native live: last 4 MiB, diagnostic lines only'
@@ -170,7 +182,7 @@ for I in 0 1 2 3 4 5 6 7 8 9; do
 done
 snapshot after
 {
-    echo 'CMU / TPMS / SpeedMap / CarPlay / VIETNAV diagnostics'
+    echo 'CMU / TPMS / SpeedMap / CarPlay / VIETNAV / Utils diagnostics'
     echo 'Compare incident-before/after and native/ with reset-reports/.'
     echo 'Reset reports/archives may predate this boot; compare checksums and uptime.'
     echo 'Missing or filtered events do not rule out a fault. No cause inferred.'

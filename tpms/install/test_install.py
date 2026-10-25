@@ -439,6 +439,12 @@ def main():
     check("install again switches back on", rc == 0 and c.read("data_persist/tpms/disabled") is None, out)
 
 
+    c = Car()
+    c.stub("bin/mount", "mount", 'case "$*" in *remount,ro*) exit 1 ;; esac; exit 0')
+    rc, out = c.run("usb/tpms-install.sh", "--sw", "--yes")
+    check("busy root remount is reported honestly", rc == 0 and "remains writable until restart" in out
+          and "root fs back to read-only" not in out, out)
+
     # ---------------------------------------------------------- software route
     # The route that reads the tyres through the car's own Bluetooth chip. It
     # is the only part of this installer that touches bds, so every check here

@@ -2040,7 +2040,7 @@ static void inj_tick(void)
             return;
         }
         if (scan_on) {
-            if (now < scan_until) return;
+            if (now < scan_until && !(box_found && stop_after >= 2)) return;
         } else if (now < round_at) {
             return;
         }
@@ -2085,7 +2085,7 @@ static int inj_deadline(void)
     }
     else if (st == S_GAP) {
         if (att_step == A_PAUSE) t = att_pause_until;
-        else t = scan_on ? scan_until : round_at;
+        else t = scan_on ? ((box_found && stop_after >= 2) ? now : scan_until) : round_at;
     } else if (leave_due) {                      /* S_SHADOW: drop waits */
         t = now + CANCEL_POLL_MS;
     } else {                                     /* S_SHADOW: waiting to arm */
