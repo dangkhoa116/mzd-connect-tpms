@@ -1,5 +1,41 @@
 # Bàn giao cho Codex — 25/10/2026
 
+## Cập nhật sau khi thực hiện — 25/10/2026
+
+Phần dưới giữ lại bối cảnh bàn giao ban đầu; trạng thái mới là:
+
+- Chủ xe xác nhận **TPMS 0.9.12 chạy tốt trên xe**. Không còn chờ xác nhận
+  lỗi khởi động daemon của bản này.
+- Mục 1: đã gộp sửa quyền boot hook, phục hồi khi đổi file thất bại và Last
+  Mode vào Utils **0.3.5** local; 43 test đạt với BusyBox của xe qua QEMU.
+  Có ZIP mới. Chưa push; GitHub chưa có phần sửa quyền của nhánh local.
+- Mục 2: đã hoàn tất trước phiên này, có trên GitHub (`bd933a8`).
+- Mục 3: launcher **v11** và collector giống từng byte ở TPMS, Utils và bộ
+  cài VIETNAV chuẩn. Đã sửa builder VIETNAV để thật sự đóng gói collector.
+  Menu thử BLE `native/usb` là luồng riêng nên được giữ nguyên.
+- TPMS main đã lên **0.9.13**, có tag local và ZIP; xem
+  `VALIDATION-0.9.13.md`. Bản mới chưa chạy trên xe.
+- Mục 4: multi-brand đã nhận main 0.9.13, giữ các nguồn dữ liệu riêng và
+  build lại .so từ source của chính nhánh bằng GCC 9.4. Đạt 356 unit check
+  x64/ARM, 112 integration check và các test installer/collector/daemon/HMI.
+- Mục 5: fixture integration chờ kết quả thực thay cho khoảng đợi cố định;
+  báo đúng khi remount ro thất bại; connect/all kết nối sớm sau khi tắt scan
+  được xác nhận. Scan-only vẫn giữ đủ cửa sổ. Regression mới hỏng 6 check
+  trên source cũ và qua trên source mới.
+- Đã xoá nhánh local `disc-queue-order`, `single-kit-text`. Giữ
+  `ble-stable-relink` và remote của nó: upstream còn thiếu hai commit, Git
+  từ chối xoá an toàn; không force-delete hay xoá remote trong phiên này.
+
+Lưu ý kiểm thử: các integration binary dùng chung `/tmp/v3-*`; phải chạy
+tuần tự dù `TPMS_WORK` khác nhau. Một lượt chạy đồng thời đã làm hai bộ test
+can thiệp nhau; lượt tuần tự đầy đủ của cả hai nhánh đều đạt. Ba lượt lặp
+integration main độc lập cũng đạt.
+
+**Chưa push repo nào và chưa chép lên USB/xe.** Các bản mới chỉ được kiểm tra
+trên PC/QEMU. Các hạng mục “chưa làm” dưới đây là lịch sử trước phiên này.
+
+---
+
 Chủ repo: dangkhoa116. Bối cảnh: add-on TPMS cho Mazda Connect (CMU150, firmware
 74.00.331), cùng các add-on dùng chung USB và menu cảm ứng (Utils, VIETNAV HUD,
 SpeedMap). Tài liệu này liệt kê các việc còn lại sau TPMS **0.9.12** (đã push,
