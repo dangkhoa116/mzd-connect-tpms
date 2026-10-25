@@ -82,7 +82,11 @@
             yes: "Có", no: "Không", hide: "Ẩn nút",
             learnRow: "Thiết bị TPMS", learnNone: "Chưa thấy thiết bị nào khác", unknownB: "Chưa rõ hãng",
             receiverGroup: "Bộ thu · 4 bánh", sensorGroup: "Cảm biến rời · 1 bánh", receiverTrial: "thử nghiệm",
-            receiverNone: "Chưa thấy bộ thu 70mai", receiverDefault: "Dùng bộ thu THACO / ICAR", notUsed: "Không dùng"
+            receiverNone: "Chưa thấy bộ thu 70mai", receiverDefault: "Dùng bộ thu THACO / ICAR", notUsed: "Không dùng",
+            restartRequired: "Áp dụng sau khi khởi động lại xe", connectedLimit: "THACO/ICAR: kết nối bộ tìm thấy đầu tiên",
+            scanHint: "Không thấy cảm biến? Có thể cần quét chủ động", estimatedHint: "BR: dấu ~ là áp suất ước lượng",
+            estimated: "Ước lượng", stale: "Dữ liệu cũ", invalid: "Dữ liệu không hợp lệ", pendingRestart: "Đã lưu · cần khởi động lại xe",
+            receiverTrialHint: "70mai: thử nghiệm, chưa xác minh bộ thu thật"
         },
         en: {
             item: "Tyre pressure (TPMS)", title: "Tyre pressure", other: "Tiếng Việt",
@@ -113,7 +117,11 @@
             yes: "Yes", no: "No", hide: "Hide buttons",
             learnRow: "TPMS devices", learnNone: "No other devices heard yet", unknownB: "Unknown brand",
             receiverGroup: "Receivers · 4 wheels", sensorGroup: "Individual sensors · 1 wheel", receiverTrial: "experimental",
-            receiverNone: "No 70mai receiver heard yet", receiverDefault: "Use THACO / ICAR receiver", notUsed: "Not used"
+            receiverNone: "No 70mai receiver heard yet", receiverDefault: "Use THACO / ICAR receiver", notUsed: "Not used",
+            restartRequired: "Applies after restarting the car", connectedLimit: "THACO/ICAR: connects to the first receiver found",
+            scanHint: "No sensor found? Active scanning may be needed", estimatedHint: "BR: ~ marks estimated gauge pressure",
+            estimated: "Estimated", stale: "Old reading", invalid: "Invalid reading", pendingRestart: "Saved · restart the car to apply",
+            receiverTrialHint: "70mai: experimental; real receiver unverified"
         }
     };
     var T = TEXT.en;
@@ -679,7 +687,7 @@
     // otherwise a limit set in Settings changed nothing (owner, 17 Oct
     // 2026: "the low limit seems stuck at 2.1").
     function problem(tyre, limits) {
-        if (!tyre) { return null; }
+        if (!tyre || tyre.stale || tyre.invalid) { return null; }
         var judged = !!limits && typeof tyre.p === "number" && typeof limits.low === "number";
         if (limits && typeof tyre.p === "number") {
             if (typeof limits.low === "number" && tyre.p < limits.low) { return "low"; }
@@ -703,6 +711,26 @@
         if (!(d && d.connected && typeof d.age === "number" && d.age <= lim)) { return false; }
         if (typeof d.seq === "number" && new Date().getTime() - state.seqAt > STALE_S * 1000) { return false; }
         return true;
+    }
+
+    function tyreLive(ok, t) {
+        return !!(ok && t && !t.stale && !t.invalid);
+    }
+
+    function tyrePressure(t) {
+        return (t && t.estimated && typeof t.p === "number" ? "~" : "") + fmtPU(t && t.p);
+    }
+
+    function readingTyre(ok, d, last, k) {
+        var t = d && d.tyres && d.tyres[k];
+        if (t && (t.invalid || t.stale)) { return t; }
+        return ok ? t : (last && last.tyres ? last.tyres[k] : null);
+    }
+
+    function savedPair(t) {
+        if (t.estimated || t.stale || t.invalid) { return "-,-"; }
+        return (typeof t.p === "number" ? t.p.toFixed(1) : "-") + "," +
+            (typeof t.temp === "number" ? String(Math.round(t.temp)) : "-");
     }
 
     function where() {
@@ -1356,7 +1384,7 @@
             o = n[i];
             if (!o || typeof o.id !== "string" || seen[o.id]) { continue; }
             seen[o.id] = true;
-            out.push({ id: o.id, brand: o.brand, p: o.p, wheel: learnWheel(o.id) });
+            out.push({ id: o.id, brand: o.brand, p: o.p, estimated: o.estimated, invalid: o.invalid, wheel: learnWheel(o.id) });
         }
         for (i = 0; i < TYRE_KEYS.length; i++) {
             k = TYRE_KEYS[i];
@@ -1405,7 +1433,7 @@
                 { itemStyle: "styleOnOff", text1: T.homeRow, value: sw.home ? 1 : 2, appData: "home", hasCaret: false },
                 { itemStyle: "styleOnOff", text1: T.notifyRow, value: sw.notify ? 1 : 2, appData: "notify", hasCaret: false },
                 { itemStyle: "style06", text1: T.cpRow, label1: cpText(CP), appData: "cp", hasCaret: true },
-                { itemStyle: "style06", text1: T.learnRow, label1: (state.data && state.data.src === "icar") ? "ICAR (" + T.receiverTrial + ")" : ((state.data && state.data.src === "70mai") ? "70mai" : (learnCount() || "THACO")), appData: "learn", hasCaret: true },
+                { itemStyle: "style06", text1: T.learnRow, label1: (state.data && state.data.src === "icar") ? "ICAR (" + T.receiverTrial + ")" : ((state.data && state.data.src === "70mai") ? "70mai (" + T.receiverTrial + ")" : (learnCount() || "THACO")), appData: "learn", hasCaret: true },
                 { itemStyle: "style06", text1: T.langRow, label1: T.langName, appData: "lang", hasCaret: true },
                 { itemStyle: "style06", text1: T.aboutRow, label1: "", appData: "about", hasCaret: true },
                 { itemStyle: "style01", text1: T.defaults, appData: "reset", hasCaret: false }
@@ -1452,7 +1480,7 @@
             p.title = T.learnRow;
             p.items = [
                 { itemStyle: "style06", text1: T.receiverGroup,
-                  label1: (state.data && state.data.src === "icar") ? "ICAR (" + T.receiverTrial + ")" : ((state.data && state.data.src === "70mai") ? "70mai" : (!(state.data && state.data.src) ? "THACO" : "")),
+                  label1: (state.data && state.data.src === "icar") ? "ICAR (" + T.receiverTrial + ")" : ((state.data && state.data.src === "70mai") ? "70mai (" + T.receiverTrial + ")" : (!(state.data && state.data.src) ? "THACO" : "")),
                   appData: "receivers", hasCaret: true },
                 { itemStyle: "style06", text1: T.sensorGroup, label1: learnCount(),
                   appData: "sensors", hasCaret: true }
@@ -1460,24 +1488,29 @@
         } else if (page === "receivers") {
             p.title = T.receiverGroup;
             var receiver = state.data && state.data.receiver;
-            var heard = (state.data && state.data.receivers) || [], listed = {}, rs = [], ri;
+            var heard = (state.data && state.data.receivers) || [], listed = {}, rs = [], ri, company = {};
             for (ri = 0; ri < heard.length; ri++) {
                 if (heard[ri] && typeof heard[ri].id === "string" && !listed[heard[ri].id]) {
                     listed[heard[ri].id] = true; rs.push(heard[ri].id);
+                    if (typeof heard[ri].company_id === "number") { company[heard[ri].id] = ("0000" + heard[ri].company_id.toString(16).toUpperCase()).slice(-4); }
                 }
             }
             if (receiver && !listed[receiver]) { rs.push(receiver); }
             rs.sort();
-            p.sig = rs.join(",") + ":" + (receiver || "");
+            p.sig = rs.join(",") + ":" + (receiver || "") + ":" + JSON.stringify(company) + ":" + !!(state.data && state.data.pending_restart);
             p.items.push({ itemStyle: "style03", image1: "radio", checked: !(state.data && state.data.src) || state.data.src === "icar",
                            text1: T.receiverDefault, appData: { receiver: "default" }, hasCaret: false });
             for (ri = 0; ri < rs.length; ri++) {
                 p.items.push({ itemStyle: "style03", image1: "radio", checked: receiver === rs[ri],
-                               text1: "70mai " + rs[ri].toUpperCase() + " (" + T.receiverTrial + ")", appData: { receiver: rs[ri] }, hasCaret: false });
+                               text1: "70mai? " + rs[ri].toUpperCase() + (company[rs[ri]] ? " · CID " + company[rs[ri]] : ""),
+                               label1: T.receiverTrial, labelWidth: "wide", appData: { receiver: rs[ri] }, hasCaret: false });
             }
             if (!rs.length) {
                 p.items.push({ itemStyle: "style01", text1: T.receiverNone, disabled: true, appData: "none", hasCaret: false });
             }
+            p.items.push({ itemStyle: "style01", text1: state.data && state.data.pending_restart ? T.pendingRestart : T.restartRequired, disabled: true, appData: "none", hasCaret: false });
+            p.items.push({ itemStyle: "style01", text1: T.connectedLimit, disabled: true, appData: "none", hasCaret: false });
+            p.items.push({ itemStyle: "style01", text1: T.receiverTrialHint, disabled: true, appData: "none", hasCaret: false });
         } else if (page === "sensors") {
             p.title = T.sensorGroup;
             p.sig = "";
@@ -1485,7 +1518,7 @@
             for (i = 0; i < rows.length; i++) {
                 o = rows[i];
                 p.sig += o.id + ",";
-                p.items.push({ itemStyle: "style06", text1: learnName(o) + (typeof o.p === "number" ? " \u00b7 " + fmtPU(o.p) + puLabel() : ""),
+                p.items.push({ itemStyle: "style06", text1: learnName(o) + (typeof o.p === "number" ? " \u00b7 " + tyrePressure(o) + puLabel() : ""),
                                label1: o.wheel ? T[o.wheel] : "", labelWidth: "wide", disabled: o.brand === "?" && !o.wheel,
                                appData: { near: o.id }, hasCaret: true });
             }
@@ -1494,6 +1527,8 @@
                 p.items.push({ itemStyle: "style01", text1: T.learnNone, disabled: true, appData: "none", hasCaret: false });
             }
             p.sig += ":learned=" + (any ? "1" : "0");
+            p.items.push({ itemStyle: "style01", text1: T.scanHint, disabled: true, appData: "none", hasCaret: false });
+            p.items.push({ itemStyle: "style01", text1: T.estimatedHint, disabled: true, appData: "none", hasCaret: false });
         } else if (page === "learnw") {
             // one sensor: which wheel it is at
             o = learnFind(nat.learnId) || { id: nat.learnId, brand: "?" };
@@ -1625,7 +1660,7 @@
             var path = a.receiver === "default" ? "learn?clear=1" : "receiver?id=" + a.receiver;
             cmdSend(path, function (ok) {
                 if (ok === false) { note(T.saveFail); }
-                else { setTimeout(poll, 3500); }
+                else { note(ok === true ? T.pendingRestart : T.restartRequired); setTimeout(poll, 3500); }
             });
         }
         else if (a && a.near) {
@@ -2145,8 +2180,7 @@
         var tyres = remapTyres(last.tyres, from, target), q = "";
         for (var i = 0; i < TYRES.length; i++) {
             var t = tyres[TYRES[i]] || {};
-            q += "&" + TYRES[i] + "=" + ((typeof t.p === "number") ? t.p.toFixed(1) : "-") + "," +
-                 ((typeof t.temp === "number") ? String(Math.round(t.temp)) : "-");
+            q += "&" + TYRES[i] + "=" + savedPair(t);
         }
         state.live = { t: last.t, tyres: tyres, map: target };
         saved.map = target;
@@ -2364,14 +2398,15 @@
 
         for (var i = 0; i < TYRES.length; i++) {
             var k = TYRES[i];
-            var t = (ok && d.tyres) ? d.tyres[k] : (last ? last.tyres[k] : null);
+            var t = readingTyre(ok, d, last, k);
+            var live = tyreLive(ok, t);
             var bad = ok ? problem(t, limits) : null;
             if (paintTyres) { badMap[k] = bad; }
             if (bad) { probs.push({ k: k, bad: bad, t: t }); }
             if (!paintTyres) { continue; }
             var c = el.cell[k];
             putH(c.name, (state.rotating && state.pick === k ? '<img class="tpmsPickMark" src="common/controls/Button/images/IcnButtonCheckBox_Checked.png">' : "") + T[k]);
-            var ptext = fmtPU(t && t.p);
+            var ptext = tyrePressure(t);
             putH(c.p, ptext + "<small>" + puLabel() + "</small>");
             flashIfChanged(k, c.p, ptext);
             // Bar: 0 to 3.5 bar, slides to the new value (CSS transition).
@@ -2379,17 +2414,18 @@
             var width = Math.round(frac * 100) + "%";
             if (c.bar.firstChild.style.width !== width) { c.bar.firstChild.style.width = width; }
             // The warning goes on the temperature line, on the side facing the car.
-            var note = bad ? '<span class="tpmsNote">' + T[bad] + '</span>' : "";
+            var note = bad ? '<span class="tpmsNote">' + T[bad] + '</span>' :
+                (t && (t.stale || t.invalid || t.estimated) ? '<span class="tpmsReadingNote">' + (t.invalid ? T.invalid : (t.stale ? T.stale : T.estimated)) + '</span>' : "");
             var temp = fmtTD(t && t.temp) + " " + tuLabel();
             putH(c.temp, (k === "fl" || k === "rl") ? temp + note : note + temp);
-            var cls = (bad ? " tpmsBad" : "") + (ok ? "" : " tpmsOff");
+            var cls = (bad ? " tpmsBad" : "") + (live ? "" : " tpmsOff");
             if (state.rotating) { cls += (state.pick === k) ? " tpmsPicked" : " tpmsPickable"; }
             var focused = state.rotating && rot.controller && rot.focus === k && !rot.saving;
             putC(c.box, "tpmsCell tpmsCell_" + k + cls + (focused ? " tpmsFocus" : ""));
             putC(el.wheel[k], "tpmsWheel tpmsWheel_" + k + cls);
-            putC(el.glow[k], "tpmsGlow tpmsGlow_" + k + (bad ? " tpmsBad" : "") + (ok ? "" : " tpmsOff"));
+            putC(el.glow[k], "tpmsGlow tpmsGlow_" + k + (bad ? " tpmsBad" : "") + (live ? "" : " tpmsOff"));
             putC(el.tyre[k], "tpmsTyre tpmsTyre_" + k + (bad ? " tpmsBad" : ""));
-            putC(el.line[k], "tpmsLine tpmsLine_" + k + (bad ? " tpmsBad" : "") + (ok ? "" : " tpmsOff"));
+            putC(el.line[k], "tpmsLine tpmsLine_" + k + (bad ? " tpmsBad" : "") + (live ? "" : " tpmsOff"));
         }
 
         if (paintTyres) {
@@ -2532,14 +2568,14 @@
             var pos = HOME_POS[LANG] || HOME_POS.en;
             for (var m = 0; m < TYRES.length; m++) {
                 var mk = TYRES[m];
-                var mt = (ok && d.tyres) ? d.tyres[mk] : (last ? last.tyres[mk] : null);
+                var mt = readingTyre(ok, d, last, mk);
                 // Like the phone app: pressure plus temperature per tyre,
                 // with the unit in the title line.
                 var tmp = (mt && typeof mt.temp === "number") ? fmtTD(mt.temp) : "--";
                 putH(el.homePos[mk], pos[mk]);
-                putH(el.homeVal[mk], fmtPU(mt && mt.p) +
+            putH(el.homeVal[mk], tyrePressure(mt) +
                                            "<small>" + tmp + "°</small>");
-                putC(el.homeVal[mk], "tpmsHomeVal" + ((ok && problem(mt, limits)) ? " tpmsBad" : ""));
+                putC(el.homeVal[mk], "tpmsHomeVal" + ((ok && problem(mt, limits)) ? " tpmsBad" : "") + (tyreLive(ok, mt) ? "" : " tpmsOff"));
             }
         }
         renderCp(ok, d, last, limits, probs);
@@ -2576,13 +2612,13 @@
             putH(el.cpTitle, "TPMS<span>" + ((!ok && last) ? when(last.t) : UNIT) + "</span>");
             for (var i = 0; i < TYRES.length; i++) {
                 var k = TYRES[i];
-                var t = (ok && d && d.tyres) ? d.tyres[k] : (last ? last.tyres[k] : null);
+                var t = readingTyre(ok, d, last, k);
                 var bad = ok && !!problem(t, limits);
                 anyBad = anyBad || bad;
                 putH(el.cpPos[k], pos[k]);
-                putH(el.cpVal[k], fmtPU(t && t.p) + "<small>" +
+                putH(el.cpVal[k], tyrePressure(t) + "<small>" +
                     ((t && typeof t.temp === "number") ? fmtTD(t.temp) : "--") + "°</small>");
-                putC(el.cpCell[k], "tpmsCpCell tpmsCpCell_" + k + (bad ? " tpmsBad" : ""));
+                putC(el.cpCell[k], "tpmsCpCell tpmsCpCell_" + k + (bad ? " tpmsBad" : "") + (tyreLive(ok, t) ? "" : " tpmsOff"));
             }
         }
         putC(el.cp, "tpmsCp" + (on ? " tpmsShow" : "") + ((on && !ok) ? " tpmsOff" : "") +
@@ -2697,8 +2733,11 @@
             var p = (typeof t.p === "number") ? t.p.toFixed(1) : "-";
             var c = (typeof t.temp === "number") ? String(Math.round(t.temp)) : "-";
             any = any || p !== "-";
-            tyres[k] = { p: t.p, temp: t.temp };
-            q += "&" + k + "=" + p + "," + c;
+            tyres[k] = { p: t.p, temp: t.temp, estimated: t.estimated, stale: t.stale, invalid: t.invalid };
+            // The legacy persisted last-value format has no brand/quality
+            // fields. Never turn an estimate or stale wheel into an exact,
+            // newly timestamped saved value by stripping its metadata.
+            q += "&" + k + "=" + savedPair(t);
             key += p + "," + c + " ";
         }
         if (!any) { return; }   // the box is there but its sensors asleep

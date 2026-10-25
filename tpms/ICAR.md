@@ -78,6 +78,38 @@ Synthetic example: `FC 08 00 01 00 17 1E 00 00 FC` → FL 2.3 bar, 30 C.
 This is **not a capture**. Negative-temperature encoding and missing-sensor
 sentinels have not been verified and are not guessed.
 
+### Review: validity and receiver limits
+
+APK `f.a.a.a.b.c.c.a(String)` explicitly chooses unsigned byte6 when nonzero,
+byte7 otherwise. This fallback is established app behavior, not an inferred
+sentinel rule. iOS1.1 `StatusView configWithUI:` (file0x17790) reads byte6
+directly and uses byte7 in its battery UI. The app paths differ; retain the
+documented Android path until a receiver capture resolves this. Zero/zero
+still displays0C. Negative encoding and255 sentinel semantics remain unknown.
+
+A passenger-car **display guard**, not a protocol definition, accepts pressure
+0..6.5bar and decoded temperature0..125C. Out-of-range updates set that wheel
+invalid/null without refreshing its timestamp. No signed encoding is guessed.
+Tests cover255, boundaries, zero and the APK fallback.
+
+Connected THACO/ICAR still uses the first matching candidate, without MAC
+pinning. Receivers Settings now states that limit. Two nearby receivers
+require particular care; discovery success does not prove the right one won.
+
+### Hardware acceptance checklist — not performed
+
+- [ ] Capture real advertising and scan responses; identify exact receiver/model.
+- [ ] Capture full GATT services/properties/characteristics/CCCD handles.
+- [ ] Verify streaming after CCCD without invented activation commands.
+- [ ] Compare all four wheel pressures/temperatures with official app and gauge.
+- [ ] Establish0C, negative encoding and missing-sensor/sentinel behavior.
+- [ ] Verify loss, wake and reconnect without old-wheel/profile leakage.
+- [ ] Repeat while the official phone app is connected.
+- [ ] Repeat with two receivers nearby and establish which was connected.
+- [ ] Validate on Mazda CMU with phone/audio/CarPlay operating.
+
+Synthetic and C3 checks do not tick these boxes. ICAR remains experimental.
+
 Data JSON includes `src:"icar", experimental:true`. Existing display rotation
 applies. Each wheel expires after 600 seconds without valid data; heartbeat,
 ACK or bad-checksum traffic cannot refresh it. The UI additionally detects

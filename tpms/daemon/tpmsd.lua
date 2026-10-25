@@ -78,13 +78,15 @@ local opt = {
     cfg = "/data_persist/tpms/cfg",
     last = "/data_persist/tpms/last",
     sensors = "/data_persist/tpms/sensors",
+    brpsi = "/data_persist/tpms/br-offset-psi",
+    radio = nil,
 }
 do
     local i = 1
     while arg and arg[i] do
         local a = arg[i]
         if a == "--dev" or a == "--out" or a == "--once" or a == "--map" or a == "--cfg"
-            or a == "--last" or a == "--sensors" then
+            or a == "--last" or a == "--sensors" or a == "--brpsi" or a == "--radio" then
             opt[a:sub(3)] = arg[i + 1]
             i = i + 2
         else
@@ -93,6 +95,7 @@ do
         end
     end
     opt.dir = opt.out:match("^(.*)/[^/]*$") or "."
+    opt.radio = opt.radio or (opt.dir .. "/radio-mode")
 end
 
 local LOG = opt.dir .. "/tpmsd.log"
@@ -315,6 +318,14 @@ local function refresh_cfg()
         CFG = read_cfg()
         LAST = read_last()
         LEARN = read_sensors()
+        -- Display correction only; never a write to a sensor. Invalid config
+        -- falls back to the documented sea-level approximation.
+        CFG.brpsi = 14.5
+        local f = opt.brpsi and io.open(opt.brpsi, "r")
+        if f then
+            local x = tonumber(f:read("*l")); f:close()
+            if x and x >= 8 and x <= 17 then CFG.brpsi = x end
+        end
         cfg_read_at = now
     end
 end
@@ -409,7 +420,7 @@ end
 
 local function icar_feed(bytes)
     if not ICAR.active then box_profile(true) end
-    local b, valid = ICAR.buf, false
+    local b, valid, changed = ICAR.buf, false, false
     for _, v in ipairs(bytes) do b[#b + 1] = v end
     while #b >= 2 do
         local n = b[2]
@@ -425,16 +436,23 @@ local function icar_feed(bytes)
             else
                 if n == 8 and b[4] >= 1 and b[4] <= 4 then
                     local k = TYRES[b[4]]
-                    S.tyres[k] = { p = b[6] / 10,
-                        temp = b[7] ~= 0 and b[7] or b[8], alarm = false }
-                    ICAR.seen[k], ICAR.last = uptime(), uptime()
-                    S.have_frame, S.age, valid = true, 0, true
+                    local p, t = b[6] / 10, b[7] ~= 0 and b[7] or b[8]
+                    -- Passenger-car display guard, not a protocol sentinel.
+                    -- APK's zero-temperature fallback is retained explicitly.
+                    if p <= 6.5 and t <= 125 then
+                        S.tyres[k] = { p = p, temp = t, alarm = false }
+                        ICAR.seen[k], ICAR.last = uptime(), uptime()
+                        S.have_frame, S.age, valid = true, 0, true
+                    else
+                        S.tyres[k] = { alarm = false, invalid = true }
+                        changed = true -- publish invalidation without refreshing last-valid time
+                    end
                 end
                 for _ = 1, n + 2 do table.remove(b, 1) end
             end
         end
     end
-    return valid
+    return valid or changed
 end
 
 local function u32le(b, i) return b[i] + b[i + 1] * 256 + b[i + 2] * 65536 + b[i + 3] * 16777216 end
@@ -491,8 +509,10 @@ local BRANDS = {
                    slot = (m[3] >= 0x80 and m[3] <= 0x83) and (m[3] - 0x7F) or nil }
       end },
     -- "BR", service 0x27A5: status (bit 7 = no pressure), battery in 0.1 V,
-    -- temperature C, absolute pressure in 0.1 psi (big endian), a check we
-    -- cannot verify. github.com/andi38/TPMS (its example: 26.1 psi absolute
+    -- temperature C, absolute pressure in 0.1 psi (big endian), trailing
+    -- check bytes not validated. Gauge pressure is marked estimated; see
+    -- BR.md for atmospheric correction/invalid values. github.com/andi38/TPMS
+    -- (its example: 26.1 psi absolute
     -- is 11.6 psi on the gauge, so 14.5 is taken off); upiir/arduino_tpms_
     -- tire_pressure's capture of a sensor open to the air reads 14.6 with the
     -- no-pressure bit set. The name may only be in the scan response, which a
@@ -501,11 +521,11 @@ local BRANDS = {
       match = function(ad) local m = ad.mfr; return m and #m == 7 and (ad.name == "BR" or ad.uuid[0x27A5]) end,
       decode = function(ad)
           local m = ad.mfr
-          local psi = (m[4] * 256 + m[5]) / 10 - 14.5
+          local psi = (m[4] * 256 + m[5]) / 10 - (CFG.brpsi or 14.5)
           local t = m[3]
           if t >= 128 then t = t - 256 end
-          return { p = round2(math.max(psi, 0) * 0.0689476), temp = t, volt = m[2] / 10,
-                   alarm = bit(m[1], 7) }
+          return { p = psi >= 0 and round2(psi * 0.0689476) or nil, temp = t, volt = m[2] / 10,
+                   alarm = bit(m[1], 7), estimated = true, invalid = psi < 0 }
       end },
 }
 
@@ -537,7 +557,7 @@ local function receiver_line(rest)
     local embedded = {}
     for i = 8, 3, -1 do embedded[#embedded + 1] = string.format("%02x", m[i]) end
     if table.concat(embedded) ~= id then return false end
-    local e = { tyres = {}, at = uptime(), rssi = tonumber(rssi) }
+    local e = { tyres = {}, at = uptime(), rssi = tonumber(rssi), company_id = m[1] + m[2] * 256 }
     -- Wire order is FL, FR, RR, RL.
     for i, k in ipairs({ "fl", "fr", "rr", "rl" }) do
         local o = 9 + (i - 1) * 4
@@ -622,9 +642,10 @@ local function near_json(now)
     for _, x in ipairs(list) do
         local e = x.e
         out[#out + 1] = string.format(
-            '{"id":"%s","brand":"%s","p":%s,"temp":%s,"batt":%s,"volt":%s,"alarm":%s,"rssi":%s,"age":%s,"slot":%s,"wheel":%s}',
+            '{"id":"%s","brand":"%s","p":%s,"temp":%s,"batt":%s,"volt":%s,"alarm":%s,"rssi":%s,"age":%s,"slot":%s,"wheel":%s%s}',
             x.id, e.brand, num(e.p), num(e.temp), num(e.batt), num(e.volt), bool(e.alarm), num(e.rssi),
-            num(math.floor((now - e.at) + 0.5)), num(e.slot), wheel[x.id] and ('"' .. wheel[x.id] .. '"') or "null")
+            num(math.floor((now - e.at) + 0.5)), num(e.slot), wheel[x.id] and ('"' .. wheel[x.id] .. '"') or "null",
+            e.estimated and (',"estimated":true,"invalid":' .. bool(e.invalid)) or "")
     end
     return ',"near":[' .. table.concat(out, ",") .. "]"
 end
@@ -637,8 +658,8 @@ local function receivers_json(now)
     table.sort(ids)
     for _, id in ipairs(ids) do
         local e = RECEIVERS[id]
-        out[#out + 1] = string.format('{"id":"%s","brand":"70mai","age":%s,"rssi":%s}',
-            id, num(math.floor(now - e.at)), num(e.rssi))
+        out[#out + 1] = string.format('{"id":"%s","brand":"70mai","age":%s,"rssi":%s,"company_id":%s,"experimental":true}',
+            id, num(math.floor(now - e.at)), num(e.rssi), num(e.company_id))
     end
     return ',"receivers":[' .. table.concat(out, ",") .. "]"
 end
@@ -654,8 +675,9 @@ local function to_json()
     if ICAR.active then
         tyres = {}
         for _, k in ipairs(TYRES) do
-            tyres[k] = ICAR.seen[k] and now - ICAR.seen[k] <= SENSOR_LIVE
-                and S.tyres[k] or { alarm = false }
+            local a = ICAR.seen[k] and math.max(0, now - ICAR.seen[k]) or nil
+            tyres[k] = S.tyres[k].invalid and { alarm = false, invalid = true }
+                or (a and a <= SENSOR_LIVE and S.tyres[k] or { alarm = false, stale = a ~= nil, age = a })
         end
         age = ICAR.last and math.max(0, now - ICAR.last) or nil
         connected = S.bridge == "up" and age ~= nil and age <= SENSOR_LIVE
@@ -670,16 +692,21 @@ local function to_json()
         end
         age = e and math.floor((now - e.at) * 10 + 0.5) / 10 or nil
         connected = age ~= nil and age <= SENSOR_LIVE
+        local usable = false
+        for _, k in ipairs(TYRES) do if tyres[k].p ~= nil or tyres[k].temp ~= nil then usable = true end end
+        connected = connected and usable
         limits = SENSOR_LIMITS
-        extra = ',"src":"70mai","receiver":"' .. LEARN.receiver .. '"'
+        extra = ',"src":"70mai","experimental":true,"receiver":"' .. LEARN.receiver .. '"'
     elseif LEARN then
         local newest = nil
         tyres = {}
         for _, k in ipairs(TYRES) do
             local e = LEARN[k] and NEAR[LEARN[k]]
             if e and e.brand ~= "?" then
-                tyres[k] = { p = e.p, temp = e.temp, batt = e.batt, alarm = e.alarm and true or false }
-                if not newest or e.at > newest then newest = e.at end
+                local a = math.max(0, now - e.at)
+                tyres[k] = { p = e.p, temp = e.temp, batt = e.batt, alarm = e.alarm and true or false,
+                    age = a, stale = a > SENSOR_LIVE, estimated = e.estimated, invalid = e.invalid }
+                if not e.invalid and (not newest or e.at > newest) then newest = e.at end
             else
                 tyres[k] = { p = nil, temp = nil, batt = nil, alarm = false }
             end
@@ -697,10 +724,22 @@ local function to_json()
     local parts = {}
     for _, k in ipairs(TYRES) do
         local t = tyres[MAP[k]]
+        local meta = ""
+        for _, name in ipairs({ "estimated", "invalid", "stale" }) do
+            if t[name] ~= nil then meta = meta .. ',"' .. name .. '":' .. bool(t[name]) end
+        end
+        if t.age ~= nil then meta = meta .. ',"age":' .. num(t.age) end
         parts[#parts + 1] = string.format('"%s":{"p":%s,"temp":%s,"batt":%s,"alarm":%s%s}',
             k, num(t.p), num(t.temp), num(t.batt), t.alarm and "true" or "false",
-            t.low_batt ~= nil and (',"low_batt":' .. bool(t.low_batt)) or "")
+            (t.low_batt ~= nil and (',"low_batt":' .. bool(t.low_batt)) or "") .. meta)
     end
+    local rf = opt.radio and io.open(opt.radio, "r")
+    local radio = rf and rf:read("*l") or "unknown"
+    if rf then rf:close() end
+    if radio ~= "scan" and radio ~= "all" then radio = "unknown" end
+    local desired = LEARN and LEARN.receiver and "scan" or "all"
+    local pending = radio ~= "unknown" and radio ~= desired
+    extra = extra .. ',"radio_mode":"' .. radio .. '","pending_restart":' .. bool(pending)
     return string.format(
         '{"connected":%s,"age":%s,"tyres":{%s},"limits":{"low":%s,"high":%s,"temp":%s},"cfg":%s,"bridge":"%s","rssi":%s,"map":"%s %s %s %s","seq":%d%s%s%s%s}',
         connected and "true" or "false", num(age), table.concat(parts, ","),

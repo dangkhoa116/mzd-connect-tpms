@@ -40,7 +40,16 @@ check('source and connection', j['src'] == 'icar' and j['experimental'] and j['c
 j = read(['C ' + frame(temp=0, fallback=35)])
 check('APK fallback temperature', j['tyres']['fl']['temp'] == 35)
 j = read(['C ' + frame(temp=255)])
-check('unsigned APK temperature retained', j['tyres']['fl']['temp'] == 255)
+check('unverified unsigned 255 is outside display guard', not j['connected'] and j['tyres']['fl']['temp'] is None and j['tyres']['fl']['invalid'])
+for kwargs in ({'pressure':255}, {'pressure':66}, {'temp':126}):
+    j = read(['C ' + frame(**kwargs)])
+    check('range guard does not invent sentinel ' + str(kwargs), not j['connected'] and j['tyres']['fl']['p'] is None)
+j = read(['C ' + frame(pressure=65, temp=125)])
+check('display guard includes documented upper limits', j['connected'] and j['tyres']['fl']['p'] == 6.5 and j['tyres']['fl']['temp'] == 125)
+j = read(['C ' + frame(temp=0, fallback=0)])
+check('zero degrees remains valid when APK fallback is also zero', j['tyres']['fl']['temp'] == 0)
+j = read(['C ' + frame(), 'C ' + frame(temp=255)], times=[1,602])
+check('out-of-range update cannot refresh old reading', not j['connected'] and j['tyres']['fl']['invalid'])
 
 for bad in (f[:-2]+'00', frame(wheel=0), frame(wheel=5), frame(kind=7), frame(kind=4), frame(kind=2)):
     j = read(['C ' + bad])

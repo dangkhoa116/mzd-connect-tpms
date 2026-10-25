@@ -43,7 +43,7 @@ with a real capture:
 | Brand | How it is recognised | Readings |
 | --- | --- | --- |
 | **TP630** (ZEEPIN and many "BLE TPMS" sensors) | manufacturer data `00 01` + 16 bytes | pressure (Pa), temperature, battery %, alarm, sensor number |
-| **BR** | name `BR` or service `0x27A5` | absolute pressure (0.1 psi), temperature, battery voltage, alarm |
+| **BR** | name `BR` or service `0x27A5` | absolute pressure (0.1 psi); displayed gauge pressure is **estimated (~)** using an atmospheric offset; temperature, voltage, status |
 
 **Settings → TPMS devices → Individual sensors · 1 wheel** lists every sensor heard in the last 10 minutes,
 with its brand, the last four digits of its id and its pressure. Tap one and
@@ -61,6 +61,13 @@ heard at most about once per scan window. None of this has been tried on the
 car yet.
 
 ### ICAR receivers (experimental, 0.9.15 multi-brand)
+
+Local review revision: [hardware checklist and ICAR display guard](tpms/ICAR.md)
+and [70mai checklist/pending restart](tpms/70MAI.md) remain unverified on real
+receivers/CMU. Synthetic tests are not hardware acceptance. BR pressures are
+explicitly **estimated**, marked `~`, with a configurable atmospheric offset;
+see [BR conversion and per-wheel freshness](tpms/BR.md). Stale individual
+wheels are dimmed/labelled independently, even while another wheel is fresh.
 
 For hardware-path tests without a real receiver, the
 [ESP32-C3 SuperMini simulator](tpms/tools/c3-simulator/README-VI.md) can act
@@ -213,7 +220,8 @@ Settings > Thông tin. Hộp thoại cài hiện bản trên USB ở tiêu đề
 ở dòng trạng thái.
 
 **Cảm biến hãng khác:** nhiều loại cảm biến BLE rẻ tự phát số liệu, không cần
-bộ thu. Hiện hỗ trợ TP630 (ZEEPIN) và BR. Vào **Cài đặt → Thiết bị TPMS** để
+bộ thu. Hiện có bộ giải mã TP630 (ZEEPIN) và BR; áp suất BR là **ước lượng**, có dấu `~`.
+Vào **Cài đặt → Thiết bị TPMS** để
 xem các cảm biến xe đang nghe thấy, rồi chạm vào từng cái để chọn bánh.
 **Dùng bộ thu THACO** để quay lại dùng bộ thu. Xe chỉ dò cảm biến khi không nối với
 bộ thu THACO.
