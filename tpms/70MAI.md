@@ -57,12 +57,38 @@ The alternatives in that file are mutually exclusive: learned individual
 sensors or a 70mai receiver. The existing /learn?clear=1 returns to THACO.
 Both daemon JSON and the learning API continue to honor the rotation map.
 
-JSON uses src="70mai", receiver=<selected MAC>, receivers=[{id, brand,
-age, rssi}], and the normal four-wheel tyres object. A selected receiver is
+JSON uses src="70mai", experimental=true, receiver=<selected MAC>, receivers=[{id, brand,
+age, rssi, company_id, experimental:true}], and the normal four-wheel tyres object. A selected receiver is
 fresh up to 600 seconds after its last complete packet; readings are kept
 past that point, matching the existing last-value behavior. Other receivers
 cannot refresh the selected receiver's age. Truncated packets cannot wipe
 its last complete reading.
+
+Review revision: all-invalid wheel records cannot produce connected=true.
+Receivers Settings shows MAC, manufacturer company ID (four hexadecimal digits) and an experimental
+label. No company-ID allow-list is invented before a real capture: another
+ID can remain a candidate, and explicit selection is not proof of brand.
+
+The boot wrapper records its configured scan/connected route in RAM. JSON
+`radio_mode` describes that boot configuration, not controller success.
+`pending_restart` compares it with the saved source. HMI shows a permanent
+restart notice and a save confirmation for select/clear. Missing/invalid
+markers give radio_mode=unknown; the restart notice still applies. Actual
+`connected` and `age` govern live readings. Active-scan file changes likewise
+require restart; this revision adds no active-scan HMI toggle.
+
+### Hardware acceptance checklist — not performed
+
+- [ ] Capture real advertising/scan responses; confirm exact model/company ID.
+- [ ] Capture full GATT separately from the advertising receive path.
+- [ ] Confirm embedded MAC, payload length and wheel layout from real bytes.
+- [ ] Compare all four wheel values and status flags with the official app.
+- [ ] Verify wake, power loss, reconnect and stale display after reception loss.
+- [ ] Repeat while the official phone app is connected.
+- [ ] Repeat with two receivers nearby; only the chosen receiver updates values.
+- [ ] Verify active/passive scanning on Mazda CMU alongside phone/CarPlay.
+
+Synthetic and C3 checks do not tick these boxes.70mai remains experimental.
 
 Select under Settings > TPMS devices > Receivers · 4 wheels.
 Individual sensors have their own category under TPMS devices. The selection replaces

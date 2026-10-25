@@ -72,6 +72,7 @@ WD3=${TPMS_WD3:-40}                  # watchdog: the pulse must change this ofte
 
 mkdir -p "$D" 2>/dev/null
 mkdir -p /tmp/tpms 2>/dev/null
+rm -f /tmp/tpms/radio-mode 2>/dev/null
 # The library opens this O_WRONLY|O_NONBLOCK and drops frames while nobody is
 # reading, which is correct - but it never creates it. Make it here, before
 # bds starts, so it is ready the moment the daemon comes up twenty seconds
@@ -280,6 +281,7 @@ esac
 # remain passive for existing THACO/ICAR installations.
 [ "`cat "$D/active-scan" 2>/dev/null`" = 1 ] && TPMS_V3_ACTIVE_SCAN=1
 export TPMS_V3_STOP TPMS_V3_RUNMS TPMS_V3_ROUNDS TPMS_V3_ACTIVE_SCAN
+printf '%s\n' "$TPMS_V3_STOP" > /tmp/tpms/radio-mode 2>/dev/null
 if [ -r "$BTS" ]; then
     TPMS_V3_BTS=$BTS
     export TPMS_V3_BTS

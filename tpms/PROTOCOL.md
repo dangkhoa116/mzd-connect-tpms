@@ -1,5 +1,10 @@
 # THACO TPMS receiver: Bluetooth protocol
 
+This document describes THACO. Other brands have separate evidence and
+limitations: [ICAR experimental](ICAR.md), [70mai experimental](70MAI.md),
+and [BR estimated gauge pressure](BR.md). BR uses an atmospheric offset and
+is not presented as a direct gauge-pressure measurement.
+
 Reverse-engineered from the iOS app `TpmsThacoV1` 1.7 (bundle
 `org.reactjs.native.example.TpmsThacoV1`, React Native, Hermes bytecode v96),
 decompiled with `hermes-dec`, and **confirmed on the wire on 5 Oct 2026**: the

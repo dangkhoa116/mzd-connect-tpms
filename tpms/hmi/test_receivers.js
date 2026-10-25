@@ -13,21 +13,22 @@ function fn(name) {
 }
 const requests = [], timers = [];
 const ctx = {
-    T: {set: 'Settings', learnRow: 'TPMS devices', receiverGroup: 'Receivers', sensorGroup: 'Sensors', receiverNone: 'None', receiverTrial: 'experimental', receiverDefault: 'THACO', learnNone: 'None', saveFail: 'failed'},
+    T: {set: 'Settings', learnRow: 'TPMS devices', receiverGroup: 'Receivers', sensorGroup: 'Sensors', receiverNone: 'None', receiverTrial: 'experimental', receiverDefault: 'THACO', learnNone: 'None', saveFail: 'failed', restartRequired: 'Restart the car', connectedLimit: 'First receiver found', scanHint: 'Active scan may be needed', estimatedHint: 'BR is estimated', pendingRestart: 'Saved; restart the car'},
     state: {data: null, seqAt: Date.now()}, STALE_S: 30, SENSOR_STALE_S: 600,
     cmdSend: (path, cb) => {requests.push(path); cb(true);},
     setTimeout: (cb, ms) => timers.push(ms), poll: () => {},
     TYRE_KEYS: ['fl', 'fr', 'rl', 'rr'], learnRows: () => [], learnedMap: () => ({}),
     learnCount: () => '', learnName: o => o.brand, fmtPU: p => String(p), puLabel: () => 'bar', note: () => {}, Date
 };
+ctx.T.receiverTrialHint = '70mai experimental receiver';
 vm.createContext(ctx);
-for (const name of ['natPage', 'natSelect', 'natBack', 'fresh', 'problem']) vm.runInContext(fn(name), ctx);
+for (const name of ['natPage', 'natSelect', 'natBack', 'fresh', 'problem', 'tyreLive', 'tyrePressure', 'readingTyre', 'savedPair']) vm.runInContext(fn(name), ctx);
 assert.equal(ctx.natPage('receivers').items[0].checked, true);
 assert.equal(ctx.natPage('receivers').items[1].disabled, true);
 const id = 'a1b2c3d4e5f6';
 ctx.state.data = {src: '70mai', receiver: id, receivers: [{id}, {id}]};
 let p = ctx.natPage('receivers');
-assert.equal(p.items.length, 2);
+assert.equal(p.items.length, 5);
 assert.equal(p.items[1].checked, true);
 ctx.state.data.receivers = [];
 assert.equal(ctx.natPage('receivers').items[1].checked, true, 'keep selected sleeping receiver');
@@ -36,9 +37,9 @@ p = ctx.natPage('learn');
 assert.equal(p.items.length, 2, 'two device categories');
 assert.equal(p.items[0].appData, 'receivers');
 assert.equal(p.items[1].appData, 'sensors');
-assert.equal(ctx.natPage('receivers').items.length, 2, 'receivers exclude individual sensors');
+assert.equal(ctx.natPage('receivers').items.length, 5, 'receivers exclude individual sensors');
 p = ctx.natPage('sensors');
-assert.equal(p.items.length, 1, 'individual sensors exclude receivers');
+assert.equal(p.items.length, 3, 'individual sensors exclude receivers');
 assert.equal(p.items[0].appData.near, '123456789012');
 const navigation = [];
 ctx.natBuild = (page, row) => navigation.push([page, row]);
@@ -69,3 +70,32 @@ assert(!ctx.fresh({src: 'icar', connected: true, age: 601, seq: 1}));
 ctx.state.seqAt = Date.now() - 31000;
 assert(!ctx.fresh({src: 'icar', connected: true, age: 1, seq: 1}), 'ICAR still checks daemon liveness');
 console.log('70mai and ICAR HMI checks passed');
+ctx.state.data = {src:'70mai', experimental:true, receiver:id, pending_restart:true, receivers:[{id,company_id:0x1234}]};
+p = ctx.natPage('receivers');
+assert(p.items[1].text1.includes('CID 1234'));
+assert(p.items.some(x => x.text1 === ctx.T.receiverTrialHint), 'trial explanation has its own visible row');
+assert.equal(p.items[1].label1, 'experimental');
+assert(p.items.some(x => x.text1 === ctx.T.pendingRestart));
+assert(p.items.some(x => x.text1 === ctx.T.connectedLimit));
+assert(ctx.natPage('sensors').items.some(x => x.text1 === ctx.T.scanHint));
+assert(ctx.natPage('sensors').items.some(x => x.text1 === ctx.T.estimatedHint));
+assert.equal(ctx.tyreLive(true, {p:2.3,stale:true}), false);
+assert.equal(ctx.tyreLive(true, {p:null,invalid:true}), false);
+assert.equal(ctx.tyreLive(true, {p:2.3,stale:false}), true);
+assert.equal(ctx.tyrePressure({p:0.8,estimated:true}), '~0.8');
+assert.equal(ctx.problem({p:0.1,temp:200,alarm:true,stale:true}, {low:1.8,temp:75}), null);
+assert.equal(ctx.readingTyre(false,{tyres:{fl:{p:null,invalid:true}}},null,'fl').invalid,true);
+assert.equal(ctx.readingTyre(false,{tyres:{fl:{p:2.3,stale:true}}},null,'fl').stale,true);
+for (const flag of ['estimated','stale','invalid']) assert.equal(ctx.savedPair({p:2.3,temp:30,[flag]:true}), '-,-');
+assert.equal(ctx.savedPair({p:2.3,temp:30}), '2.3,30', 'THACO exact saved format unchanged');
+vm.runInContext(fn('learnWheel'), ctx);
+vm.runInContext(fn('learnRows'), ctx);
+ctx.state.data = {near:[{id:'112233445566',brand:'BR',p:2.3,estimated:true,invalid:false}]};
+assert.equal(ctx.learnRows()[0].estimated, true, 'sensor list preserves BR quality metadata');
+const notices = [];
+ctx.note = s => notices.push(s);
+ctx.cmdSend = (path, cb) => cb(undefined);
+ctx.nat = {layer:{}, list:null};
+ctx.natSelect(null, {receiver:id});
+assert.equal(notices.pop(),ctx.T.restartRequired,'unconfirmed image fallback must not claim saved');
+console.log('Review HMI metadata/pending/per-wheel stale checks passed');

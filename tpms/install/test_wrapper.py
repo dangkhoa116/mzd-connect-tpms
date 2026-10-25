@@ -451,6 +451,13 @@ def main():
         check('70mai boot source %r' % selection,
               ('stop=scan' in c.started()) == expected and
               ('active=1' in c.started()) == expected, c.started())
+        check('boot route marker matches exported mode',
+              c.read('tmp/tpms/radio-mode') == (b'scan\n' if expected else b'all\n'))
+    c = Car()
+    c.write('tmp/tpms/radio-mode', b'scan\n')
+    c.write('data_persist/tpms/bds-off', b'1\n')
+    c.run()
+    check('stock start removes previous radio mode marker', c.read('tmp/tpms/radio-mode') is None)
     c = Car()
     c.write('data_persist/tpms/active-scan', b'1\n')
     c.run()

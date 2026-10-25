@@ -98,7 +98,7 @@ def _r2(x):
     return math.floor(x * 100 + 0.5) / 100
 
 
-def decode_adv(data):
+def decode_adv(data, br_offset=14.5):
     """advertising data (bytes) -> (brand, readings); ("?", {}) if no
     decoder knows it."""
     ad = ad_parse(bytes(data))
@@ -114,9 +114,9 @@ def decode_adv(data):
     # (github.com/andi38/TPMS; github.com/upiir/arduino_tpms_tire_pressure)
     if m is not None and len(m) == 7 and (ad["name"] == "BR" or 0x27A5 in ad["uuid"]):
         t = m[2] - 256 if m[2] >= 128 else m[2]
-        psi = (m[3] << 8 | m[4]) / 10 - 14.5
-        return "BR", {"p": _r2(max(psi, 0) * 0.0689476), "temp": t, "volt": m[1] / 10,
-                      "alarm": bool(m[0] & 0x80)}
+        psi = (m[3] << 8 | m[4]) / 10 - br_offset
+        return "BR", {"p": _r2(psi * 0.0689476) if psi >= 0 else None, "temp": t, "volt": m[1] / 10,
+                      "alarm": bool(m[0] & 0x80), "estimated": True, "invalid": psi < 0}
     return "?", {}
 
 

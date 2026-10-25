@@ -22,7 +22,7 @@ SCRIPT = os.path.join(HERE, "tpmsd.lua")
 CMD = os.path.join(HERE, "tpms-cmd.lua")
 
 
-def run_lua(lines, map_file=None, cfg_file=None, last_file=None, sensors_file=None, times=None):
+def run_lua(lines, map_file=None, cfg_file=None, last_file=None, sensors_file=None, times=None, radio_file=None, br_file=None):
     """tpmsd.lua --once <file> -> parsed JSON."""
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, newline="\n") as f:
         f.write("\n".join(lines) + "\n")
@@ -61,6 +61,8 @@ def run_lua(lines, map_file=None, cfg_file=None, last_file=None, sensors_file=No
         args += ["--cfg", (cfg_file or os.path.join(tempfile.gettempdir(), "no-such-tpms-cfg")).replace("\\", "/")]
         args += ["--last", (last_file or os.path.join(tempfile.gettempdir(), "no-such-tpms-last")).replace("\\", "/")]
         args += ["--sensors", (sensors_file or os.path.join(tempfile.gettempdir(), "no-such-tpms-sensors")).replace("\\", "/")]
+        args += ["--brpsi", (br_file or os.path.join(tempfile.gettempdir(), "no-such-tpms-brpsi")).replace("\\", "/")]
+        args += ["--radio", (radio_file or os.path.join(tempfile.gettempdir(), "no-such-tpms-radio")).replace("\\", "/")]
         rt.execute("arg = {...}", *args)
         with open(SCRIPT, encoding="utf-8") as s:
             rt.execute(s.read())
@@ -481,8 +483,8 @@ def sensor_tests():
           and got["age"] == 0, got)
     check("learned: the map", got.get("learned") == {"fl": TP630[0], "fr": None, "rl": None, "rr": BR[0]},
           got.get("learned"))
-    check("learned: fl from TP630", t["fl"] == {"p": 2.3, "temp": 27.9, "batt": 91, "alarm": False}, t["fl"])
-    check("learned: rr from BR", t["rr"] == {"p": 0.8, "temp": 19, "batt": None, "alarm": False}, t["rr"])
+    check("learned: fl from TP630", t["fl"] == {"p": 2.3, "temp": 27.9, "batt": 91, "alarm": False, "age": 0, "stale": False}, t["fl"])
+    check("learned: rr from BR", t["rr"] == {"p": 0.8, "temp": 19, "batt": None, "alarm": False, "estimated": True, "invalid": False, "age": 0, "stale": False}, t["rr"])
     check("learned: fr, rl empty", t["fr"]["p"] is None and t["rl"]["p"] is None, t)
     check("learned: box defaults", got["limits"] == {"low": 1.8, "high": 3.2, "temp": 75}, got["limits"])
     near = {n["id"]: n for n in got.get("near", [])}
@@ -504,10 +506,12 @@ def sensor_tests():
     timed_lines = [a_line(TP630, -71), a_line(BR, -66)]
     got = run_lua(timed_lines, sensors_file=sf, times=[0, 3600])
     check("retain previous wheel reading", got["connected"] is True and got["age"] == 0
-          and got["tyres"]["fl"]["p"] == 2.3 and got["tyres"]["rr"]["p"] == 0.8, got)
+          and got["tyres"]["fl"]["p"] == 2.3 and got["tyres"]["rr"]["p"] == 0.8
+          and got["tyres"]["fl"]["stale"] and not got["tyres"]["rr"]["stale"], got)
     got = run_lua(timed_lines + ["H scan -1 0"], sensors_file=sf, times=[0, 1, 3600])
     check("retain readings while disconnected", got["connected"] is False and got["age"] == 3599
-          and got["tyres"]["fl"]["p"] == 2.3 and got["tyres"]["rr"]["p"] == 0.8, got)
+          and got["tyres"]["fl"]["p"] == 2.3 and got["tyres"]["rr"]["p"] == 0.8
+          and got["tyres"]["fl"]["stale"] and got["tyres"]["rr"]["stale"], got)
 
     for bad in ("fl 80eaca108a78 fr 80eaca108a78 rl - rr -\n",     # one sensor twice
                 "fl 80eaca108a78 fr - rl -\n",                       # a wheel missing
