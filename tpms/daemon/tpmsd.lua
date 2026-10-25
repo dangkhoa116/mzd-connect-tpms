@@ -15,6 +15,7 @@ protocol:
 
 Lines (see ../v3/v3.c):
   F <hex>                      one BLE notification from the THACO box
+  C <hex>                      ICAR FFE4 notification (experimental FC protocol)
   H <state> <age_ms> <rssi>    heartbeat, once a second
   I <text>                     information, copied to the log
   A <addr> <rssi> <hex ad>     the advertising data of a TPMS sensor that
@@ -386,6 +387,56 @@ local UNKNOWN = opt.dir .. "/unknown-tpms.log"
 -- the THACO box's factory limits: what "Default" means with no box
 local SENSOR_LIMITS = { low = 1.8, high = 3.2, temp = 75 }
 
+-- ICAR BT TPMS 4.04.01 APK: FC N ... XOR, total N+2 bytes. Keep the
+-- notification stream separate from THACO. Unknown status bytes are NOT
+-- interpreted as battery/alarm. No pairing or configuration commands.
+local ICAR = { buf = {}, seen = {}, last = nil, active = false }
+local function box_profile(icar)
+    ICAR.buf, ICAR.seen, ICAR.last, ICAR.active = {}, {}, nil, icar
+    S.have_frame, S.age = false, nil
+    S.limits = { low = nil, high = nil, temp = nil }
+    for _, k in ipairs(TYRES) do S.tyres[k] = { alarm = false } end
+end
+
+local function xor8(a, b)
+    local v, p = 0, 1
+    for _ = 1, 8 do
+        if a % 2 ~= b % 2 then v = v + p end
+        a, b, p = math.floor(a / 2), math.floor(b / 2), p * 2
+    end
+    return v
+end
+
+local function icar_feed(bytes)
+    if not ICAR.active then box_profile(true) end
+    local b, valid = ICAR.buf, false
+    for _, v in ipairs(bytes) do b[#b + 1] = v end
+    while #b >= 2 do
+        local n = b[2]
+        if b[1] ~= 0xFC or not (n == 2 or n == 4 or n == 7 or n == 8) then
+            table.remove(b, 1)
+        elseif #b < n + 2 then
+            break
+        else
+            local sum = 0
+            for i = 1, n + 1 do sum = xor8(sum, b[i]) end
+            if sum ~= b[n + 2] then
+                table.remove(b, 1) -- resynchronise after noise/corruption
+            else
+                if n == 8 and b[4] >= 1 and b[4] <= 4 then
+                    local k = TYRES[b[4]]
+                    S.tyres[k] = { p = b[6] / 10,
+                        temp = b[7] ~= 0 and b[7] or b[8], alarm = false }
+                    ICAR.seen[k], ICAR.last = uptime(), uptime()
+                    S.have_frame, S.age, valid = true, 0, true
+                end
+                for _ = 1, n + 2 do table.remove(b, 1) end
+            end
+        end
+    end
+    return valid
+end
+
 local function u32le(b, i) return b[i] + b[i + 1] * 256 + b[i + 2] * 65536 + b[i + 3] * 16777216 end
 local function s32le(b, i)
     local v = u32le(b, i)
@@ -587,6 +638,17 @@ local function to_json()
     local tyres, limits, extra = S.tyres, S.limits, ""
     local connected = S.bridge == "up" and S.have_frame
     local age = S.have_frame and S.age or nil
+    if ICAR.active then
+        tyres = {}
+        for _, k in ipairs(TYRES) do
+            tyres[k] = ICAR.seen[k] and now - ICAR.seen[k] <= SENSOR_LIVE
+                and S.tyres[k] or { alarm = false }
+        end
+        age = ICAR.last and math.max(0, now - ICAR.last) or nil
+        connected = S.bridge == "up" and age ~= nil and age <= SENSOR_LIVE
+        limits = SENSOR_LIMITS
+        extra = ',"src":"icar","experimental":true'
+    end
     if LEARN and LEARN.receiver then
         local e = RECEIVERS[LEARN.receiver]
         tyres = {}
@@ -663,14 +725,20 @@ local function process_line(line)
     line = line:gsub("[\r\n]+$", "")
     local tag, rest = line:match("^(%u) (.*)$")
     if tag == "F" then
+        if ICAR.active then box_profile(false) end
         feed(hex_bytes(rest))
         S.age = 0
         if not opt.once then append(FRAMES, FRAMES_MAX, string.format("%.1f %s", uptime(), rest)) end
         return true
+    elseif tag == "C" then
+        local valid = icar_feed(hex_bytes(rest))
+        if not opt.once then append(FRAMES, FRAMES_MAX, string.format("%.1f C %s", uptime(), rest)) end
+        return valid
     elseif tag == "H" then
         local st, age, rssi = rest:match("^(%a+) (%-?%d+) (%-?%d+)")
         if not st then return false end
         S.bridge = st
+        if st ~= "up" then ICAR.buf = {} end
         age = tonumber(age)
         S.age = (age and age >= 0) and math.floor(age / 100 + 0.5) / 10 or nil
         rssi = tonumber(rssi)
@@ -681,6 +749,10 @@ local function process_line(line)
     elseif tag == "B" then
         return receiver_line(rest)
     elseif tag == "I" then
+        if rest == "profile icar" or rest == "profile thaco" then
+            box_profile(rest == "profile icar")
+            return true
+        end
         log("bridge: " .. rest)
         return false
     end
@@ -714,6 +786,7 @@ while true do
     if not exists(opt.dev) then
         if S.bridge ~= "absent" then log("bridge gone") end
         S.bridge, S.rssi = "absent", nil
+        ICAR.buf = {}
         write_json()
         os.execute("sleep 3")
     else
@@ -738,6 +811,7 @@ while true do
             f:close()
             log("bridge closed")
             S.bridge, S.rssi = "absent", nil
+            ICAR.buf = {}
             write_json()
             os.execute("sleep 2")
         end

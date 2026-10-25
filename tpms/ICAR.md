@@ -1,0 +1,95 @@
+# ICAR BLE receiver — experimental, 0.9.14 multi-brand
+
+Additional static cross-check: user-supplied iOS ICAR TPMS 1.1,
+`com.icarvietnam.icartpms`, IPA SHA256
+`1e693faf4c79e610aa0089c9de8614edcc1052db1d5fcb468e6afb2c92f6f298`.
+Readable ARM64 Bluetooth/UI functions outside its encrypted 4 KB region route
+`fc0801` to tyre updates and read pressure from byte 5 × 0.1 and temperature
+from byte 6. iOS subscribes to discovered characteristics broadly; it does
+not independently establish FFE4 as the fixed notify UUID. Its FFE9 is a write
+path. The C3 simulator 0.1.1 uses FC0801 and was tested with a PC BLE central;
+that remains distinct from a real J31 receiver or CMU compatibility trial.
+
+Implemented from static analysis of the vendor-hosted **ICAR BT TPMS** APK,
+package `com.icarvietnam.tpms.bluetooth`, version 4.04.01/code 6.
+APK SHA256: `3346394650cfe10ba845ff829e4761e4666d82013d15443244acd1a9bc18b626`.
+Download: https://appstore.icar.vn/storage/icar_bt_tpms.apk
+
+This is an APK-derived implementation with synthetic tests, like the 70mai
+trial. **No J31 receiver capture or vehicle trial has been performed.** The
+APK does not identify a J31-specific protocol. Compatibility with that exact
+model remains to be confirmed; its RF 433.92 MHz valves require their receiver.
+
+## Connection and source selection
+
+Use the existing software BLE installation. Settings → TPMS devices →
+Receivers → **Use THACO / ICAR receiver** clears any previously selected
+70mai receiver or individual sensors. This selects the connected receiver
+source; the radio still follows the existing first-candidate scan behavior.
+Do not assign ICAR as four individual BLE sensors.
+
+The existing scan recognizes connectable advertisements containing service
+FFE0 (or the existing THACO name signatures). No guessed ICAR/J31 name filter
+has been added. A receiver that omits FFE0 from advertisements will need a
+capture and discovery adjustment. If several receivers are nearby, selection
+of a particular ICAR MAC is not implemented.
+
+During ATT characteristic discovery, FFE1 keeps the existing THACO behavior.
+Only if discovery ends without FFE1 does a notify-capable FFE4 select ICAR.
+Descriptor discovery stays below the next characteristic declaration and
+paginates to find the real 2902 CCCD. Missing CCCD aborts without guessing a
+write handle. After acknowledgement of CCCD=0100, the ICAR profile receives
+notifications without sending THACO's ASCII `BLE` command.
+
+No FFE9 writes, sensor pairing, ID changes, tyre swaps on the receiver,
+threshold commands, firmware writes or authentication guesses are sent.
+Use the official app for pairing/configuration. Whether J31 needs an initial
+poll or activation beyond enabling notifications is still unknown.
+
+## Decoder and evidence
+
+APK `f.a.a.a.d.a.i()` subscribes to service FFE0 / characteristic FFE4.
+`BleService.i(String)` forwards notifications to `f.a.a.a.b.c.c.a(String)`.
+UUIDs have Bluetooth base suffix `-0000-1000-8000-00805f9b34fb`.
+The current transport discovery supports their 16-bit ATT UUID encoding.
+
+FIFO `I profile icar` clears data from the previous connection/profile.
+`C <hex>` carries ICAR notification bytes separately from THACO `F` lines.
+The Lua 5.1 parser buffers fragments, consumes coalesced frames, validates
+length and XOR, and resynchronizes after noise. It accepts APK lengths
+02/04/07/08; only a valid FC08 wheel record updates tyre readings.
+
+Frame: byte 0=FC; byte 1=N; total N+2 bytes; XOR bytes 0..N = byte N+1.
+FC08 offsets (zero based):
+
+| Offset | Meaning in APK |
+|---|---|
+| 3 | 1=FL, 2=FR, 3=RL, 4=RR |
+| 5 | pressure / 10.0 bar |
+| 6 | unsigned temperature if nonzero |
+| 7 | fallback temperature if byte 6 is zero |
+| 2, 4, 8 | not interpreted; battery/alarm remain unknown |
+
+Synthetic example: `FC 08 00 01 00 17 1E 00 00 FC` → FL 2.3 bar, 30 C.
+This is **not a capture**. Negative-temperature encoding and missing-sensor
+sentinels have not been verified and are not guessed.
+
+Data JSON includes `src:"icar", experimental:true`. Existing display rotation
+applies. Each wheel expires after 600 seconds without valid data; heartbeat,
+ACK or bad-checksum traffic cannot refresh it. The UI additionally detects
+a frozen daemon after its usual 30-second sequence timeout. Reconnect clears
+partial frames and wheel readings to avoid mixing devices. Default local
+limits are 1.8/3.2 bar and 75 C, not values read from ICAR firmware; the user
+can override them with existing display alert settings.
+
+## Verification
+
+- `sh tpms/v3/run_tests.sh --arm`: x64 and ARM/QEMU unit tests, real
+  LD_PRELOAD/tty integration including a synthetic FFE4 receiver, daemon/FIFO
+  chain, and CMU loader ABI comparisons.
+- `python tpms/daemon/test_tpmsd.py` and `test_icar.py` (Python with lupa).
+- `node tpms/hmi/test_receivers.js`, JS syntax check and installer/collector tests.
+
+Real hardware still must confirm advertisements, the full GATT database,
+notifications starting without a poll, four-wheel values, reconnect timing,
+and operation when the phone also uses the receiver.

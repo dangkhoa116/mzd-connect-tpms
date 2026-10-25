@@ -109,6 +109,7 @@ static void rig_reset(void)
     our_handle = -1; conn_made = 0;
     att_step = A_CHARS; att_scan_from = 0x0001;
     ffe1_val = ffe1_cccd = 0; att_pause_until = 0;
+    icar_val = icar_desc_end = icar_desc_from = 0; icar_profile = 0;
     l2_len = l2_want = 0;
     last_frame_ms = last_hb_ms = 0;
     box_notify_pending = box_notify_enabled = 0;
@@ -2480,6 +2481,65 @@ static void test_mai_advertising(void)
     ck(!mai_like(ad, sizeof ad, addr), "70mai empty AD rejected");
 }
 
+static void test_icar_att(void)
+{
+    /* Synthetic GATT database, NOT a J31 capture. FFE4 must not steal
+     * THACO's profile, and may only enable a discovered CCCD. */
+    unsigned char chars[] = { 0x09, 7, 0x10, 0, 0x10, 0x11, 0, 0xe4, 0xff,
+                             0x18, 0, 0x08, 0x19, 0, 0xe9, 0xff };
+    unsigned char end[] = { 1, 8, 0x1a, 0, 0x0a };
+    unsigned char desc[] = { 5, 1, 0x12, 0, 1, 0x29 };
+    unsigned char cccd[] = { 5, 1, 0x14, 0, 2, 0x29 };
+    unsigned char ack[] = { 0x13 };
+    unsigned char note[] = { 0x1b, 0x11, 0, 0xfc, 8, 0, 1, 0, 23, 30, 0, 0, 0xfc };
+    char lines[1024], tx[256];
+    int n;
+    rig_reset(); our_handle = 0x41; st = S_WAITATT;
+    att_in(chars, sizeof chars);
+    ck(!icar_profile && !ffe1_val && icar_val == 0x11,
+       "ICAR: wait for end of discovery before selecting FFE4");
+    att_in(end, sizeof end);
+    ck(icar_profile && ffe1_val == 0x11 && att_step == A_DESC && icar_desc_end == 0x17,
+       "ICAR: select FFE4 with bounded descriptor range");
+    att_in(desc, sizeof desc);
+    ck(att_step == A_DESC && icar_desc_from == 0x13, "ICAR: paginate descriptor discovery");
+    att_in(cccd, sizeof cccd);
+    ck(ffe1_cccd == 0x14 && att_step == A_CCCD, "ICAR: use actual CCCD, not value+1");
+    att_in(ack, sizeof ack);
+    ck(st == S_GAP && att_step == A_PAUSE, "ICAR: wait for CCCD acknowledgement");
+    while (recv(sv[1], tx, sizeof tx, MSG_DONTWAIT) > 0) ;
+    att_step = A_START; att_advance();
+    n = (int)recv(sv[1], tx, sizeof tx, MSG_DONTWAIT);
+    ck(st == S_RUN && att_step == A_DONE && n < 0,
+       "ICAR: enter run without THACO BLE command or configuration writes");
+    att_in(note, sizeof note);
+    fifo_read(lines, sizeof lines);
+    ck(strstr(lines, "I profile icar\n") && strstr(lines, "C fc08000100171e0000fc\n"),
+       "ICAR: forward profile and raw notification to separate decoder");
+    note[1] = 0x19; att_in(note, sizeof note);
+    ck(n_frames == 1, "ICAR: ignore notifications from other characteristics");
+    relink();
+    ck(!icar_profile && !icar_val && !ffe1_val && !ffe1_cccd,
+       "ICAR: clear profile and handles before reconnect");
+
+    rig_reset(); our_handle = 0x41; st = S_WAITATT;
+    att_in(chars, sizeof chars);
+    { unsigned char thaco[] = { 9, 7, 0x20, 0, 0x10, 0x21, 0, 0xe1, 0xff };
+      att_in(thaco, sizeof thaco); }
+    ck(!icar_profile && ffe1_val == 0x21, "ICAR: THACO FFE1 takes precedence on later page");
+
+    rig_reset(); our_handle = 0x41; st = S_WAITATT;
+    chars[4] = 2; att_in(chars, sizeof chars); att_in(end, sizeof end);
+    ck(!icar_profile && !icar_val, "ICAR: reject FFE4 without notify property");
+    chars[4] = 0x10;
+
+    rig_reset(); our_handle = 0x41; st = S_WAITATT;
+    att_in(chars, sizeof chars); att_in(end, sizeof end);
+    { unsigned char err[] = { 1, 4, 0x12, 0, 0x0a }; att_in(err, sizeof err); }
+    ck(!ffe1_cccd && st != S_RUN && att_step != A_CCCD,
+       "ICAR: missing descriptor aborts without guessing/writing a handle");
+}
+
 int main(void)
 {
     /* these belong to the preload path, which the hooks drive; name them so
@@ -2546,6 +2606,7 @@ int main(void)
     test_mute_marker();
     test_bts_swap_rules();
     test_mai_advertising();
+    test_icar_att();
 
     printf("%d checks, %d failures\n", checks, fails);
     printf(fails ? "RESULT: FAIL\n" : "RESULT: PASS\n");

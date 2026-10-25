@@ -730,6 +730,10 @@ enum { A_CHARS = 0, A_DESC, A_CCCD, A_PAUSE, A_START, A_DONE };
 static int att_step;
 static uint16_t att_scan_from = 0x0001;
 static uint16_t ffe1_val, ffe1_cccd;
+/* Prefer the existing THACO path. ICAR FFE4 is a fallback only after the
+ * characteristic list ends; never write THACO's ASCII BLE to that handle. */
+static uint16_t icar_val, icar_desc_end, icar_desc_from;
+static int icar_profile;
 static uint64_t att_pause_until;
 
 /* ------------------------------------------------- bytes held for bds */
@@ -891,7 +895,7 @@ static void emit_frame(const unsigned char *p, unsigned n)
 {
     char buf[160];
     unsigned o = 0, i;
-    buf[o++] = 'F'; buf[o++] = ' ';
+    buf[o++] = icar_profile ? 'C' : 'F'; buf[o++] = ' ';
     for (i = 0; i < n && o + 3 < sizeof buf; i++)
         o = put_hex8(buf, o, sizeof buf, p[i]);
     buf[o++] = '\n';
@@ -1249,6 +1253,20 @@ static int att_write_ble(void)
 
 static void att_advance(void);
 
+static int att_select_icar(void)
+{
+    if (!icar_val) return 0;
+    icar_profile = 1;
+    ffe1_val = icar_val;
+    ffe1_cccd = 0;
+    icar_desc_from = (uint16_t)(icar_val + 1);
+    fifo_line("I profile icar\n", 15);
+    emit_mark_u("ICAR FFE4 value handle ", ffe1_val);
+    att_step = A_DESC;
+    att_advance();
+    return 1;
+}
+
 static void att_in(const unsigned char *p, unsigned n)
 {
     if (!n) return;
@@ -1266,12 +1284,16 @@ static void att_in(const unsigned char *p, unsigned n)
     if (p[0] == 0x01 && n >= 5) {                /* Error Response */
         if (att_step == A_CHARS && p[4] == 0x0A) {
             /* "attribute not found": the end of the characteristic list */
-            if (!ffe1_val) { inj_abort("no FFE1 characteristic on the box"); return; }
+            if (!ffe1_val) {
+                if (att_select_icar()) return;
+                inj_abort("no FFE1/FFE4 characteristic on the box"); return;
+            }
             att_step = A_DESC;
             att_advance();
             return;
         }
         if (att_step == A_DESC) {                /* no descriptor in range */
+            if (icar_profile) { inj_abort("ICAR has no notification CCCD"); return; }
             att_step = A_CCCD;                   /* try the usual place */
             ffe1_cccd = (uint16_t)(ffe1_val + 1);
             att_advance();
@@ -1288,16 +1310,24 @@ static void att_in(const unsigned char *p, unsigned n)
         for (i = 2; i + len <= n; i += len) {
             const unsigned char *e = p + i;
             last = (uint16_t)(e[0] | (e[1] << 8));
+            if (icar_val && !icar_desc_end && last > icar_val)
+                icar_desc_end = (uint16_t)(last - 1);
+            if (len == 7 && e[5] == 0xE4 && e[6] == 0xFF &&
+                (e[2] & 0x10) && !icar_val) {
+                icar_val = (uint16_t)(e[3] | (e[4] << 8));
+            }
             if (len == 7 && e[5] == 0xE1 && e[6] == 0xFF)
                 ffe1_val = (uint16_t)(e[3] | (e[4] << 8));
         }
         if (ffe1_val) {
+            fifo_line("I profile thaco\n", 16);
             emit_mark_u("FFE1 value handle ", ffe1_val);
             att_step = A_DESC;
         } else if (last && last < 0xFFFF) {
             att_scan_from = (uint16_t)(last + 1);  /* keep looking */
         } else {
-            inj_abort("no FFE1 characteristic on the box");
+            if (att_select_icar()) return;
+            inj_abort("no FFE1/FFE4 characteristic on the box");
             return;
         }
         att_advance();
@@ -1305,11 +1335,21 @@ static void att_in(const unsigned char *p, unsigned n)
     }
 
     if (p[0] == 0x05 && att_step == A_DESC && n >= 2) {
-        unsigned fmt = p[1], i, sz = (fmt == 0x01) ? 4 : 18;
+        unsigned fmt = p[1], i, sz = (fmt == 0x01) ? 4 : 18, last = 0;
         for (i = 2; i + sz <= n; i += sz) {
             const unsigned char *e = p + i;
-            if (fmt == 0x01 && e[2] == 0x02 && e[3] == 0x29)
+            last = (unsigned)(e[0] | (e[1] << 8));
+            if (fmt == 0x01 && e[2] == 0x02 && e[3] == 0x29 &&
+                (!icar_profile || ((unsigned)(e[0] | (e[1] << 8)) > ffe1_val &&
+                 (unsigned)(e[0] | (e[1] << 8)) <= (icar_desc_end ? icar_desc_end : 0xffff))))
                 ffe1_cccd = (uint16_t)(e[0] | (e[1] << 8));
+        }
+        if (icar_profile && !ffe1_cccd) {
+            if (last >= icar_desc_from && last < (icar_desc_end ? icar_desc_end : 0xffff)) {
+                icar_desc_from = (uint16_t)(last + 1);
+                att_advance(); return;
+            }
+            inj_abort("ICAR has no notification CCCD"); return;
         }
         if (!ffe1_cccd) ffe1_cccd = (uint16_t)(ffe1_val + 1);
         emit_mark_u("CCCD handle ", ffe1_cccd);
@@ -1334,14 +1374,20 @@ static void att_advance(void)
     switch (att_step) {
     case A_CHARS: ok = att_read_by_type(att_scan_from); break;
     case A_DESC:
-        ok = att_find_info((uint16_t)(ffe1_val + 1),
+        if (icar_profile && (ffe1_val == 0xffff ||
+            (icar_desc_end && icar_desc_end <= ffe1_val))) {
+            inj_abort("ICAR has no descriptor range"); return;
+        }
+        ok = att_find_info(icar_profile ? icar_desc_from : (uint16_t)(ffe1_val + 1),
+                           icar_profile ? (icar_desc_end ? icar_desc_end : 0xffff) :
                            (uint16_t)(ffe1_val + 3 > 0xFFFF ? 0xFFFF : ffe1_val + 3));
         break;
     case A_CCCD: ok = att_write_cccd(); break;
     case A_START:
-        ok = att_write_ble();
+        ok = icar_profile ? 1 : att_write_ble();
         if (ok) {
-            emit_mark("asked the box to start streaming");
+            emit_mark(icar_profile ? "ICAR notifications enabled (experimental)" :
+                      "asked the box to start streaming");
             att_step = A_DONE;
             st = S_RUN;
             run_from = now_ms();
@@ -1844,6 +1890,8 @@ static void conn_complete(const unsigned char *p, unsigned n)
     }
     att_step = A_CHARS;
     att_scan_from = 0x0001;
+    ffe1_val = ffe1_cccd = icar_val = icar_desc_end = icar_desc_from = 0;
+    icar_profile = 0;
     att_advance();
 }
 
@@ -2214,6 +2262,8 @@ static void relink(void)
     stall_leave = leave_due = 0;
     conn_cancel_sent = conn_cancel_due = 0;
     ffe1_val = ffe1_cccd = 0;
+    icar_val = icar_desc_end = icar_desc_from = 0;
+    icar_profile = 0;
     att_step = A_CHARS;
     inj_round = 0;
     fast_rounds = FAST_ROUNDS;

@@ -1360,7 +1360,7 @@ static void test_bts_download(const char *so, const char *child_exe, int sel)
  * "child" reads in a plain loop, "jci" reads the way libjcibaseband does. */
 static void chain_run(const char *so, const char *child_exe, const char *logf,
                       const char *kind, const char *what,
-                      const unsigned char *theirs, unsigned theirs_len)
+                      const unsigned char *theirs, unsigned theirs_len, int icar)
 {
     unsigned char tx[4096], pkt[128];
     unsigned tx_len = 0;
@@ -1371,6 +1371,7 @@ static void chain_run(const char *so, const char *child_exe, const char *logf,
     int saw_connect = 0, saw_cccd = 0, saw_ble = 0, saw_scan_off = 0;
     int chip_le_host = 0, saw_le_host_write = 0, saw_vsle = 0;
     int chip_scanning = 0, saw_idle_off = 0;
+    int credit_sent = 0;
 
     expect_len = 0;
     unlink(logf);
@@ -1531,8 +1532,11 @@ static void chain_run(const char *so, const char *child_exe, const char *logf,
                         r[2] = 0x10; r[3] = 0x00; r[4] = 0x10;
                         r[5] = (unsigned char)(BOX_VAL & 0xff);
                         r[6] = (unsigned char)(BOX_VAL >> 8);
-                        r[7] = 0xE1; r[8] = 0xFF;
-                        box_att(r, 9);
+                        r[7] = icar ? 0xE4 : 0xE1; r[8] = 0xFF;
+                        if (icar && alen >= 3 && (a[1] | (a[2] << 8)) > 0x10) {
+                            r[0] = 1; r[1] = 8; r[2] = a[1]; r[3] = a[2]; r[4] = 0x0a;
+                            box_att(r, 5);
+                        } else box_att(r, 9);
                     } else if (a[0] == 0x04) {      /* Find Information */
                         r[0] = 0x05; r[1] = 0x01;
                         r[2] = (unsigned char)(BOX_CCCD & 0xff);
@@ -1556,7 +1560,7 @@ static void chain_run(const char *so, const char *child_exe, const char *logf,
             }
 
             /* once streaming, send tyre data like the box does */
-            if (notify_on && saw_ble && frames_sent < 4) {
+            if (notify_on && (icar || saw_ble) && frames_sent < 4) {
                 unsigned char r[16];
                 r[0] = 0x1B;
                 r[1] = (unsigned char)(BOX_VAL & 0xff);
@@ -1569,13 +1573,22 @@ static void chain_run(const char *so, const char *child_exe, const char *logf,
                     r[5] = 0x00; r[6] = 0x11;
                     r[7] = 0x17; r[8] = 0x17; r[9] = 0x16; r[10] = 0x17;
                 }
-                box_att(r, 11);
+                if (icar) {
+                    unsigned j, sum = 0;
+                    r[3] = 0xfc; r[4] = 8; r[5] = 0;
+                    r[6] = (unsigned char)(frames_sent + 1); r[7] = 0;
+                    r[8] = (unsigned char)(23 + frames_sent); r[9] = 30;
+                    r[10] = r[11] = 0;
+                    for (j = 3; j < 12; j++) sum ^= r[j];
+                    r[12] = (unsigned char)sum;
+                    box_att(r, 13);
+                } else box_att(r, 11);
                 frames_sent++;
             }
 
             /* a credit event that mentions our link beside bds's: the
              * library must hand bds only bds's part of it */
-            if (frames_sent == 2) {
+            if (frames_sent == 2 && !credit_sent) {
                 unsigned char e[12];
                 e[0] = 0x04; e[1] = 0x13; e[2] = 0x09; e[3] = 0x02;
                 e[4] = 0x2a; e[5] = 0x00; e[6] = 0x05; e[7] = 0x00;
@@ -1590,7 +1603,7 @@ static void chain_run(const char *so, const char *child_exe, const char *logf,
                     memcpy(expect + expect_len, w, 8);
                     expect_len += 8;
                 }
-                frames_sent++;                      /* only once */
+                credit_sent = 1;
             }
         }
     }
@@ -1608,7 +1621,9 @@ static void chain_run(const char *so, const char *child_exe, const char *logf,
     ck(saw_idle_off == 1, "the chip refused an idle scan-off, as the car's does");
     ck(saw_connect == 1, "the library asked to connect to the box");
     ck(saw_cccd == 1, "notifications were switched on at the CCCD");
-    ck(saw_ble == 1, "the box was asked to start streaming with BLE");
+    ck(icar ? saw_ble == 0 : saw_ble == 1,
+       icar ? "ICAR enabled notifications without writing THACO BLE" :
+       "the box was asked to start streaming with BLE");
     ck(disconnected == 1, "the link was dropped again at the end");
 
     {
@@ -1632,7 +1647,7 @@ static void chain_run(const char *so, const char *child_exe, const char *logf,
             if (strstr(line, "D MATCH") && strstr(line, "CX5-TEST")) match = 1;
             if (strstr(line, "byte invariant holds")) inv = 1;
             if (strstr(line, "credit event rewritten")) rew = 1;
-            if (strstr(line, "N 55 aa")) frames++;
+            if (strstr(line, icar ? "N fc 08" : "N 55 aa")) frames++;
             if (strstr(line, "alive, state")) alive++;
             if (strstr(line, "ABORT") || strstr(line, "FILTER STOPPED") ||
                 strstr(line, "BROKEN")) bad = 1;
@@ -2220,12 +2235,18 @@ int main(int argc, char **argv)
                        "0x0C on LE Enable is reported as inconclusive");
 
     chain_run(so, child_exe, logf, "child", "bds reading in a plain loop",
-              theirs, theirs_len);
+              theirs, theirs_len, 0);
     {
         char jlog[300];
         snprintf(jlog, sizeof jlog, "%s.jci", logf);
         chain_run(so, child_exe, jlog, "jci", "bds reading the way libjcibaseband does",
-                  theirs, theirs_len);
+                  theirs, theirs_len, 0);
+    }
+    {
+        char ilog[300];
+        snprintf(ilog, sizeof ilog, "%s.icar", logf);
+        chain_run(so, child_exe, ilog, "jci", "ICAR synthetic FFE4 receiver",
+                  theirs, theirs_len, 1);
     }
     {
         char slog[300];

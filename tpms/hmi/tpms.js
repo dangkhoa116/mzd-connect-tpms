@@ -40,7 +40,7 @@
 
     // Equal to tpms/VERSION (build-kit.py refuses a kit where they differ);
     // shown in Settings > About and on the touch installer's dialog.
-    var TPMS_VERSION = "0.9.13";
+    var TPMS_VERSION = "0.9.14";
 
     // Set by the loader (tpms-loader.js) on the car; the defaults are the old
     // index.html layout.
@@ -82,7 +82,7 @@
             yes: "Có", no: "Không", hide: "Ẩn nút",
             learnRow: "Thiết bị TPMS", learnNone: "Chưa thấy thiết bị nào khác", unknownB: "Chưa rõ hãng",
             receiverGroup: "Bộ thu · 4 bánh", sensorGroup: "Cảm biến rời · 1 bánh", receiverTrial: "thử nghiệm",
-            receiverNone: "Chưa thấy bộ thu 70mai", receiverDefault: "Dùng bộ thu THACO", notUsed: "Không dùng"
+            receiverNone: "Chưa thấy bộ thu 70mai", receiverDefault: "Dùng bộ thu THACO / ICAR", notUsed: "Không dùng"
         },
         en: {
             item: "Tyre pressure (TPMS)", title: "Tyre pressure", other: "Tiếng Việt",
@@ -113,7 +113,7 @@
             yes: "Yes", no: "No", hide: "Hide buttons",
             learnRow: "TPMS devices", learnNone: "No other devices heard yet", unknownB: "Unknown brand",
             receiverGroup: "Receivers · 4 wheels", sensorGroup: "Individual sensors · 1 wheel", receiverTrial: "experimental",
-            receiverNone: "No 70mai receiver heard yet", receiverDefault: "Use THACO receiver", notUsed: "Not used"
+            receiverNone: "No 70mai receiver heard yet", receiverDefault: "Use THACO / ICAR receiver", notUsed: "Not used"
         }
     };
     var T = TEXT.en;
@@ -699,7 +699,7 @@
     function fresh(d) {
         // sensors that broadcast are heard now and then, not five times a
         // second like the box: the daemon says how old their newest reading is
-        var lim = (d && (d.src === "sensors" || d.src === "70mai")) ? SENSOR_STALE_S : STALE_S;
+        var lim = (d && (d.src === "sensors" || d.src === "70mai" || d.src === "icar")) ? SENSOR_STALE_S : STALE_S;
         if (!(d && d.connected && typeof d.age === "number" && d.age <= lim)) { return false; }
         if (typeof d.seq === "number" && new Date().getTime() - state.seqAt > STALE_S * 1000) { return false; }
         return true;
@@ -1405,7 +1405,7 @@
                 { itemStyle: "styleOnOff", text1: T.homeRow, value: sw.home ? 1 : 2, appData: "home", hasCaret: false },
                 { itemStyle: "styleOnOff", text1: T.notifyRow, value: sw.notify ? 1 : 2, appData: "notify", hasCaret: false },
                 { itemStyle: "style06", text1: T.cpRow, label1: cpText(CP), appData: "cp", hasCaret: true },
-                { itemStyle: "style06", text1: T.learnRow, label1: (state.data && state.data.src === "70mai") ? "70mai" : (learnCount() || "THACO"), appData: "learn", hasCaret: true },
+                { itemStyle: "style06", text1: T.learnRow, label1: (state.data && state.data.src === "icar") ? "ICAR (" + T.receiverTrial + ")" : ((state.data && state.data.src === "70mai") ? "70mai" : (learnCount() || "THACO")), appData: "learn", hasCaret: true },
                 { itemStyle: "style06", text1: T.langRow, label1: T.langName, appData: "lang", hasCaret: true },
                 { itemStyle: "style06", text1: T.aboutRow, label1: "", appData: "about", hasCaret: true },
                 { itemStyle: "style01", text1: T.defaults, appData: "reset", hasCaret: false }
@@ -1452,7 +1452,7 @@
             p.title = T.learnRow;
             p.items = [
                 { itemStyle: "style06", text1: T.receiverGroup,
-                  label1: (state.data && state.data.src === "70mai") ? "70mai" : (!(state.data && state.data.src) ? "THACO" : ""),
+                  label1: (state.data && state.data.src === "icar") ? "ICAR (" + T.receiverTrial + ")" : ((state.data && state.data.src === "70mai") ? "70mai" : (!(state.data && state.data.src) ? "THACO" : "")),
                   appData: "receivers", hasCaret: true },
                 { itemStyle: "style06", text1: T.sensorGroup, label1: learnCount(),
                   appData: "sensors", hasCaret: true }
@@ -1469,7 +1469,7 @@
             if (receiver && !listed[receiver]) { rs.push(receiver); }
             rs.sort();
             p.sig = rs.join(",") + ":" + (receiver || "");
-            p.items.push({ itemStyle: "style03", image1: "radio", checked: !(state.data && state.data.src),
+            p.items.push({ itemStyle: "style03", image1: "radio", checked: !(state.data && state.data.src) || state.data.src === "icar",
                            text1: T.receiverDefault, appData: { receiver: "default" }, hasCaret: false });
             for (ri = 0; ri < rs.length; ri++) {
                 p.items.push({ itemStyle: "style03", image1: "radio", checked: receiver === rs[ri],

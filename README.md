@@ -60,6 +60,22 @@ box never hears sensors. The scan runs 15 ms in every 320 ms, so a sensor is
 heard at most about once per scan window. None of this has been tried on the
 car yet.
 
+### ICAR receivers (experimental, 0.9.14 multi-brand)
+
+For hardware-path tests without a real receiver, the
+[ESP32-C3 SuperMini simulator](tpms/tools/c3-simulator/README-VI.md) can act
+as one synthetic THACO, ICAR or 70mai receiver at a time. It tests the car's
+actual BLE path; it does not establish compatibility with a real ICAR/70mai box.
+
+The connected receiver path now supports the ICAR APK's FFE4 notification /
+FC-XOR protocol, with four-wheel pressure and temperature, existing display
+rotation and alerts. Select **Use THACO / ICAR receiver** to clear any 70mai
+or individual-sensor selection. Discovery keeps THACO FFE1 precedence; ICAR
+only enables notifications and does not send pairing/configuration commands.
+This was built from ICAR BT TPMS 4.04.01 and **synthetic tests**, without a
+receiver capture or vehicle trial. J31 compatibility remains unconfirmed.
+See [ICAR format, selection and trial limitations](tpms/ICAR.md).
+
 ### 70mai T01/T02 receivers (experimental)
 
 **Settings → TPMS devices → Receivers · 4 wheels** lists candidate receivers heard
