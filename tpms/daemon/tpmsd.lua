@@ -458,6 +458,13 @@ local function ad_parse(b)
             ad.name = table.concat(c)
         elseif t == 0x02 or t == 0x03 then
             for j = i + 2, i + len - 1, 2 do ad.uuid[b[j] + b[j + 1] * 256] = true end
+        elseif t == 0x06 or t == 0x07 then
+            local base = { 0xFB,0x34,0x9B,0x5F,0x80,0,0,0x80,0,0x10,0,0 }
+            for j = i + 2, i + len - 15, 16 do
+                local same = b[j + 14] == 0 and b[j + 15] == 0
+                for k = 1, 12 do if b[j + k - 1] ~= base[k] then same = false end end
+                if same then ad.uuid[b[j + 12] + b[j + 13] * 256] = true end
+            end
         elseif t == 0xFF then
             local m = {}
             for j = i + 2, i + len do m[#m + 1] = b[j] end
@@ -508,9 +515,15 @@ local function near_put(id, e, cache)
     local n, oldest, oid = 0, nil, nil
     for k, v in pairs(cache) do
         n = n + 1
-        if not oldest or v.at < oldest then oldest, oid = v.at, k end
+        -- Nearby devices must not evict a sleeping receiver/sensor that the
+        -- owner selected. The rest of the cache remains bounded.
+        local pinned = LEARN and (LEARN.receiver == k)
+        if LEARN and not LEARN.receiver then
+            for _, tyre in ipairs(TYRES) do if LEARN[tyre] == k then pinned = true end end
+        end
+        if not pinned and (not oldest or v.at < oldest) then oldest, oid = v.at, k end
     end
-    if n > NEAR_MAX then cache[oid] = nil end
+    if n > NEAR_MAX and oid then cache[oid] = nil end
 end
 
 -- APK-derived 70mai T01/T02 receiver format; experimental until captured
@@ -722,6 +735,7 @@ end
 
 -- ------------------------------------------------------------------ lines
 local function process_line(line)
+    refresh_cfg() -- selection must be known before inserting/evicting a device
     line = line:gsub("[\r\n]+$", "")
     local tag, rest = line:match("^(%u) (.*)$")
     if tag == "F" then

@@ -71,6 +71,34 @@ selected receiver remains listed if it is asleep, so it can be deselected.
 No GATT connection to the 70mai receiver is attempted. If a THACO box is
 connected, existing behavior stops scans; concurrent reception is not added.
 
+### 0.9.15 reception improvements
+
+After selecting a 70mai receiver in Settings, restart the car. The boot
+wrapper validates the saved `70mai <12 hex digits>` selection and starts
+scan-only reception with active scan requests, at the same 15 ms / 320 ms
+duty cycle and bounded round duration. A nearby THACO/ICAR receiver no longer
+causes a GATT connection to stop reception. Clear the selection and restart
+to restore the default connected receiver route.
+
+Before first discovery, if passive scanning finds nothing, an explicit
+opt-in is available: put exactly `1` plus newline in
+`/data_persist/tpms/active-scan`, then restart. Remove that file and restart
+to undo the opt-in. These are persisted config changes; they do not pair or
+configure the receiver. No extra radio duty is enabled by default for an
+existing THACO/ICAR installation. The library falls back to passive if the
+controller rejects active parameters as unsupported/invalid; other failures
+keep the existing abort behavior. A selected 70mai remains scan-only even
+after that fallback.
+
+The selected receiver cannot be evicted by a crowd of other candidates;
+the cache remains capped at 16 and other devices still cannot refresh its
+age. A synthetic HCI SCAN_RSP fixture verifies manufacturer data forwarding.
+Active scanning and coexistence with the phone still need a real CMU trial.
+
+Protocol reference: Bluetooth Core, HCI LE Set Scan Parameters (scan type
+01 requests scan responses; scan type00 is passive):
+https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v6.3/out/en/host-controller-interface/host-controller-interface-functional-specification.html
+
 ## Validation and next hardware trial
 
 Tests use synthetic records derived from APK offsets. The example company ID

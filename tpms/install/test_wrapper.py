@@ -81,7 +81,7 @@ class Car:
         body = ('#!/bin/sh\n'
                 'echo "pre=${LD_PRELOAD:-none} stop=${TPMS_V3_STOP:-none} '
                 'bts=${TPMS_V3_BTS:-none} runms=${TPMS_V3_RUNMS:-none} '
-                'rounds=${TPMS_V3_ROUNDS:-none} args=$*" >> "@T@/started.txt"\n')
+                'rounds=${TPMS_V3_ROUNDS:-none} active=${TPMS_V3_ACTIVE_SCAN:-none} args=$*" >> "@T@/started.txt"\n')
         if pulse:
             # a healthy bds with the library inside: the pulse keeps changing
             body += ('i=0; while [ $i -lt %d ]; do i=`expr $i + 1`; '
@@ -439,6 +439,23 @@ def main():
     check("a full wrapper.log is rotated, not grown",
           len(c.read("data_persist/tpms/wrapper.log") or b"") < 1000 and
           c.read("data_persist/tpms/wrapper.log.old") is not None, "")
+
+    # Source selection must keep advertising receivers scanning at boot.
+    for selection, expected in ((b'70mai a1b2c3d4e5f6\n', True),
+                                (b'70mai invalidvalue\n', False),
+                                (b'70mai a1b2c3d4e5f6 extra\n', False),
+                                (b'', False)):
+        c = Car()
+        c.write('data_persist/tpms/sensors', selection)
+        c.run()
+        check('70mai boot source %r' % selection,
+              ('stop=scan' in c.started()) == expected and
+              ('active=1' in c.started()) == expected, c.started())
+    c = Car()
+    c.write('data_persist/tpms/active-scan', b'1\n')
+    c.run()
+    check('active scan explicit opt-in keeps connected receiver route',
+          'active=1' in c.started() and 'stop=all' in c.started(), c.started())
 
     # ------------------------------------------------------------ last resorts
     c = Car()

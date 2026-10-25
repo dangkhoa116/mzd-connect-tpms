@@ -60,7 +60,7 @@ box never hears sensors. The scan runs 15 ms in every 320 ms, so a sensor is
 heard at most about once per scan window. None of this has been tried on the
 car yet.
 
-### ICAR receivers (experimental, 0.9.14 multi-brand)
+### ICAR receivers (experimental, 0.9.15 multi-brand)
 
 For hardware-path tests without a real receiver, the
 [ESP32-C3 SuperMini simulator](tpms/tools/c3-simulator/README-VI.md) can act
@@ -90,6 +90,10 @@ connects to, binds, configures or updates the 70mai receiver. Use the official
 app to pair the valves. Old readings are retained when reception stops.
 The existing THACO connection behavior is unchanged: once connected to a
 THACO box, the radio stops scanning and cannot discover 70mai receivers.
+With 0.9.15, after selecting a 70mai receiver, restart the car: the boot
+wrapper selects scan-only reception with scan responses enabled, so nearby
+THACO/ICAR boxes cannot take over. Clearing the selection and restarting
+returns to the connected receiver path.
 
 The format was recovered from the user-provided 70mai Android app 4.4.0
 (device names `70mai_t01_` / `70mai_t02_`). Fixtures are **synthetic**, not
@@ -97,8 +101,10 @@ captures. No real receiver or CMU trial has been performed. Since the
 manufacturer ID is not yet known from a capture, detection requires a
 24–27-byte manufacturer payload whose embedded MAC matches the advertiser;
 this is a candidate signature, not proof of brand. If the receiver only
-puts the complete data in a scan response, our passive scan will not see
-it. See [the format and trial notes](tpms/70MAI.md).
+puts the complete data in a scan response, passive discovery can miss it.
+See [the format and trial notes](tpms/70MAI.md) for the explicit active-scan
+opt-in before first discovery. ICAR/THACO and BR now also accept the full
+Bluetooth base UUID encoding; selected devices survive a crowded scan cache.
 
 ## Safety
 

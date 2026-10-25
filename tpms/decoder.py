@@ -82,6 +82,11 @@ def ad_parse(b):
         elif t in (0x02, 0x03):
             for j in range(0, len(v) - 1, 2):
                 ad["uuid"].add(v[j] | v[j + 1] << 8)
+        elif t in (0x06, 0x07):
+            for j in range(0, len(v) - 15, 16):
+                u = v[j:j + 16]
+                if u[:12] == bytes.fromhex('fb349b5f8000008000100000') and u[14:] == b'\x00\x00':
+                    ad["uuid"].add(u[12] | u[13] << 8)
         elif t == 0xFF:
             ad["mfr"] = v
         i += n + 1

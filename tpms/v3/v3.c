@@ -350,6 +350,7 @@ static uint64_t stall_leave_ms, run_from;
 static unsigned char last_logged[2][9];
 static void relink(void);
 static int stop_after = 3;           /* 0 query, 1 scan, 2 connect, 3 all */
+static int active_scan;             /* opt-in: request scan responses */
 
 /* Trip 6 (4 Oct) found the chip answering our first LE command with 0x0C,
  * Command Disallowed, and the same log says why: in 272 commands bds never
@@ -734,6 +735,19 @@ static uint16_t ffe1_val, ffe1_cccd;
  * characteristic list ends; never write THACO's ASCII BLE to that handle. */
 static uint16_t icar_val, icar_desc_end, icar_desc_from;
 static int icar_profile;
+/* Accept the Bluetooth base UUID in either ATT encoding. Never match a
+ * vendor UUID merely because two of its bytes happen to contain FFE*. */
+static int uuid16_is(const unsigned char *p, unsigned n, uint16_t uuid)
+{
+    static const unsigned char base[12] = {
+        0xfb,0x34,0x9b,0x5f,0x80,0x00,0x00,0x80,0x00,0x10,0x00,0x00
+    };
+    unsigned i;
+    if (n == 2) return p[0] == (uuid & 255) && p[1] == (uuid >> 8);
+    if (n != 16 || p[12] != (uuid & 255) || p[13] != (uuid >> 8) || p[14] || p[15]) return 0;
+    for (i = 0; i < 12; i++) if (p[i] != base[i]) return 0;
+    return 1;
+}
 static uint64_t att_pause_until;
 
 /* ------------------------------------------------- bytes held for bds */
@@ -1030,6 +1044,10 @@ static void ad_scan(const unsigned char *d, unsigned n,
         if ((type == 0x08 || type == 0x09) && !*name) {
             *name = d + i + 2;
             *nlen = len - 1;
+        } else if (type == 0x06 || type == 0x07) {
+            unsigned k;
+            for (k = 0; k + 16 <= len - 1; k += 16)
+                if (uuid16_is(d + i + 2 + k, 16, 0xffe0)) *ffe0 = 1;
         } else if (type == 0x02 || type == 0x03) {
             unsigned k;
             for (k = 0; k + 1 < len; k += 2)
@@ -1061,6 +1079,9 @@ static int tpms_like(const unsigned char *d, unsigned n)
         } else if (type == 0x02 || type == 0x03) {
             for (k = 0; k + 1 < len; k += 2)
                 if (d[i + 2 + k] == 0xA5 && d[i + 3 + k] == 0x27) return 1;
+        } else if (type == 0x06 || type == 0x07) {
+            for (k = 0; k + 16 <= len - 1; k += 16)
+                if (uuid16_is(d + i + 2 + k, 16, 0x27a5)) return 1;
         } else if (type == 0xFF) {
             if (len == 19 && d[i + 2] == 0x00 && d[i + 3] == 0x01) return 1;
         }
@@ -1306,17 +1327,19 @@ static void att_in(const unsigned char *p, unsigned n)
     if (p[0] == 0x09 && att_step == A_CHARS && n >= 2) {
         unsigned len = p[1], i;
         uint16_t last = 0;
-        if (len < 7) { inj_abort("odd characteristic list"); return; }
+        if ((len != 7 && len != 21) || (n - 2) % len) {
+            inj_abort("odd characteristic list"); return;
+        }
         for (i = 2; i + len <= n; i += len) {
             const unsigned char *e = p + i;
             last = (uint16_t)(e[0] | (e[1] << 8));
             if (icar_val && !icar_desc_end && last > icar_val)
                 icar_desc_end = (uint16_t)(last - 1);
-            if (len == 7 && e[5] == 0xE4 && e[6] == 0xFF &&
+            if (uuid16_is(e + 5, len - 5, 0xffe4) &&
                 (e[2] & 0x10) && !icar_val) {
                 icar_val = (uint16_t)(e[3] | (e[4] << 8));
             }
-            if (len == 7 && e[5] == 0xE1 && e[6] == 0xFF)
+            if (uuid16_is(e + 5, len - 5, 0xffe1))
                 ffe1_val = (uint16_t)(e[3] | (e[4] << 8));
         }
         if (ffe1_val) {
@@ -1336,10 +1359,13 @@ static void att_in(const unsigned char *p, unsigned n)
 
     if (p[0] == 0x05 && att_step == A_DESC && n >= 2) {
         unsigned fmt = p[1], i, sz = (fmt == 0x01) ? 4 : 18, last = 0;
+        if ((fmt != 1 && fmt != 2) || n <= 2 || (n - 2) % sz) {
+            inj_abort("odd descriptor list"); return;
+        }
         for (i = 2; i + sz <= n; i += sz) {
             const unsigned char *e = p + i;
             last = (unsigned)(e[0] | (e[1] << 8));
-            if (fmt == 0x01 && e[2] == 0x02 && e[3] == 0x29 &&
+            if (uuid16_is(e + 2, sz - 2, 0x2902) &&
                 (!icar_profile || ((unsigned)(e[0] | (e[1] << 8)) > ffe1_val &&
                  (unsigned)(e[0] | (e[1] << 8)) <= (icar_desc_end ? icar_desc_end : 0xffff))))
                 ffe1_cccd = (uint16_t)(e[0] | (e[1] << 8));
@@ -1602,7 +1628,7 @@ static int inj_send_step(uint64_t now)
     case ST_SCAN_PARAMS:
         op = OP_LE_SCAN_PARAMS;
         c[0] = 0x01; c[1] = 0x0b; c[2] = 0x20; c[3] = 0x07;
-        c[4] = 0x00;                     /* passive: we transmit nothing */
+        c[4] = active_scan ? 0x01 : 0x00; /* same bounded low-duty windows */
         c[5] = 0x00; c[6] = 0x02;        /* interval 320 ms */
         c[7] = 0x18; c[8] = 0x00;        /* window    15 ms */
         c[9] = 0x00; c[10] = 0x00;
@@ -1727,7 +1753,7 @@ static void step_done(const unsigned char *p, unsigned n)
             emit_hb("connect");
             return;
         }
-        if (box_found && stop_after == 1) {
+        if (box_found && stop_after == 1 && !stay) {
             st = S_DONE;
             emit_mark("TPMS V3 RESULT: THE BOX WAS SEEN (stopped before connecting)");
             return;
@@ -1800,6 +1826,13 @@ static void inj_reply(const unsigned char *p, unsigned n)
         emit_mark("0x0C to scan off: the chip was not scanning (its way of "
                   "saying so) - going on");
         step_done(p, n);
+        return;
+    }
+    if (status != 0x00 && step == ST_SCAN_PARAMS && active_scan &&
+        (status == 0x12 || status == 0x11)) {
+        active_scan = 0;
+        emit_mark("active scan parameters refused - retrying passive scan");
+        st = S_SHADOW;
         return;
     }
     if (status != 0x00) {
@@ -2675,6 +2708,7 @@ static void bootstrap(void)
     arm_ms   = env_ul("TPMS_V3_ARMMS",   arm_ms);
     quiet_ms = env_ul("TPMS_V3_QUIETMS", quiet_ms);
     scan_ms  = env_ul("TPMS_V3_SCANMS",  scan_ms);
+    active_scan = env_ul("TPMS_V3_ACTIVE_SCAN", 0) == 1;
     gap_ms   = env_ul("TPMS_V3_GAPMS",   gap_ms);
     run_ms   = env_ul("TPMS_V3_RUNMS",   run_ms);
     rounds_max = (int)env_ul("TPMS_V3_ROUNDS", (unsigned long)rounds_max);

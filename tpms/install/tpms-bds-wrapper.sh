@@ -263,7 +263,23 @@ fi
 TPMS_V3_STOP=all
 TPMS_V3_RUNMS=0
 TPMS_V3_ROUNDS=0
-export TPMS_V3_STOP TPMS_V3_RUNMS TPMS_V3_ROUNDS
+TPMS_V3_ACTIVE_SCAN=0
+# A selected advertising receiver must not lose all scanning to an unrelated
+# connectable THACO/ICAR nearby. Selection is read at bds start, never sourced.
+SELECTION=`cat "$D/sensors" 2>/dev/null`
+case "$SELECTION" in
+    '70mai '????????????)
+        ID=${SELECTION#70mai }
+        case "$ID" in
+            *[!0-9a-fA-F]*) ;;
+            *) TPMS_V3_STOP=scan; TPMS_V3_ACTIVE_SCAN=1
+               note "70mai selection: scan responses enabled, no receiver GATT connection" ;;
+        esac ;;
+esac
+# Explicit opt-in for sensors whose payload is in a scan response. Defaults
+# remain passive for existing THACO/ICAR installations.
+[ "`cat "$D/active-scan" 2>/dev/null`" = 1 ] && TPMS_V3_ACTIVE_SCAN=1
+export TPMS_V3_STOP TPMS_V3_RUNMS TPMS_V3_ROUNDS TPMS_V3_ACTIVE_SCAN
 if [ -r "$BTS" ]; then
     TPMS_V3_BTS=$BTS
     export TPMS_V3_BTS

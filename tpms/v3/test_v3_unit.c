@@ -107,7 +107,7 @@ static void rig_reset(void)
     le_claim = scan_on = disable_sent = 0;
     box_found = 0; box_addr_type = 0; box_rssi = 0;
     our_handle = -1; conn_made = 0;
-    att_step = A_CHARS; att_scan_from = 0x0001;
+    att_step = A_CHARS; att_scan_from = 0x0001; active_scan = 0;
     ffe1_val = ffe1_cccd = 0; att_pause_until = 0;
     icar_val = icar_desc_end = icar_desc_from = 0; icar_profile = 0;
     l2_len = l2_want = 0;
@@ -2479,6 +2479,18 @@ static void test_mai_advertising(void)
     ck(!mai_like(ad, 26, addr), "70mai requires manufacturer AD type");
     ad[0] = 0;
     ck(!mai_like(ad, sizeof ad, addr), "70mai empty AD rejected");
+    {
+        unsigned char report[36] = {4,0}; /* HCI SCAN_RSP, not ADV_IND */
+        char lines[512];
+        rig_reset();
+        ad[0]=25; ad[1]=0xff;
+        memcpy(report+2,addr,6); report[8]=26;
+        memcpy(report+9,ad,26); report[35]=(unsigned char)-60;
+        log_report(report,sizeof report); fifo_read(lines,sizeof lines);
+        ck(strstr(lines,"B a1b2c3d4e5f6 -60 ")!=0,
+           "70mai: manufacturer data in scan response reaches FIFO");
+        ck(!box_found, "70mai: scan response does not trigger a GATT connection");
+    }
 }
 
 static void test_icar_att(void)
@@ -2538,6 +2550,66 @@ static void test_icar_att(void)
     { unsigned char err[] = { 1, 4, 0x12, 0, 0x0a }; att_in(err, sizeof err); }
     ck(!ffe1_cccd && st != S_RUN && att_step != A_CCCD,
        "ICAR: missing descriptor aborts without guessing/writing a handle");
+}
+
+static void test_uuid_encodings_and_active_scan(void)
+{
+    unsigned char u[16] = {0xfb,0x34,0x9b,0x5f,0x80,0,0,0x80,0,0x10,0,0,0xe0,0xff,0,0};
+    unsigned char ad[18] = {17,7}, chars[23] = {9,21,0x10,0,0x10,0x11,0};
+    unsigned char desc[20] = {5,2,0x14,0};
+    unsigned char end[] = {1,8,0x11,0,0x0a};
+    unsigned char ack[] = {0x13}, reply[] = {4,0x0e,4,1,0x0b,0x20,0x12};
+    const unsigned char *name;
+    unsigned nlen;
+    int service, n;
+    unsigned char tx[128];
+    rig_reset();
+    ck(uuid16_is(u,16,0xffe0), "UUID: Bluetooth base 128-bit encoding");
+    u[0] ^= 1;
+    ck(!uuid16_is(u,16,0xffe0), "UUID: reject vendor UUID with same short number");
+    u[0] ^= 1; memcpy(ad+2,u,16);
+    ad_scan(ad,sizeof ad,&name,&nlen,&service);
+    ck(service, "UUID: FFE0 discovery in 128-bit advertisement");
+    u[12]=0xa5; u[13]=0x27; memcpy(ad+2,u,16);
+    ck(tpms_like(ad,sizeof ad), "UUID: BR 128-bit service reaches sensor decoder");
+    u[12]=0xe4; u[13]=0xff; memcpy(chars+7,u,16);
+    our_handle=0x41; st=S_WAITATT;
+    att_in(chars,sizeof chars); att_in(end,sizeof end);
+    ck(icar_profile && ffe1_val==0x11 && att_step==A_DESC,
+       "UUID: ICAR 128-bit characteristic selected");
+    u[12]=2; u[13]=0x29; memcpy(desc+4,u,16);
+    att_in(desc,sizeof desc); att_in(ack,sizeof ack);
+    ck(ffe1_cccd==0x14 && att_step==A_PAUSE,
+       "UUID: actual CCCD with 128-bit descriptor UUID");
+    rig_reset(); our_handle=0x41; st=S_WAITATT;
+    u[12]=0xe1; u[13]=0xff; memcpy(chars+7,u,16);
+    att_in(chars,sizeof chars);
+    ck(ffe1_val==0x11 && !icar_profile, "UUID: THACO 128-bit characteristic supported");
+    rig_reset(); our_handle=0x41; st=S_WAITATT;
+    chars[1]=8; att_in(chars,sizeof chars);
+    ck(st!=S_WAITATT && !ffe1_val, "UUID: malformed characteristic entry length rejected");
+    rig_reset(); n_evt=MIN_PACKETS; fake_now=1000+arm_ms+quiet_ms;
+    step=ST_SCAN_PARAMS; active_scan=1; inj_tick();
+    n=(int)recv(sv[1],tx,sizeof tx,MSG_DONTWAIT);
+    ck(n==11 && tx[4]==1 && tx[5]==0 && tx[6]==2 && tx[7]==0x18,
+       "active scan: requests scan response without increasing duty cycle");
+    inj_reply(reply,sizeof reply);
+    ck(!active_scan && st==S_SHADOW && step==ST_SCAN_PARAMS,
+       "active scan: unsupported parameters retry passive once");
+    fake_now+=OWN_GAP_MS; inj_tick();
+    n=(int)recv(sv[1],tx,sizeof tx,MSG_DONTWAIT);
+    ck(n==11 && tx[4]==0, "active scan: fallback really transmits passive parameters");
+    inj_reply(reply,sizeof reply);
+    ck(st==S_FAIL, "active scan: passive refusal aborts instead of retry loop");
+    rig_reset(); step=ST_SCAN_OFF; st=S_WAITCC;
+    box_found=1; stop_after=1; stay=1; rounds_max=0;
+    step_done(0,0);
+    ck(st==S_GAP && step==ST_SCAN_PARAMS && our_handle<0,
+       "70mai: continuous scan survives a nearby THACO/ICAR match");
+    rig_reset(); step=ST_SCAN_OFF; st=S_WAITCC;
+    box_found=1; stop_after=1;
+    step_done(0,0);
+    ck(st==S_DONE, "scan diagnostic still stops after finding a box");
 }
 
 int main(void)
@@ -2607,6 +2679,7 @@ int main(void)
     test_bts_swap_rules();
     test_mai_advertising();
     test_icar_att();
+    test_uuid_encodings_and_active_scan();
 
     printf("%d checks, %d failures\n", checks, fails);
     printf(fails ? "RESULT: FAIL\n" : "RESULT: PASS\n");

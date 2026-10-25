@@ -1,4 +1,4 @@
-# ICAR BLE receiver — experimental, 0.9.14 multi-brand
+# ICAR BLE receiver — experimental, 0.9.15 multi-brand
 
 Additional static cross-check: user-supplied iOS ICAR TPMS 1.1,
 `com.icarvietnam.icartpms`, IPA SHA256
@@ -51,7 +51,11 @@ poll or activation beyond enabling notifications is still unknown.
 APK `f.a.a.a.d.a.i()` subscribes to service FFE0 / characteristic FFE4.
 `BleService.i(String)` forwards notifications to `f.a.a.a.b.c.c.a(String)`.
 UUIDs have Bluetooth base suffix `-0000-1000-8000-00805f9b34fb`.
-The current transport discovery supports their 16-bit ATT UUID encoding.
+The transport supports both 16-bit and full 128-bit Bluetooth base UUID
+encoding in advertisements, characteristic declarations and CCCD discovery.
+It checks the entire base UUID; unrelated vendor UUIDs containing the same
+short bytes do not match. Malformed characteristic/descriptor lists abort
+without writing guessed handles. Synthetic tests cover these paths.
 
 FIFO `I profile icar` clears data from the previous connection/profile.
 `C <hex>` carries ICAR notification bytes separately from THACO `F` lines.
