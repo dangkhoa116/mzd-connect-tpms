@@ -1407,10 +1407,21 @@ static void chain_run(const char *so, const char *child_exe, const char *logf,
     chip_send(theirs, theirs_len, 1);
 
     {
-        int spins = 0, grace = 80;
+        int spins = 0;
         while (spins++ < 4000) {
             struct pollfd pf;
-            if (disconnected && --grace <= 0) break;
+            /* Sending the last status is not proof that the reader has
+             * consumed it. Wait for its final result before closing the tty;
+             * the existing loop bound still fails a stalled child. */
+            if (disconnected) {
+                char line[1024];
+                int done = 0;
+                FILE *f = fopen(logf, "r");
+                while (f && fgets(line, sizeof line, f))
+                    if (strstr(line, "TPMS V3 RESULT:")) done = 1;
+                if (f) fclose(f);
+                if (done) break;
+            }
             pf.fd = mfd; pf.events = POLLIN; pf.revents = 0;
             if (poll(&pf, 1, 10) > 0 && (pf.revents & POLLIN)) {
                 unsigned char b[512];

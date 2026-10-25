@@ -846,6 +846,40 @@ static void feed_box_advert(void)
     rx_feed(p, n);
 }
 
+static void test_scan_stops_after_match(void)
+{
+    int mode;
+    for (mode = 1; mode <= 3; mode++) {
+        int guard = 0;
+        rig_reset();
+        n_evt = MIN_PACKETS;
+        fake_now = 1000 + arm_ms + quiet_ms;
+        stop_after = mode;
+        while (!scan_on && guard++ < 400) {
+            inj_tick();
+            if (!box_serve()) fake_now += 20;
+        }
+        ck(scan_on && !box_found, "early connect: scan opened without a match");
+        ck(inj_deadline() > 0, "early connect: no match keeps the scan deadline");
+        feed_box_advert();
+        ck(fake_now < scan_until, "early connect: match arrived before the window ends");
+        if (mode == 1) {
+            ck(inj_deadline() > 0, "scan-only: matching does not shorten the census");
+            inj_tick();
+            ck(st == S_GAP && scan_on, "scan-only: keeps scanning after a match");
+        } else {
+            ck(inj_deadline() == 0, "early connect: wake as soon as a match exists");
+            inj_tick();
+            ck(st == S_WAITCC && step == ST_SCAN_OFF,
+               "early connect: disable scan before attempting the connection");
+            ck(!conn_made, "early connect: wait for scan-disable acknowledgement");
+            box_serve();
+            ck(st == S_SHADOW && step == ST_CONNECT && !scan_on,
+               "early connect: only acknowledged scan-off allows connection");
+        }
+    }
+}
+
 static void test_full_chain(void)
 {
     char line[512];
@@ -2444,6 +2478,7 @@ int main(void)
     test_credit_rewrite();
     test_handle_claims();
     test_disconnect_claim_is_narrow();
+    test_scan_stops_after_match();
     test_full_chain();
     test_idle_scan_off();
     test_stop_modes();

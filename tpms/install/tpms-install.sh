@@ -304,6 +304,15 @@ mv "$DEVJS.new" "$DEVJS" || fail "could not write $DEVJS"
 grep -q "$LSIG" "$DEVJS" || fail "$DEVJS check failed"
 echo "3. screen loader block in $DEVJS (`loader_others "$DEVJS"` other add-on block(s) kept)"
 
+# A running bds can keep the root mount busy until the requested reboot.
+root_readonly() {
+    if mount -o remount,ro /; then
+        echo "root fs back to read-only"
+    else
+        echo "root fs remains writable until restart (remount read-only failed)"
+    fi
+}
+
 # --- 4. the boot hook ---------------------------------------------------------------
 # The service manager execs stage_wifi.sh itself, so without its execute bit
 # no line in it runs - and the car's BusyBox 1.19.2 cp gives a file it
@@ -319,18 +328,18 @@ if [ "$HOOKED" = no ]; then
         cp "$PBACKUP/stage_wifi.sh" "$STAGE"
         chmod 755 "$STAGE"
         sync
-        mount -o remount,ro /
+        root_readonly
         exit 1
     fi
     chmod 755 "$STAGE"
     sync
-    mount -o remount,ro /
-    echo "4. boot hook added to $STAGE, root fs back to read-only"
+    root_readonly
+    echo "4. boot hook added to $STAGE"
 elif [ ! -x "$STAGE" ]; then
     mount -o remount,rw / || fail "remount,rw failed - $STAGE is not executable, so the boot hook cannot run. Files from steps 2-3 stay"
     chmod 755 "$STAGE"
     sync
-    mount -o remount,ro /
+    root_readonly
     [ -x "$STAGE" ] || fail "$STAGE is still not executable"
     echo "4. boot hook already in $STAGE; the file had lost its execute bit (no line in it ran) - 755 again"
 else
@@ -371,12 +380,12 @@ if [ "$SW" = 1 ]; then
         fi
         rm -f "$BDSREAL" "$BDSSO"
         sync
-        mount -o remount,ro /
+        root_readonly
         fail "the bds wrapper was not installed, and bds is back to stock"
     fi
     sync
-    mount -o remount,ro /
-    echo "4b. bds wrapper in $BDS, real bds kept as $BDSREAL, root fs back to read-only"
+    root_readonly
+    echo "4b. bds wrapper in $BDS, real bds kept as $BDSREAL"
 fi
 
 # --- 5. start now (optional) -------------------------------------------------------
