@@ -1,0 +1,426 @@
+{
+  "board": "38:44:BE:42:E5:8E",
+  "tests": [
+    {
+      "name": "boot icar",
+      "ok": true,
+      "detail": [
+        "STATUS fw=0.1.1 mode=ICAR case=NORMAL paused=0 connected=0 notify=0 BLE=0 sent=0 failures=0 addr=38:44:be:42:e5:8e"
+      ]
+    },
+    {
+      "name": "board advertises",
+      "ok": true,
+      "detail": "38:44:BE:42:E5:8E"
+    },
+    {
+      "name": "icar notify characteristic",
+      "ok": true,
+      "detail": "0000ffe4-0000-1000-8000-00805f9b34fb"
+    },
+    {
+      "name": "icar receives data",
+      "ok": true,
+      "detail": 8
+    },
+    {
+      "name": "ICAR iOS fc0801 prefix",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "C real notifications decode normal",
+      "ok": true,
+      "detail": {
+        "fl": {
+          "p": 2.3,
+          "temp": 30,
+          "batt": null,
+          "alarm": false
+        },
+        "fr": {
+          "p": 2.4,
+          "temp": 31,
+          "batt": null,
+          "alarm": false
+        },
+        "rl": {
+          "p": 2.5,
+          "temp": 32,
+          "batt": null,
+          "alarm": false
+        },
+        "rr": {
+          "p": 2.6,
+          "temp": 33,
+          "batt": null,
+          "alarm": false
+        }
+      }
+    },
+    {
+      "name": "C real notifications decode low",
+      "ok": true,
+      "detail": {
+        "fl": {
+          "p": 1.4,
+          "temp": 30,
+          "batt": null,
+          "alarm": false
+        },
+        "fr": {
+          "p": 2.4,
+          "temp": 31,
+          "batt": null,
+          "alarm": false
+        },
+        "rl": {
+          "p": 2.5,
+          "temp": 32,
+          "batt": null,
+          "alarm": false
+        },
+        "rr": {
+          "p": 2.6,
+          "temp": 33,
+          "batt": null,
+          "alarm": false
+        }
+      }
+    },
+    {
+      "name": "C real notifications decode hot",
+      "ok": true,
+      "detail": {
+        "fl": {
+          "p": 2.3,
+          "temp": 30,
+          "batt": null,
+          "alarm": false
+        },
+        "fr": {
+          "p": 2.4,
+          "temp": 31,
+          "batt": null,
+          "alarm": false
+        },
+        "rl": {
+          "p": 2.5,
+          "temp": 32,
+          "batt": null,
+          "alarm": false
+        },
+        "rr": {
+          "p": 2.6,
+          "temp": 90,
+          "batt": null,
+          "alarm": false
+        }
+      }
+    },
+    {
+      "name": "icar pause stops notifications",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "icar resumes",
+      "ok": true,
+      "detail": 8
+    },
+    {
+      "name": "icar drop disconnects client",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "board advertises",
+      "ok": true,
+      "detail": "38:44:BE:42:E5:8E"
+    },
+    {
+      "name": "icar reconnect streams again",
+      "ok": true,
+      "detail": 8
+    },
+    {
+      "name": "boot icar",
+      "ok": true,
+      "detail": [
+        "STATUS fw=0.1.1 mode=ICAR case=NORMAL paused=0 connected=0 notify=0 BLE=0 sent=0 failures=0 addr=38:44:be:42:e5:8e"
+      ]
+    }
+  ],
+  "raw": [
+    {
+      "mode": "icar",
+      "hex": "fc08010100171e1e00e3",
+      "time": 1793117744.4388897
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010200181f1e00ee",
+      "time": 1793117744.6872303
+    },
+    {
+      "mode": "icar",
+      "hex": "fc0801030019201e00d1",
+      "time": 1793117744.935599
+    },
+    {
+      "mode": "icar",
+      "hex": "fc080104001a211e00d4",
+      "time": 1793117745.1830602
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010100171e1e00e3",
+      "time": 1793117745.4434414
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010200181f1e00ee",
+      "time": 1793117745.7119439
+    },
+    {
+      "mode": "icar",
+      "hex": "fc0801030019201e00d1",
+      "time": 1793117745.9741645
+    },
+    {
+      "mode": "icar",
+      "hex": "fc080104001a211e00d4",
+      "time": 1793117746.190158
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010100171e1e00e3",
+      "time": 1793117746.6823587
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010200181f1e00ee",
+      "time": 1793117746.7145932
+    },
+    {
+      "mode": "icar",
+      "hex": "fc0801030019201e00d1",
+      "time": 1793117746.9359524
+    },
+    {
+      "mode": "icar",
+      "hex": "fc080104001a211e00d4",
+      "time": 1793117747.1989927
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010100171e1e00e3",
+      "time": 1793117747.4609966
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010200181f1e00ee",
+      "time": 1793117747.7239983
+    },
+    {
+      "mode": "icar",
+      "hex": "fc0801030019201e00d1",
+      "time": 1793117747.9822233
+    },
+    {
+      "mode": "icar",
+      "hex": "fc080104001a211e00d4",
+      "time": 1793117748.2056954
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010100171e1e00e3",
+      "time": 1793117748.466312
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010200181f1e00ee",
+      "time": 1793117748.6866977
+    },
+    {
+      "mode": "icar",
+      "hex": "fc0801030019201e00d1",
+      "time": 1793117749.1843135
+    },
+    {
+      "mode": "icar",
+      "hex": "fc080104001a211e00d4",
+      "time": 1793117749.2108676
+    },
+    {
+      "mode": "icar",
+      "hex": "fc080101000e1e1e00fa",
+      "time": 1793117749.4736447
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010200181f1e00ee",
+      "time": 1793117749.6909697
+    },
+    {
+      "mode": "icar",
+      "hex": "fc0801030019201e00d1",
+      "time": 1793117749.9543827
+    },
+    {
+      "mode": "icar",
+      "hex": "fc080104001a211e00d4",
+      "time": 1793117750.218212
+    },
+    {
+      "mode": "icar",
+      "hex": "fc080101000e1e1e00fa",
+      "time": 1793117750.4815114
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010200181f1e00ee",
+      "time": 1793117750.699066
+    },
+    {
+      "mode": "icar",
+      "hex": "fc0801030019201e00d1",
+      "time": 1793117750.9611104
+    },
+    {
+      "mode": "icar",
+      "hex": "fc080104001a211e00d4",
+      "time": 1793117751.6824718
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010100171e1e00e3",
+      "time": 1793117751.6824718
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010200181f1e00ee",
+      "time": 1793117751.701583
+    },
+    {
+      "mode": "icar",
+      "hex": "fc0801030019201e00d1",
+      "time": 1793117752.0121639
+    },
+    {
+      "mode": "icar",
+      "hex": "fc080104001a5a1e00af",
+      "time": 1793117752.2300763
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010100171e1e00e3",
+      "time": 1793117752.4490316
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010200181f1e00ee",
+      "time": 1793117752.7120614
+    },
+    {
+      "mode": "icar",
+      "hex": "fc0801030019201e00d1",
+      "time": 1793117752.9739172
+    },
+    {
+      "mode": "icar",
+      "hex": "fc080104001a5a1e00af",
+      "time": 1793117753.192932
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010100171e1e00e3",
+      "time": 1793117753.455466
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010200181f1e00ee",
+      "time": 1793117754.199806
+    },
+    {
+      "mode": "icar",
+      "hex": "fc0801030019201e00d1",
+      "time": 1793117756.848161
+    },
+    {
+      "mode": "icar",
+      "hex": "fc080104001a211e00d4",
+      "time": 1793117756.848161
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010100171e1e00e3",
+      "time": 1793117756.955592
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010200181f1e00ee",
+      "time": 1793117757.211963
+    },
+    {
+      "mode": "icar",
+      "hex": "fc0801030019201e00d1",
+      "time": 1793117757.4796872
+    },
+    {
+      "mode": "icar",
+      "hex": "fc080104001a211e00d4",
+      "time": 1793117757.6991212
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010100171e1e00e3",
+      "time": 1793117757.9617374
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010200181f1e00ee",
+      "time": 1793117758.2203963
+    },
+    {
+      "mode": "icar",
+      "hex": "fc0801030019201e00d1",
+      "time": 1793117766.4541116
+    },
+    {
+      "mode": "icar",
+      "hex": "fc080104001a211e00d4",
+      "time": 1793117766.701792
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010100171e1e00e3",
+      "time": 1793117766.9490173
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010200181f1e00ee",
+      "time": 1793117767.1929188
+    },
+    {
+      "mode": "icar",
+      "hex": "fc0801030019201e00d1",
+      "time": 1793117767.4573736
+    },
+    {
+      "mode": "icar",
+      "hex": "fc080104001a211e00d4",
+      "time": 1793117767.7024407
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010100171e1e00e3",
+      "time": 1793117767.9802885
+    },
+    {
+      "mode": "icar",
+      "hex": "fc08010200181f1e00ee",
+      "time": 1793117768.198907
+    }
+  ]
+}

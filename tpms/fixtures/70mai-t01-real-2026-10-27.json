@@ -1,0 +1,17 @@
+{
+  "captured_on": "2026-10-27",
+  "source": "Windows Bluetooth LE active scan via Bleak; physical receiver powered by user",
+  "name": "70mai_t01_4c71",
+  "address": "ED:A8:0F:0B:4C:71",
+  "rssi": -61,
+  "company_id_hex": "0059",
+  "manufacturer_payload_hex": "5900714c0b0fa8ed19263001192530021924300318263004640000",
+  "manufacturer_ad_hex": "1cff5900714c0b0fa8ed19263001192530021924300318263004640000",
+  "decoded_by_current_reference": {
+    "fl": {"p": 2.5, "temp": 38},
+    "fr": {"p": 2.5, "temp": 37},
+    "rr": {"p": 2.5, "temp": 36},
+    "rl": {"p": 2.4, "temp": 38}
+  },
+  "limitations": "Wheel positions and values not yet compared with official app/display. No CMU, GATT, reconnect, alarm or coexistence acceptance performed. Windows API combines advertising metadata; original ADV versus SCAN_RSP provenance is unknown."
+}
