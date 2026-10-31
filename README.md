@@ -81,6 +81,7 @@ Two inputs are not in this repo:
 ```
 python tpms/decoder.py                                    # decoder self-test
 python tpms/daemon/test_tpmsd.py                          # tpmsd.lua under Lua 5.1 (pip install lupa)
+node tpms/hmi/test_prefs.js                               # saved settings win over a frozen browser storage
 python tpms/tools/test_bts_splice.py
 BUSYBOX=busybox.exe python tpms/tools/test-hci-probe.py   # busybox-w32
 # in WSL:

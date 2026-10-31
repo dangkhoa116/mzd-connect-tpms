@@ -40,7 +40,7 @@
 
     // Equal to tpms/VERSION (build-kit.py refuses a kit where they differ);
     // shown in Settings > About and on the touch installer's dialog.
-    var TPMS_VERSION = "0.9.13";
+    var TPMS_VERSION = "0.9.18";
 
     // Set by the loader (tpms-loader.js) on the car; the defaults are the old
     // index.html layout.
@@ -115,11 +115,11 @@
     // browser storage is on the read-only root fs and is gone at the next
     // start (13 Oct 2026: the language came back English after every drive),
     // so each is also saved with the alert settings in /data_persist/tpms/cfg
-    // through tpms-cmd.lua, and comes back in data.json's "cfg". prefLocal
-    // marks the ones this browser already knows (its storage, or a tap now):
-    // those win over the saved file.
+    // through tpms-cmd.lua, and comes back in cfg.js and data.json's "cfg".
+    // The storage is only what to show until then; the saved file wins
+    // (adoptCfg). prefLocal marks the ones changed by a tap before it came.
     var prefLocal = { lang: false, unit: false, tunit: false, skin: false, view: false, cp: false, cpos: false };
-    try { if (TEXT[window.localStorage.getItem("tpms.lang")]) { LANG = window.localStorage.getItem("tpms.lang"); prefLocal.lang = true; } } catch (e) { /* default */ }
+    try { if (TEXT[window.localStorage.getItem("tpms.lang")]) { LANG = window.localStorage.getItem("tpms.lang"); } } catch (e) { /* default */ }
     function pickText() { return TEXT[LANG] || TEXT.en; }
     function switchLang() { setLang((LANG === "en") ? "vi" : "en"); }
     function setLang(l) {
@@ -139,7 +139,7 @@
     // "xray" (2D-but-3D see-through: engine and wheels visible through the
     // body). Chosen in the Alerts panel, kept like the language.
     var SKIN = "simple";
-    try { var ss = window.localStorage.getItem("tpms.skin"); if (ss === "xray" || ss === "simple") { SKIN = ss; prefLocal.skin = true; } } catch (e) { /* default */ }
+    try { var ss = window.localStorage.getItem("tpms.skin"); if (ss === "xray" || ss === "simple") { SKIN = ss; } } catch (e) { /* default */ }
     // Which way to look at the x-ray car: top (the classic TPMS view) or
     // front (the owner kept these two, 13 Oct 2026; back and side are gone). Wheel/glow/line/cell positions are measured from the
     // renders; everything is in stage coordinates (720x416). CELLS places each
@@ -164,7 +164,7 @@
                  tyre:  { fl: [266, 213, 32, 67, 8], fr: [420, 213, 32, 67, 8], rl: [294, 163, 20, 52, 5], rr: [404, 163, 20, 52, 5] } }
     };
     var VIEW = "top";
-    try { var sv = window.localStorage.getItem("tpms.view"); if (VIEWS[sv]) { VIEW = sv; prefLocal.view = true; } } catch (e) { /* default */ }
+    try { var sv = window.localStorage.getItem("tpms.view"); if (VIEWS[sv]) { VIEW = sv; } } catch (e) { /* default */ }
     function setSkin(s) {
         SKIN = s;
         prefLocal.skin = true;
@@ -242,10 +242,10 @@
     var UNIT = "bar";
     try {
         var su = window.localStorage.getItem("tpms.unit");
-        if (su === "psi" || su === "kPa" || su === "bar") { UNIT = su; prefLocal.unit = true; }
+        if (su === "psi" || su === "kPa" || su === "bar") { UNIT = su; }
     } catch (e) { /* default */ }
     var TUNIT = "C";
-    try { var st = window.localStorage.getItem("tpms.tunit"); if (st === "F" || st === "C") { TUNIT = st; prefLocal.tunit = true; } } catch (e) { /* default */ }
+    try { var st = window.localStorage.getItem("tpms.tunit"); if (st === "F" || st === "C") { TUNIT = st; } } catch (e) { /* default */ }
     var PSI = 14.5038;
     function toPU(bar) { return (UNIT === "psi") ? bar * PSI : (UNIT === "kPa") ? bar * 100 : bar; }
     function fromPU(v) { return (UNIT === "psi") ? v / PSI : (UNIT === "kPa") ? v / 100 : v; }
@@ -293,10 +293,10 @@
     function cpClampY(y) { return Math.max(0, Math.min(SCREEN_H - CP_H, Math.round(y))); }
     try {
         var sc = window.localStorage.getItem("tpms.cp");
-        if (sc === "off" || sc === "warn" || sc === "on") { CP = sc; prefLocal.cp = true; }
+        if (sc === "off" || sc === "warn" || sc === "on") { CP = sc; }
         var sx = parseInt(window.localStorage.getItem("tpms.cpx"), 10);
         var sy = parseInt(window.localStorage.getItem("tpms.cpy"), 10);
-        if (isFinite(sx) && isFinite(sy)) { CPX = cpClampX(sx); CPY = cpClampY(sy); prefLocal.cpos = true; }
+        if (isFinite(sx) && isFinite(sy)) { CPX = cpClampX(sx); CPY = cpClampY(sy); }
     } catch (e) { /* default */ }
     function setCp(m) {
         CP = m;
@@ -346,7 +346,6 @@
                 n = (s === null) ? NaN : parseFloat(s);
                 if (isFinite(n) && n >= CFG_DEFS[k].min && n <= CFG_DEFS[k].max) {
                     cfg[k] = n;
-                    cfgLocal[k] = true;
                 }
             } catch (e) { /* this session only */ }
         }
@@ -354,21 +353,30 @@
             k = SW_ROWS[i];
             try {
                 s = window.localStorage.getItem("tpms." + k);
-                if (s === "on" || s === "off") { sw[k] = (s === "on"); swLocal[k] = true; }
+                if (s === "on" || s === "off") { sw[k] = (s === "on"); }
             } catch (e) { /* this session only */ }
         }
     }
 
-    // Adopt the persisted settings from data.json once, for anything the
-    // browser storage did not have.
+    // Adopt the persisted settings (cfg.js, else data.json) once. They win
+    // over the browser storage, which on the car can hand back a frozen
+    // copy: Opera keeps it under /jci/opera/opera_home on the root fs, so
+    // what it wrote while an installer had that fs read-write comes back at
+    // every start, and the writes since are lost (a Home widget switched
+    // off was on again after each restart). Only what was changed on the
+    // screen before they came back (the *Local flags) keeps its new value.
     function adoptCfg(c) {
         var i, k;
         if (cfgAdopted || !c) { return; }
         cfgAdopted = true;
+        // the file was written by a screen (it always writes the switches):
+        // a limit not set there ("-", null) is not set, whatever storage says
+        var written = typeof c.home === "boolean";
         for (i = 0; i < CFG_ROWS.length; i++) {
             k = CFG_ROWS[i];
-            if (!cfgLocal[k] && typeof c[k] === "number" &&
-                    c[k] >= CFG_DEFS[k].min && c[k] <= CFG_DEFS[k].max) { cfg[k] = c[k]; }
+            if (cfgLocal[k]) { continue; }
+            if (typeof c[k] === "number" && c[k] >= CFG_DEFS[k].min && c[k] <= CFG_DEFS[k].max) { cfg[k] = c[k]; }
+            else if (written && c[k] === null) { cfg[k] = null; }
         }
         for (i = 0; i < SW_ROWS.length; i++) {
             k = SW_ROWS[i];
@@ -459,11 +467,12 @@
         if (v < d.min) { v = d.min; }
         if (v > d.max) { v = d.max; }
         cfg[k] = v;
+        cfgLocal[k] = true;
         cfgSave();
         render();
     }
 
-    function cfgClear(k) { cfg[k] = null; cfgSave(); render(); }
+    function cfgClear(k) { cfg[k] = null; cfgLocal[k] = true; cfgSave(); render(); }
 
     function setSwitch(k, on) { sw[k] = on; swLocal[k] = true; cfgSave(); render(); }
 
@@ -1487,10 +1496,11 @@
         }
         else if (a && a.box) {
             if (v === 1) { cfgClear(a.box); }
-            else { cfg[a.box] = fromStep(a.box, stepDom(a.box).v); cfgSave(); render(); }
+            else { cfg[a.box] = fromStep(a.box, stepDom(a.box).v); cfgLocal[a.box] = true; cfgSave(); render(); }
         }
         else if (a && a.step && params && typeof params.value === "number") {
             cfg[a.step] = fromStep(a.step, params.value);
+            cfgLocal[a.step] = true;
             cfgSave();
             render();
         }
@@ -1515,7 +1525,7 @@
     }
     function resetAll() {
         var i;
-        for (i = 0; i < CFG_ROWS.length; i++) { cfg[CFG_ROWS[i]] = null; }
+        for (i = 0; i < CFG_ROWS.length; i++) { cfg[CFG_ROWS[i]] = null; cfgLocal[CFG_ROWS[i]] = true; }
         for (i = 0; i < SW_ROWS.length; i++) { sw[SW_ROWS[i]] = true; swLocal[SW_ROWS[i]] = true; }
         UNIT = "bar"; TUNIT = "C"; SKIN = "simple"; VIEW = "top"; CP = "on"; CPX = CPX0; CPY = CPY0;
         var keep = { "tpms.unit": UNIT, "tpms.tunit": TUNIT, "tpms.skin": SKIN, "tpms.view": VIEW,
