@@ -228,6 +228,44 @@ def main():
         s.close()
         time.sleep(4)
 
+        # half a frame: the handler keeps sending, keeps its disabled check,
+        # drops it after ~10 s; a frame in two pieces is still one frame
+        data.ticking(True)
+        ping = client_frame(9, b"two")
+        s = ws_open()
+        read_for(s, 1.5)
+        s.sendall(ping[:4])
+        mid = frames(b"x\r\n\r\n" + read_for(s, 4))
+        check("half a frame sent: data frames still go out", len([1 for op, p in mid if op == 1]) >= 2, mid[:3])
+        s.sendall(ping[4:])
+        pongs = [p for op, p in frames(b"x\r\n\r\n" + read_for(s, 2)) if op == 10]
+        check("...the rest sent: the frame is whole, its pong comes", pongs == [b"two"], pongs)
+        s.close()
+        s = ws_open()
+        read_for(s, 1.5)
+        s.sendall(ping[:3])
+        time.sleep(1)
+        before = handlers()
+        open(dis, "w").close()
+        time.sleep(2)
+        tail = read_for(s, 1)
+        check("half a frame held: the disabled flag still ends the handler",
+              before >= 1 and handlers() == 0 and b"\x88\x00" in tail, (before, handlers(), tail[-8:]))
+        os.remove(dis)
+        s.close()
+        time.sleep(1)
+        s = ws_open()
+        read_for(s, 1)
+        s.sendall(ping[:3])
+        t = time.time()
+        while handlers() and time.time() - t < 20:
+            time.sleep(0.5)
+        took = time.time() - t
+        check("...and is dropped on its own after ~10 s", handlers() == 0 and 9 <= took <= 14, round(took, 1))
+        s.close()
+        data.ticking(False)
+        time.sleep(1)
+
         # a Close from the client that keeps its TCP open, waiting for ours:
         # answered and its handler gone at once, 30 of them leave tcpsvd free
         socks = []

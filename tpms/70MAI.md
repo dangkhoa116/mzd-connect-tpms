@@ -1,9 +1,17 @@
 # Experimental 70mai T01/T02 receiver input
 
 APK source: user-provided 70mai 4.4.0, package com.banyac.midrive.app.na,
-version code 269. Static inspection, no app execution or receiver capture.
-Discovery names in the app are 70mai_t01_ and 70mai_t02_. This does not
-establish compatibility with every product sold as 70mai TPMS.
+version code 269. Static inspection, no app execution. Discovery names in
+the app are 70mai_t01_ and 70mai_t02_. This does not establish
+compatibility with every product sold as 70mai TPMS.
+
+One physical receiver was captured on 27 Oct 2026 (`70mai_t01_4c71`, Windows
+Bluetooth/Bleak): company ID 0x0059, a 27-byte manufacturer payload, the
+embedded little-endian MAC matching the advertiser. The decoders read it
+unchanged as fl 2.5/38, fr 2.5/37, rl 2.4/38, rr 2.5/36 (bar/°C). Fixture
+`tpms/fixtures/70mai-t01-real-2026-10-27.json`; details and limits in
+`VALIDATION-70MAI-REAL-2026-10-27.md`. Windows merges ADV and SCAN_RSP, so
+the capture does not say which one carries the data.
 
 The app's MainActivity extracts AD type 0xff from scanRecord and passes its
 payload to k3.a.F(), then renders four wheels. k3.a.I() decodes each record.
@@ -16,7 +24,7 @@ Offsets in the manufacturer payload, including the two company-ID bytes:
 
 | Bytes | Meaning |
 | --- | --- |
-| 0–1 | Company ID, little endian; actual value still needs a capture |
+| 0–1 | Company ID, little endian; 0x0059 on the one captured T01 (not an allow-list) |
 | 2–7 | Receiver MAC, little endian |
 | 8–11 | Front left |
 | 12–15 | Front right |
@@ -77,11 +85,13 @@ markers give radio_mode=unknown; the restart notice still applies. Actual
 `connected` and `age` govern live readings. Active-scan file changes likewise
 require restart; this revision adds no active-scan HMI toggle.
 
-### Hardware acceptance checklist — not performed
+### Hardware acceptance checklist
 
-- [ ] Capture real advertising/scan responses; confirm exact model/company ID.
+- [x] Capture a real receiver's advertising (one T01, PC, 27 Oct 2026):
+      company ID 0x0059, 27 bytes. Not yet: ADV vs SCAN_RSP, T02, more units.
 - [ ] Capture full GATT separately from the advertising receive path.
-- [ ] Confirm embedded MAC, payload length and wheel layout from real bytes.
+- [x] Embedded MAC and payload length confirmed from real bytes (one T01).
+- [ ] Wheel layout from real bytes against the official app's positions.
 - [ ] Compare all four wheel values and status flags with the official app.
 - [ ] Verify wake, power loss, reconnect and stale display after reception loss.
 - [ ] Repeat while the official phone app is connected.

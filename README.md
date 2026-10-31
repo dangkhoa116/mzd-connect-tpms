@@ -105,12 +105,20 @@ THACO/ICAR boxes cannot take over. Clearing the selection and restarting
 returns to the connected receiver path.
 
 The format was recovered from the user-provided 70mai Android app 4.4.0
-(device names `70mai_t01_` / `70mai_t02_`). Fixtures are **synthetic**, not
-captures. No real receiver or CMU trial has been performed. Since the
-manufacturer ID is not yet known from a capture, detection requires a
-24–27-byte manufacturer payload whose embedded MAC matches the advertiser;
-this is a candidate signature, not proof of brand. If the receiver only
-puts the complete data in a scan response, passive discovery can miss it.
+(device names `70mai_t01_` / `70mai_t02_`). One real receiver has since been
+captured on a PC (27 Oct 2026, `70mai_t01_4c71`, Windows Bluetooth):
+company ID `0x0059`, a 27-byte manufacturer payload whose embedded MAC
+matches the advertiser, decoded by the unchanged Python and Lua decoders to
+2.4–2.5 bar / 36–38 °C, and rendered by the stock HMI in the emulator
+([capture notes](VALIDATION-70MAI-REAL-2026-10-27.md),
+`tpms/fixtures/70mai-t01-real-2026-10-27.json`). That is one device and not
+a CMU trial: the values were not compared with the official app, and
+Windows merges advertising and scan responses, so whether the data needs
+active scanning is still unknown. Detection still requires a 24–27-byte
+manufacturer payload whose embedded MAC matches the advertiser; one capture
+does not make `0x0059` an allow-list, so this remains a candidate signature,
+not proof of brand. If the receiver only puts the complete data in a scan
+response, passive discovery can miss it.
 See [the format and trial notes](tpms/70MAI.md) for the explicit active-scan
 opt-in before first discovery. ICAR/THACO and BR now also accept the full
 Bluetooth base UUID encoding; selected devices survive a crowded scan cache.

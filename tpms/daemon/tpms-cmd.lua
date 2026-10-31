@@ -402,24 +402,32 @@ local function be(s)                                   -- big-endian bytes -> nu
     return n
 end
 
--- One frame from the client (masked, RFC 6455 5.3): its opcode and payload,
--- or nil when the client went or sent something we will not hold.
+-- One frame from the client (masked, RFC 6455 5.3) at the head of buf:
+-- its opcode, payload and the bytes after it; nil while buf holds only part
+-- of one; false for one we will not hold (too big, a long control frame).
 local WS_MAX_IN = 4096
-local function ws_read()
-    local h = io.read(2)
-    if not h or #h < 2 then return nil end
-    local op, n = h:byte(1) % 16, h:byte(2) % 128
-    if n == 126 then n = be(io.read(2) or "") elseif n == 127 then n = be(io.read(8) or "") end
-    if n > WS_MAX_IN or (op >= 8 and n > 125) then return nil end
-    local mask = h:byte(2) >= 128 and io.read(4) or nil
-    local p = n > 0 and io.read(n) or ""
-    if not p or #p < n or (mask and #mask < 4) then return nil end
-    if mask then
+local function ws_parse(buf)
+    if #buf < 2 then return nil end
+    local op, n, i = buf:byte(1) % 16, buf:byte(2) % 128, 3
+    if n == 126 then
+        if #buf < 4 then return nil end
+        n, i = be(buf:sub(3, 4)), 5
+    elseif n == 127 then
+        if #buf < 10 then return nil end
+        n, i = be(buf:sub(3, 10)), 11
+    end
+    if n > WS_MAX_IN or (op >= 8 and n > 125) then return false end
+    local masked = buf:byte(2) >= 128
+    local m = masked and i or nil
+    if masked then i = i + 4 end
+    if #buf < i + n - 1 then return nil end
+    local p = buf:sub(i, i + n - 1)
+    if masked then
         local b = {}
-        for i = 1, n do b[i] = string.char(bxor(p:byte(i), mask:byte((i - 1) % 4 + 1))) end
+        for j = 1, n do b[j] = string.char(bxor(p:byte(j), buf:byte(m + (j - 1) % 4))) end
         p = table.concat(b)
     end
-    return op, p
+    return op, p, buf:sub(i + n)
 end
 
 -- A frame whenever data.json's seq changes (tpmsd.lua moves it at least
@@ -429,8 +437,11 @@ end
 -- us), and tcpsvd takes 30 connections at most. Between checks it waits on
 -- stdin (socket.select on fd 0), so a Close from the client is answered and
 -- ends the handler at once, a ping gets its pong, and end of file ends it
--- too. Ends at the disabled flag, and after LIFE s (the screen reconnects).
-local WS_LIFE, WS_STEP, WS_BEAT = 3600, 0.5, 3
+-- too. It reads only the bytes select says are there, one at a time, never
+-- waiting in a read: a client that sends half a frame does not stop the
+-- frames out or the disabled check, and is dropped after PART s of it.
+-- Ends at the disabled flag, and after LIFE s (the screen reconnects).
+local WS_LIFE, WS_STEP, WS_BEAT, WS_PART = 3600, 0.5, 3, 10
 local function ws_serve(key)
     io.write("HTTP/1.1 101 Switching Protocols\r\n", "Upgrade: websocket\r\n", "Connection: Upgrade\r\n",
         "Sec-WebSocket-Accept: ", ws_accept(key), "\r\n\r\n")
@@ -446,6 +457,18 @@ local function ws_serve(key)
         if sock.sleep then sock.sleep(s)
         else os.execute("usleep " .. math.floor(s * 1e6) .. " 2>/dev/null || sleep 1") end
         return false
+    end
+    -- what select says is there, into inbuf: false when the client went or
+    -- sent more than a frame we would hold
+    local inbuf, partAt = "", nil
+    local function pump()
+        repeat
+            local c = io.read(1)
+            if not c then return false end
+            inbuf = inbuf .. c
+            if #inbuf > WS_MAX_IN + 14 then return false end
+        until not (sock.select and #(sock.select({ stdin }, nil, 0) or {}) > 0)
+        return true
     end
     local last, t0, sent = nil, os.time(), os.time()
     while os.time() - t0 < WS_LIFE do
@@ -465,13 +488,21 @@ local function ws_serve(key)
             sent = os.time()
         end
         if wait(WS_STEP) then
-            local op, p = ws_read()
-            if not op then return end                       -- the client went
-            if op == 8 then io.write("\136\0"); io.flush(); return end   -- Close: ours back, and done
-            if op == 9 then                                 -- ping: pong, the same payload
-                if not io.write("\138", string.char(#p), p) or not io.flush() then return end
+            if not pump() then return end                   -- the client went
+            while true do
+                local op, p, rest = ws_parse(inbuf)
+                if op == false then return end              -- nothing we will hold
+                if not op then break end                    -- only part of one: wait for the rest
+                inbuf = rest
+                if op == 8 then io.write("\136\0"); io.flush(); return end   -- Close: ours back, and done
+                if op == 9 then                             -- ping: pong, the same payload
+                    if not io.write("\138", string.char(#p), p) or not io.flush() then return end
+                end
             end
         end
+        if inbuf == "" then partAt = nil
+        elseif not partAt then partAt = os.time()
+        elseif os.time() - partAt > WS_PART then return end   -- half a frame, and no more of it
     end
     io.write("\136\0")                                      -- close
     io.flush()
