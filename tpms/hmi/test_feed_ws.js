@@ -216,5 +216,27 @@ function rig(opts) {
     check('a late <script> finds a function, not null', ok && typeof r.ctx.TPMS_FEED === 'function');
 }
 
+// 8. a poll answered after the socket spoke: the socket's newer sample stays
+{
+    const r = rig({ feeds: ['xhr-http'] });
+    r.start();
+    r.advance(2100);                                   // connecting still: a poll goes out
+    const x = r.xhrs.filter(q => /data/.test(q.url) && r.xhr.open()).pop();
+    check('connecting: a poll is on its way', !!x && r.xhr.open() === 1, r.xhr.open());
+    r.ws.open(r.sockets[0]);
+    r.ws.send(r.sockets[0], { connected: true, seq: 100, tyres: { fl: { p: 1.4 } } });
+    r.xhr.reply(x, { connected: true, seq: 50, tyres: { fl: { p: 2.4 } } });
+    check('the late poll does not put 2.4 bar back over the socket\'s 1.4',
+          r.ctx.state.data.tyres.fl.p === 1.4 && r.ctx.state.seq === 100, [r.ctx.state.data.tyres.fl.p, r.ctx.state.seq]);
+    check('...Settings still says ws', r.ctx.state.feed === 'ws', r.ctx.state.feed);
+    // the socket goes: the next poll is taken as before
+    r.ws.drop(r.sockets[0]);
+    r.advance(2100);
+    const y = r.xhrs.filter(q => /data/.test(q.url) && q !== x).pop();
+    if (y) { r.xhr.reply(y, { connected: true, seq: 101, tyres: { fl: { p: 1.5 } } }); }
+    check('...and with the socket gone the polls are taken again',
+          !!y && r.ctx.state.data.tyres.fl.p === 1.5, y ? r.ctx.state.data.tyres.fl.p : 'no poll');
+}
+
 console.log(failed ? 'FAILED ' + failed : 'all feed checks passed');
 process.exit(failed ? 1 : 0);

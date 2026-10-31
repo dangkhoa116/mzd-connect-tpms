@@ -396,20 +396,57 @@ local function ws_frame(s)
     return table.concat(h) .. s
 end
 
+local function be(s)                                   -- big-endian bytes -> number
+    local n = 0
+    for i = 1, #s do n = n * 256 + s:byte(i) end
+    return n
+end
+
+-- One frame from the client (masked, RFC 6455 5.3): its opcode and payload,
+-- or nil when the client went or sent something we will not hold.
+local WS_MAX_IN = 4096
+local function ws_read()
+    local h = io.read(2)
+    if not h or #h < 2 then return nil end
+    local op, n = h:byte(1) % 16, h:byte(2) % 128
+    if n == 126 then n = be(io.read(2) or "") elseif n == 127 then n = be(io.read(8) or "") end
+    if n > WS_MAX_IN or (op >= 8 and n > 125) then return nil end
+    local mask = h:byte(2) >= 128 and io.read(4) or nil
+    local p = n > 0 and io.read(n) or ""
+    if not p or #p < n or (mask and #mask < 4) then return nil end
+    if mask then
+        local b = {}
+        for i = 1, n do b[i] = string.char(bxor(p:byte(i), mask:byte((i - 1) % 4 + 1))) end
+        p = table.concat(b)
+    end
+    return op, p
+end
+
 -- A frame whenever data.json's seq changes (tpmsd.lua moves it at least
 -- once a second while the bridge is up), checked every STEP s. When it
 -- stands still - the bridge is down - a ping every BEAT s anyway: a write is
--- the only way a handler that reads nothing learns its client went (the
--- write fails, or SIGPIPE ends us), and tcpsvd takes 30 connections at most.
--- Ends at the disabled flag, and after LIFE s (the screen reconnects).
+-- how a handler learns its client went (the write fails, or SIGPIPE ends
+-- us), and tcpsvd takes 30 connections at most. Between checks it waits on
+-- stdin (socket.select on fd 0), so a Close from the client is answered and
+-- ends the handler at once, a ping gets its pong, and end of file ends it
+-- too. Ends at the disabled flag, and after LIFE s (the screen reconnects).
 local WS_LIFE, WS_STEP, WS_BEAT = 3600, 0.5, 3
 local function ws_serve(key)
     io.write("HTTP/1.1 101 Switching Protocols\r\n", "Upgrade: websocket\r\n", "Connection: Upgrade\r\n",
         "Sec-WebSocket-Accept: ", ws_accept(key), "\r\n\r\n")
     if not io.flush() then return end
     local ok, sock = pcall(require, "socket.core")
-    local sleep = ok and type(sock) == "table" and sock.sleep
-                  or function (s) os.execute("usleep " .. math.floor(s * 1e6) .. " 2>/dev/null || sleep 1") end
+    sock = ok and type(sock) == "table" and sock or {}
+    local stdin = { getfd = function () return 0 end, dirty = function () return false end }
+    local function wait(s)                             -- true: the client sent something
+        if sock.select then
+            local r = sock.select({ stdin }, nil, s)
+            return r and #r > 0
+        end
+        if sock.sleep then sock.sleep(s)
+        else os.execute("usleep " .. math.floor(s * 1e6) .. " 2>/dev/null || sleep 1") end
+        return false
+    end
     local last, t0, sent = nil, os.time(), os.time()
     while os.time() - t0 < WS_LIFE do
         local f = io.open(opt.disabled, "r")
@@ -427,7 +464,14 @@ local function ws_serve(key)
             if not io.write(out) or not io.flush() then return end   -- the client went
             sent = os.time()
         end
-        sleep(WS_STEP)
+        if wait(WS_STEP) then
+            local op, p = ws_read()
+            if not op then return end                       -- the client went
+            if op == 8 then io.write("\136\0"); io.flush(); return end   -- Close: ours back, and done
+            if op == 9 then                                 -- ping: pong, the same payload
+                if not io.write("\138", string.char(#p), p) or not io.flush() then return end
+            end
+        end
     end
     io.write("\136\0")                                      -- close
     io.flush()
@@ -497,6 +541,9 @@ local function handle(line)
 end
 
 if opt.accept then print(ws_accept(opt.accept)); os.exit(0) end   -- (test)
+-- Unbuffered: what a WebSocket client sends after its headers must stay in
+-- the socket, where select() sees it, not in stdio's buffer.
+io.stdin:setvbuf("no")
 local line = opt.request or io.read("*l")
 if line then line = line:gsub("\r$", "") end
 -- Read the headers up to the blank line before answering: closing the

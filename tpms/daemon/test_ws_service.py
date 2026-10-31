@@ -11,7 +11,9 @@ The rootfs must keep its symlinks (the one unpacked on Windows does not).
 Checks: the RFC 6455 handshake, a frame per new seq, 400 without the key or
 the upgrade, the handler gone with its client and at the disabled flag, a ping
 while data.json stands still, 30 clients gone leaving no handler while /data
-and /swap still answer, and one handler instead of one per poll.
+and /swap still answer, a pong for a client's ping, 30 clients that send
+Close and hold their TCP answered and gone, and one handler instead of one
+per poll.
 """
 import os
 import re
@@ -122,6 +124,12 @@ def frames(raw):
     return out
 
 
+def client_frame(op, payload=b"", mask=b"\x1f\x2e\x3d\x4c"):
+    """One masked frame, client to server (RFC 6455 5.3)."""
+    body = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+    return bytes([0x80 | op, 0x80 | len(payload)]) + mask + body
+
+
 def http(path):
     s = socket.create_connection(("127.0.0.1", PORT), timeout=10)
     s.sendall(("GET %s HTTP/1.0\r\nHost: x\r\n\r\n" % path).encode())
@@ -210,6 +218,37 @@ def main():
         check("...gone: no handler left within 8 s", handlers() == 0, handlers())
         check("...and /data still answers", '"seq":' in http("/data"), http("/data")[:120])
         check("...and /swap still answers", http("/swap?a=fl&b=fl").startswith("HTTP/1.0 200"), http("/swap?a=fl&b=fl")[:80])
+
+        # a ping from the client: a pong with its payload
+        s = ws_open()
+        read_for(s, 1.5)
+        s.sendall(client_frame(9, b"hi"))
+        pongs = [p for op, p in frames(b"x\r\n\r\n" + read_for(s, 2)) if op == 10]
+        check("a ping from the client: a pong with the same payload", pongs == [b"hi"], pongs)
+        s.close()
+        time.sleep(4)
+
+        # a Close from the client that keeps its TCP open, waiting for ours:
+        # answered and its handler gone at once, 30 of them leave tcpsvd free
+        socks = []
+        for _ in range(30):
+            socks.append(ws_open())
+        time.sleep(4)
+        opened = handlers()
+        for c in socks:
+            read_for(c, 0.05)
+            c.sendall(client_frame(8, b"\x03\xe8"))
+        time.sleep(3)
+        gone = handlers()
+        replies = [frames(b"x\r\n\r\n" + read_for(c, 0.3)) for c in socks]
+        closed = sum(1 for f in replies if any(op == 8 for op, p in f))
+        check("30 clients send Close and hold their TCP: 30 handlers before", opened == 30, opened)
+        check("...each gets our Close back", closed == 30, closed)
+        check("...no handler left within 3 s, the TCP still open", gone == 0, gone)
+        check("...and /data still answers", '"seq":' in http("/data"), http("/data")[:120])
+        for c in socks:
+            c.close()
+        time.sleep(1)
 
         # against polling: handlers started in 20 s
         log.flush()
