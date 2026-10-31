@@ -32,6 +32,10 @@ the loopback interface:
   GET /receiver?id=a1b2c3d4e5f6
                           select an experimental 70mai receiver instead of
                           individual sensors; /learn?clear=1 returns to THACO.
+  GET /ws (Upgrade: websocket)
+                          data.json pushed as a text frame whenever its seq
+                          changes, on one connection that stays open: no new
+                          <script> or request in Opera per sample (0.9.16).
 
 It runs once per connection under BusyBox tcpsvd, listening on 127.0.0.1 only:
 
@@ -47,13 +51,15 @@ tpmsd.lua reads. Plain Lua 5.1.
 
 local opt = { map = "/data_persist/tpms/map", cfg = "/data_persist/tpms/cfg", request = nil,
               data = "/tmp/tpms/data.json", log = "/tmp/tpms/hmi.log",
-              last = "/data_persist/tpms/last", sensors = "/data_persist/tpms/sensors" }
+              last = "/data_persist/tpms/last", sensors = "/data_persist/tpms/sensors",
+              disabled = "/data_persist/tpms/disabled", accept = nil }
 do
     local i = 1
     while arg and arg[i] do
         if (arg[i] == "--map" or arg[i] == "--cfg" or arg[i] == "--request"
             or arg[i] == "--data" or arg[i] == "--log" or arg[i] == "--last"
-            or arg[i] == "--sensors") and arg[i + 1] then
+            or arg[i] == "--sensors" or arg[i] == "--disabled" or arg[i] == "--accept")
+            and arg[i + 1] then
             opt[arg[i]:sub(3)] = arg[i + 1]
             i = i + 2
         else
@@ -290,6 +296,143 @@ local function handle_learn(query)
     return 200, line
 end
 
+-- ---- the data over a WebSocket (0.9.16)
+-- Every poll used to be a <script> or an XHR in Opera and a Lua start here.
+-- The overlay HUD on this car (30 Oct 2026) grew Opera by about 2 MB a
+-- minute with a <script> a second, until it died: a black screen with
+-- wireless CarPlay, a restart without. One connection that stays open
+-- creates nothing per sample. Taken from mzd-connect-overlay-hud 1.3.8
+-- (vmhud_prefs.lua), with its two review fixes: the ping, and the exit on a
+-- failed write.
+
+-- SHA-1 and base64 for the handshake, plain Lua 5.1: numbers are doubles,
+-- so 32-bit words, and bit operations a nibble at a time from tables.
+local B32 = 4294967296
+local NIB = {}
+for _, op in ipairs({ "and", "or", "xor" }) do
+    local t = {}
+    for a = 0, 15 do
+        for b = 0, 15 do
+            local r, p, x, y = 0, 1, a, b
+            for _ = 1, 4 do
+                local i, j = x % 2, y % 2
+                local v = (op == "and" and i * j) or (op == "or" and ((i + j > 0) and 1 or 0)) or ((i + j) % 2)
+                r = r + v * p; p = p * 2; x = (x - i) / 2; y = (y - j) / 2
+            end
+            t[a * 16 + b] = r
+        end
+    end
+    NIB[op] = t
+end
+local function bop(t, a, b)
+    local r, p = 0, 1
+    for _ = 1, 8 do
+        local i, j = a % 16, b % 16
+        r = r + t[i * 16 + j] * p
+        a = (a - i) / 16; b = (b - j) / 16; p = p * 16
+    end
+    return r
+end
+local function band(a, b) return bop(NIB["and"], a, b) end
+local function bor(a, b) return bop(NIB["or"], a, b) end
+local function bxor(a, b) return bop(NIB.xor, a, b) end
+local function bnot(a) return B32 - 1 - a end
+local function rol(a, n) local h = 2 ^ (32 - n); local hi = math.floor(a / h); return (a - hi * h) * 2 ^ n + hi end
+
+local function sha1(msg)
+    local h0, h1, h2, h3, h4 = 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0
+    local ml = #msg * 8
+    msg = msg .. "\128" .. string.rep("\0", (55 - #msg) % 64)
+    for i = 7, 0, -1 do msg = msg .. string.char(math.floor(ml / 2 ^ (8 * i)) % 256) end
+    for chunk = 1, #msg, 64 do
+        local w = {}
+        for i = 0, 15 do
+            local a, b, c, d = msg:byte(chunk + 4 * i, chunk + 4 * i + 3)
+            w[i] = ((a * 256 + b) * 256 + c) * 256 + d
+        end
+        for i = 16, 79 do w[i] = rol(bxor(bxor(w[i - 3], w[i - 8]), bxor(w[i - 14], w[i - 16])), 1) end
+        local a, b, c, d, e = h0, h1, h2, h3, h4
+        for i = 0, 79 do
+            local f, k
+            if i < 20 then f, k = bor(band(b, c), band(bnot(b), d)), 0x5A827999
+            elseif i < 40 then f, k = bxor(bxor(b, c), d), 0x6ED9EBA1
+            elseif i < 60 then f, k = bor(bor(band(b, c), band(b, d)), band(c, d)), 0x8F1BBCDC
+            else f, k = bxor(bxor(b, c), d), 0xCA62C1D6 end
+            local t = (rol(a, 5) + f + e + k + w[i]) % B32
+            e, d, c, b, a = d, c, rol(b, 30), a, t
+        end
+        h0, h1, h2, h3, h4 = (h0 + a) % B32, (h1 + b) % B32, (h2 + c) % B32, (h3 + d) % B32, (h4 + e) % B32
+    end
+    local out = {}
+    for _, h in ipairs({ h0, h1, h2, h3, h4 }) do
+        for i = 3, 0, -1 do out[#out + 1] = string.char(math.floor(h / 2 ^ (8 * i)) % 256) end
+    end
+    return table.concat(out)
+end
+
+local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local function base64(s)
+    local out = {}
+    for i = 1, #s, 3 do
+        local a, b, c = s:byte(i, i + 2)
+        local n = (a * 256 + (b or 0)) * 256 + (c or 0)
+        local q = {}
+        for j = 3, 0, -1 do local v = math.floor(n / 64 ^ j) % 64; q[#q + 1] = B64:sub(v + 1, v + 1) end
+        if not b then q[3], q[4] = "=", "=" elseif not c then q[4] = "=" end
+        out[#out + 1] = table.concat(q)
+    end
+    return table.concat(out)
+end
+
+local function ws_accept(key) return base64(sha1(key .. "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")) end
+
+-- one unmasked text frame, server to client
+local function ws_frame(s)
+    local n = #s
+    if n < 126 then return "\129" .. string.char(n) .. s end
+    if n < 65536 then return "\129\126" .. string.char(math.floor(n / 256), n % 256) .. s end
+    local h = { "\129\127" }
+    for i = 7, 0, -1 do h[#h + 1] = string.char(math.floor(n / 2 ^ (8 * i)) % 256) end
+    return table.concat(h) .. s
+end
+
+-- A frame whenever data.json's seq changes (tpmsd.lua moves it at least
+-- once a second while the bridge is up), checked every STEP s. When it
+-- stands still - the bridge is down - a ping every BEAT s anyway: a write is
+-- the only way a handler that reads nothing learns its client went (the
+-- write fails, or SIGPIPE ends us), and tcpsvd takes 30 connections at most.
+-- Ends at the disabled flag, and after LIFE s (the screen reconnects).
+local WS_LIFE, WS_STEP, WS_BEAT = 3600, 0.5, 3
+local function ws_serve(key)
+    io.write("HTTP/1.1 101 Switching Protocols\r\n", "Upgrade: websocket\r\n", "Connection: Upgrade\r\n",
+        "Sec-WebSocket-Accept: ", ws_accept(key), "\r\n\r\n")
+    if not io.flush() then return end
+    local ok, sock = pcall(require, "socket.core")
+    local sleep = ok and type(sock) == "table" and sock.sleep
+                  or function (s) os.execute("usleep " .. math.floor(s * 1e6) .. " 2>/dev/null || sleep 1") end
+    local last, t0, sent = nil, os.time(), os.time()
+    while os.time() - t0 < WS_LIFE do
+        local f = io.open(opt.disabled, "r")
+        if f then f:close(); break end
+        local d = read_data()
+        local seq = d and d:match('"seq"%s*:%s*(%d+)')
+        local out
+        if d and seq ~= last then
+            last = seq
+            out = ws_frame((d:gsub("%s+$", "")))
+        elseif os.time() - sent >= WS_BEAT then
+            out = "\137\0"                                  -- ping, no payload
+        end
+        if out then
+            if not io.write(out) or not io.flush() then return end   -- the client went
+            sent = os.time()
+        end
+        sleep(WS_STEP)
+    end
+    io.write("\136\0")                                      -- close
+    io.flush()
+end
+
 -- One request line -> status code, body and (optionally) its content type.
 local function handle(line)
     local path = line and line:match("^GET (%S+)")
@@ -353,18 +496,37 @@ local function handle(line)
     return 200, table.concat(m, " ")
 end
 
+if opt.accept then print(ws_accept(opt.accept)); os.exit(0) end   -- (test)
 local line = opt.request or io.read("*l")
 if line then line = line:gsub("\r$", "") end
 -- Read the headers up to the blank line before answering: closing the
 -- socket with unread request bytes makes the kernel send a reset, and the
--- browser may then drop our reply and report a failed save.
+-- browser may then drop our reply and report a failed save. /ws needs two
+-- of them.
+local hdr = {}
 if not opt.request and line then
     for _ = 1, 50 do
         local h = io.read("*l")
-        if not h or h:gsub("\r$", "") == "" then break end
+        if not h then break end
+        h = h:gsub("\r$", "")
+        if h == "" then break end
+        local k, v = h:match("^([%w%-]+):%s*(.-)%s*$")
+        if k then hdr[k:lower()] = v end
     end
 end
-local code, body, ctype = handle(line)
+local code, body, ctype
+if line and line:match("^GET /ws[%?% ]") then
+    -- Only 127.0.0.1 can reach us, so a key and the upgrade are all it takes
+    -- (no Origin or subprotocol check, as the overlay's).
+    local key = hdr["sec-websocket-key"]
+    if key and key:match("^[%w%+/=]+$") and (hdr.upgrade or ""):lower() == "websocket" then
+        ws_serve(key)
+        os.exit(0)
+    end
+    code, body = 400, "bad request"
+else
+    code, body, ctype = handle(line)
+end
 local reason = ({ [200] = "OK", [400] = "Bad Request", [500] = "Internal Server Error" })[code]
 io.write("HTTP/1.0 ", code, " ", reason, "\r\n",
     "Content-Type: ", ctype or "text/plain", "\r\n",

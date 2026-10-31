@@ -21,7 +21,9 @@ THACO box --BLE--> the car's own Bluetooth chip --(libtpms-v3 inside bds)-->
   pack is a RAM patch, and a power cycle undoes it. `tpms/v3/README.md` has the
   design and the rules every hook into bds must keep.
 - **`tpms/daemon/`**: `tpmsd.lua` decodes the frames into `data.json`, and
-  `tpms-cmd.lua` saves settings and tyre rotation (loopback port 8766). The
+  `tpms-cmd.lua` saves settings and tyre rotation (loopback port 8766), and
+  pushes `data.json` to the screen over one WebSocket (`GET /ws`); the
+  screen falls back to polling when the socket is closed or quiet. The
   frame format is in `tpms/PROTOCOL.md`. `tpms/decoder.py` is the reference
   decoder, and its output defines the `data.json` schema.
 - **`tpms/hmi/`**: the screen. It is ES5 for the car's Opera 12 and uses the
@@ -163,11 +165,14 @@ Two inputs are not in this repo:
 ```
 python tpms/decoder.py                                    # decoder self-test
 python tpms/daemon/test_tpmsd.py                          # tpmsd.lua under Lua 5.1 (pip install lupa)
+node tpms/hmi/test_feed_ws.js                             # the screen's feed: WebSocket, polls behind it
+node tpms/hmi/test_receivers.js
 python tpms/tools/test_bts_splice.py
 BUSYBOX=busybox.exe python tpms/tools/test-hci-probe.py   # busybox-w32
 # in WSL:
 BUSYBOX=none python3 tpms/install/test_install.py         # installer, fake CMU, failure injection
 BUSYBOX=none python3 tpms/install/test_wrapper.py         # the bds wrapper
+python3 tpms/daemon/test_ws_service.py                    # GET /ws on the car's tcpsvd + Lua (CMU rootfs, binfmt)
 python3 tpms/install/test_cmu_logs.py                     # shared Log menu/collector, fake CMU
 sh tpms/v3/run_tests.sh --arm                             # library unit + end-to-end, ARM build gate
 ASH="busybox sh" sh tpms/v3/dry_run.sh                    # as root: tpms-v3.sh against a fake CMU
