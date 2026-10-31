@@ -40,7 +40,7 @@
 
     // Equal to tpms/VERSION (build-kit.py refuses a kit where they differ);
     // shown in Settings > About and on the touch installer's dialog.
-    var TPMS_VERSION = "0.9.15";
+    var TPMS_VERSION = "0.9.16";
 
     // Set by the loader (tpms-loader.js) on the car; the defaults are the old
     // index.html layout.
@@ -2788,19 +2788,36 @@
         try { new Image().src = CMD + "log?m=" + encodeURIComponent(m) + "&_=" + new Date().getTime(); } catch (e) { /* no log */ }
     }
 
+    // One request at a time (poll's feed.busy), and never one that hangs: the
+    // overlay HUD's 1.3.7 had 17 XHRs open after 65 s on a service that did
+    // not answer, and a hung one here would stop the polls for good.
+    var XHR_MS = 3000;
     function viaXhr(url, done) {
-        var x = new XMLHttpRequest();
-        try { x.open("GET", url, true); } catch (e) { done(null, "open " + e); return; }
+        var x = new XMLHttpRequest(), over = false, timer;
+        function end(d, why) {
+            if (over) { return; }
+            over = true;
+            clearTimeout(timer);
+            done(d, why);
+        }
+        try { x.open("GET", url, true); } catch (e) { end(null, "open " + e); return; }
         x.onreadystatechange = function () {
             if (x.readyState !== 4) { return; }
             // file:// answers with status 0, http:// with 200.
             if ((x.status === 200 || x.status === 0) && x.responseText) {
-                try { done(JSON.parse(x.responseText), ""); } catch (e) { done(null, "json"); }
+                var d = null;
+                try { d = JSON.parse(x.responseText); } catch (e) { end(null, "json"); return; }
+                end(d, "");
             } else {
-                done(null, "status " + x.status);
+                end(null, "status " + x.status);
             }
         };
-        try { x.send(null); } catch (e) { done(null, "send " + e); }
+        timer = setTimeout(function () {
+            x.onreadystatechange = null;
+            try { x.abort(); } catch (e) { /* gone already */ }
+            end(null, "timeout");
+        }, XHR_MS);
+        try { x.send(null); } catch (e) { end(null, "send " + e); }
     }
 
     function viaScript(url, done) {
@@ -2809,7 +2826,9 @@
             if (over) { return; }
             over = true;
             clearTimeout(timer);
-            window.TPMS_FEED = null;
+            // a script given up on as slow can still run later: it must find
+            // a function, not null (a TypeError on the page)
+            window.TPMS_FEED = function () { /* late */ };
             if (s.parentNode) { s.parentNode.removeChild(s); }
             done(d, why);
         }
@@ -2819,6 +2838,62 @@
         timer = setTimeout(function () { end(null, "timeout"); }, POLL_MS - 200);
         s.src = url;
         (document.getElementsByTagName("head")[0] || document.body).appendChild(s);
+    }
+
+    // ------------------------------------------------------------ the WebSocket
+    // Every poll is a <script> (or an XHR) that Opera compiles and does not
+    // fully give back: the overlay HUD's <script> a second grew Opera by about
+    // 2 MB a minute on this car (30 Oct 2026) until it died. tpms-cmd.lua's
+    // GET /ws pushes data.json down one connection whenever its seq changes,
+    // so while that connection brings news nothing is polled at all. Not yet
+    // seen working in the car's Opera 12: the polls stay as they were, behind
+    // it, and the foot of Settings says which one is in use.
+    var WS_URL = CMD.replace(/^http/, "ws") + "ws";
+    var WS_QUIET_MS = 5000, WS_STUCK_MS = 10000, WS_RETRY_MS = 5000;
+    var ws = { s: null, at: 0, openedAt: 0, retryAt: 0, seen: false, drawn: 0 };
+    function wsUsable() { return typeof WebSocket !== "undefined" && window.TPMS_WS !== false; }
+    // open and bringing news: no poll
+    function wsLive(now) { return !!ws.s && ws.s.readyState === 1 && now - ws.at < WS_QUIET_MS; }
+    function wsDrop(why) {
+        var s = ws.s;
+        if (!s) { return; }
+        ws.s = null;
+        s.onopen = s.onclose = s.onerror = s.onmessage = null;
+        try { s.close(); } catch (e) { /* closed already */ }
+        ws.retryAt = new Date().getTime() + WS_RETRY_MS;
+        if (ws.seen) { hmiLog("feed ws closed" + (why ? " (" + why + ")" : "")); }
+    }
+    function wsOpen(now) {
+        var s;
+        try { s = new WebSocket(WS_URL); } catch (e) {
+            ws.retryAt = now + WS_RETRY_MS;
+            hmiLog("feed ws refused " + e);
+            return;
+        }
+        ws.s = s;
+        ws.openedAt = now;
+        s.onmessage = function (ev) {
+            if (ws.s !== s) { return; }
+            var d = null;
+            try { d = JSON.parse(ev.data); } catch (e) { return; }
+            var t = new Date().getTime();
+            ws.at = t;
+            if (!ws.seen) { ws.seen = true; hmiLog("feed ws ok"); }
+            var isNew = take(d);
+            state.feed = "ws";
+            // A frame a second while the box is linked, the same data most
+            // of the time: draw a change at once, the rest as often as a 2 s
+            // poll would have.
+            if (isNew && (feed.stable === 0 || t - ws.drawn >= POLL_MS)) { ws.drawn = t; render(); }
+        };
+        s.onclose = function () { if (ws.s === s) { wsDrop("closed"); } };
+        s.onerror = function () { if (ws.s === s) { wsDrop("error"); } };
+    }
+    function wsTick(now) {
+        if (!wsUsable()) { return; }
+        if (ws.s && ws.s.readyState === 0 && now - ws.openedAt > WS_STUCK_MS) { wsDrop("stuck connecting"); }
+        else if (ws.s && ws.s.readyState > 1) { wsDrop("closed"); }
+        if (!ws.s && now >= ws.retryAt) { wsOpen(now); }
     }
 
     // Nothing of ours on screen (the tyre screen, Settings, the home widget,
@@ -2832,6 +2907,11 @@
                !(CP !== "off" && CP_CTX[where()]);
     }
     function tick() {
+        var now = new Date().getTime();
+        wsTick(now);
+        // the WebSocket open and bringing news: nothing to poll. Open but
+        // quiet, closed or stuck: the polls below, until it brings news again.
+        if (wsLive(now)) { return; }
         // Four identical fresh samples allow nominal 4 s polls on visible
         // surfaces. Editing, visible alarms and recovery keep 2 s; the
         // existing fully hidden 6 s cadence is unchanged.
@@ -2842,6 +2922,22 @@
         poll();
     }
 
+    // One sample of data.json, from a poll or from the WebSocket: true if
+    // it is new (a seq we have not seen, or no seq at all: the simulator).
+    function take(d) {
+        var isNew = d && (typeof d.seq !== "number" || d.seq !== state.seq);
+        if (d && d.seq !== state.seq) { state.seq = d.seq; state.seqAt = new Date().getTime(); }
+        if (d && isNew && fresh(d)) {
+            var key = JSON.stringify([d.connected, d.map, d.tyres, d.limits, d.cfg, d.last]);
+            feed.stable = key === feed.key ? Math.min(3, feed.stable + 1) : 0;
+            feed.key = key;
+        } else { feed.stable = 0; feed.key = null; }
+        if (d) { state.data = d; state.fails = 0; adoptCfg(d.cfg); rotationRead(d); }
+        if (d && fresh(d)) { keepLive(d); }
+        else if (++state.fails >= 3) { state.data = { connected: false }; }
+        return isNew;
+    }
+
     function poll() {
         if (feed.busy) { return; }
         feed.busy = true;
@@ -2850,17 +2946,7 @@
         var now = new Date().getTime();
         var got = function (d, why) {
             feed.busy = false;
-            // new = a seq we have not seen (or no seq at all: the simulator)
-            var isNew = d && (typeof d.seq !== "number" || d.seq !== state.seq);
-            if (d && d.seq !== state.seq) { state.seq = d.seq; state.seqAt = new Date().getTime(); }
-            if (d && isNew && fresh(d)) {
-                var key = JSON.stringify([d.connected, d.map, d.tyres, d.limits, d.cfg, d.last]);
-                feed.stable = key === feed.key ? Math.min(3, feed.stable + 1) : 0;
-                feed.key = key;
-            } else { feed.stable = 0; feed.key = null; }
-            if (d) { state.data = d; state.fails = 0; adoptCfg(d.cfg); rotationRead(d); }
-            if (d && fresh(d)) { keepLive(d); }
-            else if (++state.fails >= 3) { state.data = { connected: false }; }
+            var isNew = take(d);
             if (isNew) {
                 feed.miss = 0;
                 if (!feed.ok[name]) { feed.ok[name] = true; hmiLog("feed " + name + " ok"); }
@@ -2909,7 +2995,10 @@
             hmiLog("js error " + msg + " " + String(url || "").split("/").pop() + ":" + line);
             return (typeof prevError === "function") ? prevError.apply(this, arguments) : false;
         };
-        poll();
+        // With a WebSocket to try, the first tick (POLL_MS on) polls only if
+        // it has brought nothing by then: a <script> at every start for
+        // data the socket brings a moment later is what this is to avoid.
+        if (wsUsable()) { wsTick(new Date().getTime()); } else { poll(); }
         setInterval(tick, POLL_MS);
         setTimeout(render, PREF_WAIT_MS + 50);   // no data by then: the defaults
         watch();
