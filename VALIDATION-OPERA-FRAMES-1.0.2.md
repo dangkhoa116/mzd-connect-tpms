@@ -1,0 +1,85 @@
+# TPMS 1.0.2: what changes all drive long, out of the HMI's page — 1 Nov 2026
+
+Branch multi-brand. From HANDOFF-opera-memory.md: Opera 12 keeps a little
+memory at every change to a page, the more the more fonts and sizes the page
+holds, and the HMI's page holds many. 1.0.2 moves out of it:
+
+- the home widget and the box over CarPlay, each into an iframe of its own,
+  just its size (the CarPlay one 10 px wider all round for the shadow); the
+  Move layer stays in the HMI's page, a press in the frame is placed by the
+  frame's position and the drag is heard in both pages;
+- the fallback polls' `<script>`s, into a hidden third frame (the WebSocket
+  feed creates no nodes and is unchanged).
+
+No frame to be had: everything in the page as before (`hmi.log`:
+`frame home|cp|feed on|off`). The frames carry `__vmhud.loaded`, so the
+overlay HUD before 1.3.12, which runs as User JS in every frame and does not
+look whether it is in one, does not build a second HUD inside them.
+
+**Not run on a car.** Memory figures are the car's Opera 12.10 under
+qemu-arm (`/home/linux/ohud-leak`, leak_run.py); the touch checks are the HMI
+simulator in Chromium.
+
+## Memory (Opera VmRSS, MB a minute)
+
+The page: Home screenshot, a stub framework on system/HomeScreen, 40 hidden
+font sizes (`fsz40`, standing in for the HMI's many). Data moves every second
+unless `frozen`. 0.9.16 = WebSocket, widgets in the page; 1.0.2 = this.
+Slope from minute 10 of 15–25 (minute 5 in brackets where it differs).
+
+**The leak harness's cfg is the owner's car: home widget off, CarPlay box
+off.** The handoff's figures (2.36 for "TPMS 0.9.15 + 40 sizes") were taken
+with both widgets off, so that growth came from the feed's `<script>`s, not
+the widgets. `homeon` turns the home widget on.
+
+| case (+40 sizes) | 0.9.15 | 0.9.16 | 1.0.2 frames, polls in page | 1.0.2 |
+|---|---|---|---|---|
+| widgets off (the car's cfg), WebSocket | 2.16 / 2.19 (polls) | 0.14 / 0.14 | 0.14 / 0.01 | 0.20 (0.15) |
+| home on, WebSocket | — | 0.38 / 0.32 | 0.004 / 0.005 | 0.005 (0.14) |
+| home on, data standing still | — | 0.003 / 0.003 | 0.003 / 0.003 | 0.002 |
+| home on, polls by `<script>` (`nows`) | — | 6.42 | 6.40 / 6.51 / 6.77 (6.47 with frames off) | 0.049 / 0.041 / 0.025 |
+| widgets off, polls by `<script>` | 2.16 / 2.19 | — | 2.07 | 0.011 / 0.011 |
+| TPMS alone, no extra sizes | — | — | — | 0.000 |
+| overlay 1.3.12 + TPMS, home on | — | 0.27 / 0.32 | 0.30 / 0.29 | 0.37 (0.32) |
+
+Read:
+- On the WebSocket, the widgets in the page were what still grew (0.3–0.4
+  with the home widget on); in frames ~0.
+- The `<script>` polls in the HMI's page are the big one: 6.4–6.8 MB a minute
+  at the 2 s cadence of a visible widget, 2.1 at the 6 s idle one, frames or
+  not. In their own frame, 0.01–0.05. This is the path the car falls back
+  to if its Opera cannot hold the WebSocket (not yet seen on the car).
+- Overlay 1.3.12 + TPMS stays ~0.3 with either TPMS: what is left there is
+  not TPMS's (overlay 1.3.12 alone was not measured in this run).
+
+Harness changes (leak_run.py, backup leak_run.py.bak-before-tpms-frames):
+web fonts into every frame, not only the overlay's; `/ws` for every TPMS but
+tpms15; parts `homeon`, `nows`, `noframe`, `ovl12` (vmhud12.js = overlay
+1.3.12; vmhud.js stays 1.3.11), `tprobe` (the widgets' state every 30 s:
+in the page or a frame, shown, text). `tprobe` confirmed the widget shown in
+its frame with live values in the car's Opera.
+
+## HMI simulator (Chromium), tpms/hmi/sim_check_frames.py
+
+35 checks: two frames, nothing of the widgets in the page; the home frame at
+16,66, 220 wide, as tall as the widget; tpms.css reaches the frame; a touch
+just right of / under the widget reaches the HMI, one on it is the frame's;
+a new reading and a low tyre drawn in the frame; its button opens the tyre
+screen; the CarPlay frame = box + 10 px, on top, a touch 12 px left of it
+reaches the HMI, red frame on an alarm, hidden off CarPlay; Move: a drag
+started in the frame carries box and frame, Done saves, a tap on the layer
+places it, let go outside the frame stops following, Cancel keeps the spot;
+the home switch hides/shows the frame; hmi.log names the frames; no data
+`<script>` in the HMI page; no page errors. "page": the simulator's own
+check_tpms_home and check_tpms_carplay with `TPMS_FRAME = false` (the in-page
+fallback) pass too. test_feed_ws.js: the `<script>` polls go into the frame,
+by the page's full address, the sample copied out.
+
+## Still to see on the car
+
+- Opera RSS over a drive with the home widget or the CarPlay box on.
+- The home widget, the CarPlay box over the phone's picture, Move by touch,
+  the button to the tyre screen.
+- `hmi.log`: `frame home on`, `frame cp on`, and `feed ws ok` (or
+  `frame feed on` if it falls back to polls).
+- The overlay HUD 1.3.10/1.3.11 alongside: no second HUD in TPMS's frames.

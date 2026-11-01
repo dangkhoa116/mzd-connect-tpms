@@ -393,6 +393,12 @@
 .tpmsHomeVal { text-align: right; font-size: 21px; white-space: nowrap; }
 .tpmsHomeVal small { font-size: 13px; color: #9a9a9a; }
 .tpmsHomeVal.tpmsBad { color: #e44; }
+/* In its own frame (tpms.js frameMk), which sits where the widget did and
+ * is just its size: the widget at the frame's corner, and a fade in only -
+ * the slide from the left would be cut off at the frame's edge. */
+.tpmsHome.tpmsInFrame { left: 0; top: 0; -o-animation-name: tpmsFadeIn; animation-name: tpmsFadeIn; }
+@-o-keyframes tpmsFadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes tpmsFadeIn { from { opacity: 0; } to { opacity: 1; } }
 .tpmsHome.tpmsOff .tpmsHomeVal { color: #777; }
 .tpmsHome.tpmsOff .tpmsHomeVal small { color: #666; }
 /* The car's own button language (see its Settings screen): a red gradient
@@ -448,6 +454,8 @@
 .tpmsCp.tpmsOff .tpmsCpVal { color: #777; }
 .tpmsCp.tpmsOff .tpmsCpVal small { color: #666; }
 .tpmsCp.tpmsCpMoving { border: 2px solid #c01818; }
+/* in its own frame, which moves instead: CP_PAD in, for the shadow */
+.tpmsCp.tpmsInFrame { left: 10px; top: 10px; }
 /* Settings > Move: the whole screen, dimmed, the hint and Done / Cancel */
 .tpmsCpEdit {
     position: absolute; left: 0; top: 0; width: 800px; height: 480px; z-index: 10010;

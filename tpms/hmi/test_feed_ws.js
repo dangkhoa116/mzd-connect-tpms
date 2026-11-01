@@ -91,6 +91,16 @@ function rig(opts) {
         renders: 0
     };
     ctx.render = () => { ctx.renders++; };
+    // the hidden frame the <script>s go into: its own document, head and window
+    const frameScripts = [], frameWin = {};
+    const frameHead = { appendChild(s) { s.parentNode = frameHead; frameScripts.push(s); }, removeChild(s) { s.parentNode = null; } };
+    ctx.absUrl = u => 'http://abs/' + u;
+    ctx.frameMk = opts.frames
+        ? () => ({ f: { contentWindow: frameWin },
+                   doc: { createElement() { return { parentNode: null }; }, getElementsByTagName() { return [frameHead]; } } })
+        : () => null;
+    ctx.frameScripts = frameScripts;
+    ctx.frameWin = frameWin;
     if (!opts.noWebSocket) { ctx.WebSocket = WebSocket; }
     if (opts.feeds) { ctx.TPMS_FEEDS = opts.feeds; }
     if (opts.wsOff) { ctx.TPMS_WS = false; }
@@ -236,6 +246,26 @@ function rig(opts) {
     if (y) { r.xhr.reply(y, { connected: true, seq: 101, tyres: { fl: { p: 1.5 } } }); }
     check('...and with the socket gone the polls are taken again',
           !!y && r.ctx.state.data.tyres.fl.p === 1.5, y ? r.ctx.state.data.tyres.fl.p : 'no poll');
+}
+
+// 9. the <script> polls in a frame of their own: none in the HMI's page
+{
+    const r = rig({ noWebSocket: true, frames: true });
+    r.start();
+    const fs = r.ctx.frameScripts;
+    check('script polls with a frame: the <script> goes into the frame', fs.length === 1 && r.scripts.length === 0,
+          [fs.length, r.scripts.length]);
+    check('...by the page\'s full address (the frame is about:blank)', /^http:\/\/abs\//.test(fs[0].src), fs[0].src);
+    check('...its callback on the frame\'s window, not the page\'s',
+          typeof r.ctx.frameWin.TPMS_FEED === 'function' && typeof r.ctx.TPMS_FEED !== 'function');
+    const d = r.sample();
+    d.tyres.fl.p = 1.7;
+    r.ctx.frameWin.TPMS_FEED(d);
+    check('...the sample is taken, as a copy of the frame\'s object',
+          r.ctx.state.data.tyres.fl.p === 1.7 && r.ctx.state.data !== d, r.ctx.state.data);
+    check('...and the <script> taken out of the frame', fs[0].parentNode === null);
+    for (let i = 0; i < 5; i++) { r.advance(2000); if (r.ctx.frameWin.TPMS_FEED) { r.ctx.frameWin.TPMS_FEED(r.sample()); } }
+    check('...every poll after it in the frame too', fs.length >= 5 && r.scripts.length === 0, [fs.length, r.scripts.length]);
 }
 
 console.log(failed ? 'FAILED ' + failed : 'all feed checks passed');

@@ -40,7 +40,7 @@
 
     // Equal to tpms/VERSION (build-kit.py refuses a kit where they differ);
     // shown in Settings > About and on the touch installer's dialog.
-    var TPMS_VERSION = "1.0.1";
+    var TPMS_VERSION = "1.0.2";
 
     // Set by the loader (tpms-loader.js) on the car; the defaults are the old
     // index.html layout.
@@ -521,8 +521,9 @@
     var el = {};
 
     // ------------------------------------------------------------ helpers
+    // made in the page it goes into (the HMI's, or one of our frames)
     function make(tag, cls, parent, html) {
-        var e = document.createElement(tag);
+        var e = (parent ? parent.ownerDocument : document).createElement(tag);
         if (cls) { e.className = cls; }
         if (html !== undefined) { e.innerHTML = html; }
         if (parent) { parent.appendChild(e); }
@@ -541,6 +542,73 @@
     }
     function putD(e, d) {
         if (e.style.display !== d) { e.style.display = d; }
+    }
+
+    // A page of our own for what changes all drive long: the home widget and
+    // the box over CarPlay (owner's handoff, 1 Nov 2026, as the overlay HUD's
+    // 1.3.12). Opera 12 keeps a little memory at every change to a page, the
+    // more the more fonts and sizes the page holds, and the HMI's page holds
+    // a great many. In the emulator (the car's Opera 12.10 under qemu, 40
+    // font sizes in the page, the home widget on, data over the WebSocket)
+    // the widget in the page grew Opera by 0.32-0.38 MB a minute, in its
+    // frame by 0.005 (VALIDATION-OPERA-FRAMES-1.0.2.md). Each frame is just
+    // its widget's size, anything wider would keep touches from the HMI.
+    // null: no frame to be had, the widget goes in the HMI's page as before.
+    var fr = { home: null, cp: null };
+    var HOME_X = 16, HOME_Y = 66, HOME_W = 220;     // .tpmsHome's place and width in tpms.css
+    function absUrl(u) { var a = document.createElement("a"); a.href = u; return a.href; }
+    function frameMk(name, z, bare) {
+        if (window.TPMS_FRAME === false) { return null; }      // the simulator's check of the page path
+        try { return frameTry(name, z, bare); } catch (e) {
+            hmiLog("frame " + name + " off (" + e + ")");
+            return null;
+        }
+    }
+    function frameTry(name, z, bare) {
+        var f = document.createElement("iframe"), d = null;
+        f.setAttribute("frameborder", "0");
+        f.setAttribute("scrolling", "no");
+        f.setAttribute("allowtransparency", "true");
+        f.style.cssText = "position:absolute;left:-2000px;top:0;width:1px;height:1px;border:0;margin:0;padding:0;" +
+                          "background:transparent;overflow:hidden;display:none;z-index:" + z;
+        // Opera runs User JavaScript in every page, frames too: the overlay
+        // HUD before 1.3.12 does not look whether it is in a frame, and
+        // would build a second HUD in ours. It stops where it finds itself
+        // loaded already.
+        var noOverlay = function () { try { f.contentWindow.__vmhud = { loaded: true, frame: "tpms" }; } catch (e) { /* none */ } };
+        document.body.appendChild(f);
+        noOverlay();
+        try {
+            d = f.contentWindow.document;
+            d.open();
+            d.write('<!DOCTYPE html><html><head><meta charset="utf-8">' +
+                    (bare ? "" : '<link rel="stylesheet" href="' + absUrl(BASE + "tpms.css") + '">') +
+                    "<style>html,body{margin:0;padding:0;border:0;background:transparent;overflow:hidden}</style>" +
+                    "</head><body></body></html>");
+            d.close();
+        } catch (e) { d = null; }
+        noOverlay();
+        if (!d || !d.body) {
+            if (f.parentNode) { f.parentNode.removeChild(f); }
+            hmiLog("frame " + name + " off");
+            return null;
+        }
+        hmiLog("frame " + name + " on");
+        return { f: f, doc: d, x: null, y: null, w: null, h: null };
+    }
+    // its place and size on the screen, written only when they change
+    function frameAt(m, x, y, w, h) {
+        var s = m.f.style;
+        if (x !== m.x) { m.x = x; s.left = x + "px"; }
+        if (y !== m.y) { m.y = y; s.top = y + "px"; }
+        if (w !== m.w) { m.w = w; s.width = w + "px"; }
+        if (h !== m.h) { m.h = h; s.height = h + "px"; }
+    }
+    // a touch in a frame: by the frame's place on the screen
+    function screenXY(e) {
+        var x = e.clientX, y = e.clientY, t = e.target, m = fr.cp;
+        if (m && t && (t.ownerDocument || t) === m.doc) { x += m.x; y += m.y; }
+        return { x: x, y: y };
     }
 
     function tap(node, fn) {
@@ -1044,7 +1112,10 @@
         tap(el.cpUndo, function () { placeEnd(false); });
         // Like the home widget, smaller: a title line with the unit, then
         // each tyre's short name, pressure and temperature where it sits.
-        el.cp = make("div", "tpmsCp", document.body);
+        // In its frame (above the Move layer), CP_PAD around it for the
+        // shadow; the layer stays in the HMI's page.
+        fr.cp = frameMk("cp", 10011);
+        el.cp = make("div", fr.cp ? "tpmsCp tpmsInFrame" : "tpmsCp", fr.cp ? fr.cp.doc.body : document.body);
         el.cpTitle = make("div", "tpmsCpTitle", el.cp);
         el.cpVal = {};
         el.cpPos = {};
@@ -1062,12 +1133,19 @@
             nodes[i].addEventListener("mouseup", placeUp, false);
             nodes[i].addEventListener("click", function (e) { if (state.placing) { e.stopPropagation(); } }, false);
         }
+        // pressed in the frame, the rest of the drag is heard there
+        if (fr.cp) {
+            fr.cp.doc.addEventListener("mousemove", placeMove, false);
+            fr.cp.doc.addEventListener("mouseup", placeUp, false);
+        }
 
         // Home-screen widget: the four pressures at a glance, top-left of the
         // wheel in the HMI's own card/button style; the button opens the
         // tyre screen. Compact 2x2 grid -- the corner left of the wheel ring
-        // is the only clear space on the home screen.
-        el.home = make("div", "tpmsHome", document.body);
+        // is the only clear space on the home screen. In its frame, which
+        // sits where the widget did (HOME_X, HOME_Y).
+        fr.home = frameMk("home", 10000);
+        el.home = make("div", fr.home ? "tpmsHome tpmsInFrame" : "tpmsHome", fr.home ? fr.home.doc.body : document.body);
         el.homeTitle = make("div", "tpmsHomeTitle", el.home, "TPMS");
         el.homeVal = {};
         el.homePos = {};
@@ -1257,7 +1335,7 @@
     // Where the finger is, the box follows: grabbed where it was touched, or
     // centred on a touch outside it.
     function placeAt(e, start) {
-        var x = e.clientX, y = e.clientY;
+        var p = screenXY(e), x = p.x, y = p.y;
         if (start) {
             var inside = x >= CPX && x < CPX + CP_W && y >= CPY && y < CPY + CP_H;
             drag = inside ? { dx: x - CPX, dy: y - CPY } : { dx: CP_W / 2, dy: CP_H / 2 };
@@ -1265,8 +1343,14 @@
         if (!drag) { return; }
         CPX = cpClampX(x - drag.dx);
         CPY = cpClampY(y - drag.dy);
-        el.cp.style.left = CPX + "px";
-        el.cp.style.top = CPY + "px";
+        cpPlace();
+    }
+    // the box where CPX/CPY say: its frame moved, or the box itself
+    var CP_PAD = 10;
+    function cpPlace() {
+        if (fr.cp) { frameAt(fr.cp, CPX - CP_PAD, CPY - CP_PAD, CP_W + 2 * CP_PAD, CP_H + 2 * CP_PAD); return; }
+        if (el.cp.style.left !== CPX + "px") { el.cp.style.left = CPX + "px"; }
+        if (el.cp.style.top !== CPY + "px") { el.cp.style.top = CPY + "px"; }
     }
     function placeDown(e) {
         if (!state.placing) { return; }
@@ -2569,7 +2653,8 @@
         // only while it is turned on in Settings.
         var onHome = homeWanted();
         if (onHome || homeShown) {
-            putC(el.home, "tpmsHome" + (onHome ? " tpmsShow" : "") + ((onHome && !ok) ? " tpmsOff" : ""));
+            putC(el.home, "tpmsHome" + (fr.home ? " tpmsInFrame" : "") + (onHome ? " tpmsShow" : "") + ((onHome && !ok) ? " tpmsOff" : ""));
+            if (fr.home) { putD(fr.home.f, onHome ? "block" : "none"); }
         }
         homeShown = onHome;
         if (onHome) {
@@ -2587,6 +2672,8 @@
                                            "<small>" + tmp + "°</small>");
                 putC(el.homeVal[mk], "tpmsHomeVal" + ((ok && problem(mt, limits)) ? " tpmsBad" : "") + (tyreLive(ok, mt) ? "" : " tpmsOff"));
             }
+            // the frame as tall as the widget drew (its width is the CSS's)
+            if (fr.home) { frameAt(fr.home, HOME_X, HOME_Y, HOME_W, el.home.offsetHeight || 1); }
         }
         renderCp(ok, d, last, limits, probs);
         umpRender();
@@ -2616,8 +2703,7 @@
         }
         var anyBad = false;
         if (on) {
-            if (el.cp.style.left !== CPX + "px") { el.cp.style.left = CPX + "px"; }
-            if (el.cp.style.top !== CPY + "px") { el.cp.style.top = CPY + "px"; }
+            cpPlace();
             var pos = HOME_POS[LANG] || HOME_POS.en;
             putH(el.cpTitle, "TPMS<span>" + ((!ok && last) ? when(last.t) : UNIT) + "</span>");
             for (var i = 0; i < TYRES.length; i++) {
@@ -2631,8 +2717,9 @@
                 putC(el.cpCell[k], "tpmsCpCell tpmsCpCell_" + k + (bad ? " tpmsBad" : "") + (tyreLive(ok, t) ? "" : " tpmsOff"));
             }
         }
-        putC(el.cp, "tpmsCp" + (on ? " tpmsShow" : "") + ((on && !ok) ? " tpmsOff" : "") +
+        putC(el.cp, "tpmsCp" + (fr.cp ? " tpmsInFrame" : "") + (on ? " tpmsShow" : "") + ((on && !ok) ? " tpmsOff" : "") +
                           (anyBad ? " tpmsCpAlarm" : "") + (state.placing ? " tpmsCpMoving" : ""));
+        if (fr.cp) { putD(fr.cp.f, on ? "block" : "none"); }
     }
 
     // A short flash on a pressure that changed while the screen is open.
@@ -2830,24 +2917,33 @@
         try { x.send(null); } catch (e) { end(null, "send " + e); }
     }
 
+    // The <script>s come and go in a hidden frame of their own, not in the
+    // HMI's page: there, with the HMI's many fonts and sizes, one every 2 s
+    // grew the car's Opera by 6.4-6.8 MB a minute in the emulator, in the
+    // frame by 0.05 or less. The sample is copied out of the frame's own
+    // objects. No frame: the HMI's page.
+    var feedFr = null;
     function viaScript(url, done) {
-        var s = document.createElement("script"), over = false, timer;
+        if (feedFr === null) { feedFr = frameMk("feed", 0, true) || false; }
+        var doc = feedFr ? feedFr.doc : document, win = feedFr ? feedFr.f.contentWindow : window;
+        var s = doc.createElement("script"), over = false, timer;
         function end(d, why) {
             if (over) { return; }
             over = true;
             clearTimeout(timer);
             // a script given up on as slow can still run later: it must find
             // a function, not null (a TypeError on the page)
-            window.TPMS_FEED = function () { /* late */ };
+            win.TPMS_FEED = function () { /* late */ };
             if (s.parentNode) { s.parentNode.removeChild(s); }
+            if (d && feedFr) { try { d = JSON.parse(JSON.stringify(d)); } catch (e) { d = null; why = "copy " + e; } }
             done(d, why);
         }
-        window.TPMS_FEED = function (d) { end(d, ""); };
+        win.TPMS_FEED = function (d) { end(d, ""); };
         s.onerror = function () { end(null, "error"); };
         s.onload = function () { setTimeout(function () { end(null, "no call"); }, 0); };
         timer = setTimeout(function () { end(null, "timeout"); }, POLL_MS - 200);
-        s.src = url;
-        (document.getElementsByTagName("head")[0] || document.body).appendChild(s);
+        s.src = feedFr ? absUrl(url) : url;      // the frame is about:blank: by the page's address
+        (doc.getElementsByTagName("head")[0] || doc.body).appendChild(s);
     }
 
     // ------------------------------------------------------------ the WebSocket
