@@ -23,7 +23,8 @@ THACO box --BLE--> the car's own Bluetooth chip --(libtpms-v3 inside bds)-->
 - **`tpms/daemon/`**: `tpmsd.lua` decodes the frames into `data.json`, and
   `tpms-cmd.lua` saves settings and tyre rotation (loopback port 8766), and
   pushes `data.json` to the screen over one WebSocket (`GET /ws`); the
-  screen falls back to polling when the socket is closed or quiet. The
+  screen falls back to XHR polls when the socket is closed or quiet (no
+  `<script>` polls since 1.0.3: they grew the car's browser). The
   frame format is in `tpms/PROTOCOL.md`. `tpms/decoder.py` is the reference
   decoder, and its output defines the `data.json` schema.
 - **`tpms/hmi/`**: the screen. It is ES5 for the car's Opera 12 and uses the

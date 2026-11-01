@@ -240,10 +240,11 @@ def run_frames(page, errors):
     go(page, "system", "HomeScreen", 2500)
     check("home switched on again: frame back", (frames(page).get("home") or {}).get("shown"), frames(page).get("home"))
     check("hmi.log: frames made", any(l.startswith("frame home on") for l in hmilog()) and any(l.startswith("frame cp on") for l in hmilog()), hmilog()[-10:])
-    # no WebSocket here: the polls' <script>s, in a hidden frame of their own
-    check("hmi.log: the polls' frame made", any(l.startswith("frame feed on") for l in hmilog()), hmilog()[-10:])
-    check("no data <script> in the HMI page", page.evaluate(
-        "() => !Array.from(document.scripts).some(s => /data\\.js/.test(s.src))"))
+    # no WebSocket here: the polls, by XHR (no <script> polls since 1.0.3)
+    check("hmi.log: polled by XHR", any(l.startswith("feed xhr-http ok") for l in hmilog()), hmilog()[-10:])
+    check("no data <script> anywhere", page.evaluate(
+        "() => !Array.from(document.scripts).some(s => /data\\.js/.test(s.src)) && "
+        "Array.from(document.querySelectorAll('iframe')).length === 2"))
 
 
 def hmilog():

@@ -20,6 +20,7 @@ the loopback interface:
   GET /data               the daemon's data.json, for tpms.js when the car's
   GET /data.js            Opera will not read it over file:// (12 Oct 2026);
                           the second wrapped as TPMS_FEED({...}); for a <script>
+                          (tpms.js before 1.0.3; kept for a screen not yet updated)
   GET /last?t=UNIX&fl=2.4,30&fr=..&rl=..&rr=..
                           the last values the screen saw and when (the screen
                           has the real time), so the next start can show them

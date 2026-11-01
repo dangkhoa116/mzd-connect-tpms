@@ -83,3 +83,28 @@ by the page's full address, the sample copied out.
 - `hmi.log`: `frame home on`, `frame cp on`, and `feed ws ok` (or
   `frame feed on` if it falls back to polls).
 - The overlay HUD 1.3.10/1.3.11 alongside: no second HUD in TPMS's frames.
+
+## 1.0.3: no `<script>` polls at all
+
+The owner: the overlay HUD's WebSocket from this same HMI page works on the
+car, so the WebSocket is what the screen relies on. The `<script>` feeds
+(script-http, script-file) and their hidden frame are gone; behind the
+socket the polls are XHR only (xhr-http, then xhr-file). An XHR creates no
+node in any page. tpms-cmd.lua still answers /data.js for a screen not yet
+updated.
+
+Same harness, 15 min, slope from minute 10:
+
+| 1.0.3, +40 sizes | MB a minute | poll requests |
+|---|---|---|
+| widgets off (the car's cfg), WebSocket | 0.005 | 18 |
+| home on, WebSocket | 0.005 | 18 |
+| home on, polls only (`nows`, XHR every 2 s) | 0.005 | 454 |
+| widgets off, polls only (XHR every 6 s) | 0.004 | 162 |
+
+`tprobe`: the home widget shown in its frame with live values on XHR polls.
+xhr-http itself is not yet confirmed on the car (xhr-file never worked
+there, 12 Oct 2026); it only runs while the WebSocket is closed or quiet.
+test_feed_ws.js: no `<script>` with no WebSocket, nor through 20 drops of
+the socket. sim_check_frames.py: polled by XHR, no data `<script>`, two
+frames only; the page-path checks pass.

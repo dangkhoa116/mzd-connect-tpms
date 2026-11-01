@@ -40,7 +40,7 @@
 
     // Equal to tpms/VERSION (build-kit.py refuses a kit where they differ);
     // shown in Settings > About and on the touch installer's dialog.
-    var TPMS_VERSION = "1.0.2";
+    var TPMS_VERSION = "1.0.3";
 
     // Set by the loader (tpms-loader.js) on the car; the defaults are the old
     // index.html layout.
@@ -557,14 +557,14 @@
     var fr = { home: null, cp: null };
     var HOME_X = 16, HOME_Y = 66, HOME_W = 220;     // .tpmsHome's place and width in tpms.css
     function absUrl(u) { var a = document.createElement("a"); a.href = u; return a.href; }
-    function frameMk(name, z, bare) {
+    function frameMk(name, z) {
         if (window.TPMS_FRAME === false) { return null; }      // the simulator's check of the page path
-        try { return frameTry(name, z, bare); } catch (e) {
+        try { return frameTry(name, z); } catch (e) {
             hmiLog("frame " + name + " off (" + e + ")");
             return null;
         }
     }
-    function frameTry(name, z, bare) {
+    function frameTry(name, z) {
         var f = document.createElement("iframe"), d = null;
         f.setAttribute("frameborder", "0");
         f.setAttribute("scrolling", "no");
@@ -582,7 +582,7 @@
             d = f.contentWindow.document;
             d.open();
             d.write('<!DOCTYPE html><html><head><meta charset="utf-8">' +
-                    (bare ? "" : '<link rel="stylesheet" href="' + absUrl(BASE + "tpms.css") + '">') +
+                    '<link rel="stylesheet" href="' + absUrl(BASE + "tpms.css") + '">' +
                     "<style>html,body{margin:0;padding:0;border:0;background:transparent;overflow:hidden}</style>" +
                     "</head><body></body></html>");
             d.close();
@@ -2851,25 +2851,18 @@
     }
 
     // ------------------------------------------------------------ data
-    // Four ways to read the daemon's output. On the car (12 Oct 2026) the
-    // first one never worked: data.json was fresh (seq 5661) and the screen
-    // still said "No connection" - the simulator serves it over HTTP, the car
-    // over file://, where Opera either refuses the XHR or takes "?_=" as part
-    // of the file name. So a feed that brings nothing new three polls running
-    // hands over to the next, round and round; the one that works is kept.
-    //   xhr-file    XHR of data.json, no query string
-    //   script-file a <script> of data.js (the daemon writes it beside the
-    //               JSON: TPMS_FEED({...});) - Opera loads scripts from file://
-    //               anywhere, which is how this add-on itself gets in
-    //   script-http the same from tpms-cmd.lua, GET /data.js (tcpsvd, 8766)
+    // The WebSocket (below) brings the data. Polls only while it is closed,
+    // stuck or quiet, by XHR: a feed that brings nothing new three polls
+    // running hands over to the next, round and round.
     //   xhr-http    data.json from tpms-cmd.lua, GET /data (CORS)
+    //   xhr-file    XHR of data.json over file://, no query string (never
+    //               worked on the car, 12 Oct 2026; the simulator's)
+    // No <script> polls since 1.0.3: each one grew the car's Opera (6.4-6.8
+    // MB a minute in the HMI's page, emulator), and the overlay HUD's
+    // WebSocket from this same page works on the car (owner, 1 Nov 2026).
     // Which one is in use goes to tpms-cmd.lua's /log (an image request, no
     // CORS needed) and shows at the foot of the Settings panel.
-    // script-http goes first: it is the one the car uses (owner, 16 Oct
-    // 2026), and each feed that fails first costs three polls (6 s) of an
-    // empty screen after every start.
-    var DATA_JS = DATA.replace(/\.json$/, ".js");
-    var FEEDS = window.TPMS_FEEDS || ["script-http", "xhr-http", "xhr-file", "script-file"];
+    var FEEDS = window.TPMS_FEEDS || ["xhr-http", "xhr-file"];
     var feed = { i: 0, miss: 0, busy: false, ok: {}, said: {}, stable: 0, key: null };
 
     function hmiLog(m) {
@@ -2917,43 +2910,14 @@
         try { x.send(null); } catch (e) { end(null, "send " + e); }
     }
 
-    // The <script>s come and go in a hidden frame of their own, not in the
-    // HMI's page: there, with the HMI's many fonts and sizes, one every 2 s
-    // grew the car's Opera by 6.4-6.8 MB a minute in the emulator, in the
-    // frame by 0.05 or less. The sample is copied out of the frame's own
-    // objects. No frame: the HMI's page.
-    var feedFr = null;
-    function viaScript(url, done) {
-        if (feedFr === null) { feedFr = frameMk("feed", 0, true) || false; }
-        var doc = feedFr ? feedFr.doc : document, win = feedFr ? feedFr.f.contentWindow : window;
-        var s = doc.createElement("script"), over = false, timer;
-        function end(d, why) {
-            if (over) { return; }
-            over = true;
-            clearTimeout(timer);
-            // a script given up on as slow can still run later: it must find
-            // a function, not null (a TypeError on the page)
-            win.TPMS_FEED = function () { /* late */ };
-            if (s.parentNode) { s.parentNode.removeChild(s); }
-            if (d && feedFr) { try { d = JSON.parse(JSON.stringify(d)); } catch (e) { d = null; why = "copy " + e; } }
-            done(d, why);
-        }
-        win.TPMS_FEED = function (d) { end(d, ""); };
-        s.onerror = function () { end(null, "error"); };
-        s.onload = function () { setTimeout(function () { end(null, "no call"); }, 0); };
-        timer = setTimeout(function () { end(null, "timeout"); }, POLL_MS - 200);
-        s.src = feedFr ? absUrl(url) : url;      // the frame is about:blank: by the page's address
-        (doc.getElementsByTagName("head")[0] || doc.body).appendChild(s);
-    }
-
     // ------------------------------------------------------------ the WebSocket
     // Every poll is a <script> (or an XHR) that Opera compiles and does not
     // fully give back: the overlay HUD's <script> a second grew Opera by about
     // 2 MB a minute on this car (30 Oct 2026) until it died. tpms-cmd.lua's
     // GET /ws pushes data.json down one connection whenever its seq changes,
-    // so while that connection brings news nothing is polled at all. Not yet
-    // seen working in the car's Opera 12: the polls stay as they were, behind
-    // it, and the foot of Settings says which one is in use.
+    // so while that connection brings news nothing is polled at all. The
+    // overlay HUD's WebSocket from this page works on the car; the XHR
+    // polls stay behind it, and the foot of Settings says which is in use.
     var WS_URL = CMD.replace(/^http/, "ws") + "ws";
     var WS_QUIET_MS = 5000, WS_STUCK_MS = 10000, WS_RETRY_MS = 5000;
     var ws = { s: null, at: 0, n: 0, openedAt: 0, retryAt: 0, seen: false, drawn: 0 };
@@ -3070,8 +3034,6 @@
             render();
         };
         if (name === "xhr-file") { viaXhr(DATA, got); }
-        else if (name === "script-file") { viaScript(DATA_JS, got); }
-        else if (name === "script-http") { viaScript(CMD + "data.js?_=" + now, got); }
         else { viaXhr(CMD + "data?_=" + now, got); }
     }
 
@@ -3107,8 +3069,8 @@
             return (typeof prevError === "function") ? prevError.apply(this, arguments) : false;
         };
         // With a WebSocket to try, the first tick (POLL_MS on) polls only if
-        // it has brought nothing by then: a <script> at every start for
-        // data the socket brings a moment later is what this is to avoid.
+        // it has brought nothing by then: a poll at every start for data
+        // the socket brings a moment later is what this is to avoid.
         if (wsUsable()) { wsTick(new Date().getTime()); } else { poll(); }
         setInterval(tick, POLL_MS);
         setTimeout(render, PREF_WAIT_MS + 50);   // no data by then: the defaults

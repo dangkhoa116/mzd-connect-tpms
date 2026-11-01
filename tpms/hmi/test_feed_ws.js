@@ -91,16 +91,6 @@ function rig(opts) {
         renders: 0
     };
     ctx.render = () => { ctx.renders++; };
-    // the hidden frame the <script>s go into: its own document, head and window
-    const frameScripts = [], frameWin = {};
-    const frameHead = { appendChild(s) { s.parentNode = frameHead; frameScripts.push(s); }, removeChild(s) { s.parentNode = null; } };
-    ctx.absUrl = u => 'http://abs/' + u;
-    ctx.frameMk = opts.frames
-        ? () => ({ f: { contentWindow: frameWin },
-                   doc: { createElement() { return { parentNode: null }; }, getElementsByTagName() { return [frameHead]; } } })
-        : () => null;
-    ctx.frameScripts = frameScripts;
-    ctx.frameWin = frameWin;
     if (!opts.noWebSocket) { ctx.WebSocket = WebSocket; }
     if (opts.feeds) { ctx.TPMS_FEEDS = opts.feeds; }
     if (opts.wsOff) { ctx.TPMS_WS = false; }
@@ -114,7 +104,14 @@ function rig(opts) {
         addTimer(api.tick, 2000, 2000);
     }
     const dataReqs = () => xhrs.filter(x => /data/.test(x.url)).length + scripts.length;
-    return { clock, advance, ctx, api, start, sockets, ws, xhrs, xhr, scripts, log, dataReqs, sample };
+    // time going by with every data XHR answered as it goes out
+    function served(ms) {
+        for (let t = 0; t < ms; t += 100) {
+            advance(100);
+            xhrs.forEach(x => { if (/data/.test(x.url) && x.sent && !x.aborted && x.readyState !== 4) { xhr.reply(x); } });
+        }
+    }
+    return { clock, advance, served, ctx, api, start, sockets, ws, xhrs, xhr, scripts, log, dataReqs, sample };
 }
 
 // 1. the socket brings news: nothing is polled, no <script> in ten minutes
@@ -167,7 +164,7 @@ function rig(opts) {
     check('quiet for more than 5 s: polled again', r.dataReqs() - n0 >= 2, r.dataReqs() - n0);
     check('...the socket kept', r.sockets.length === 1 && r.sockets[0].readyState === 1);
     // answer the poll in flight, if any, then speak again
-    r.scripts.forEach(s => { if (s.parentNode && r.ctx.TPMS_FEED) { r.ctx.TPMS_FEED(r.sample()); } });
+    r.served(100);
     const n1 = r.dataReqs();
     for (let i = 0; i < 20; i++) { r.ws.send(r.sockets[0]); r.advance(1000); }
     check('...it speaks again: the polls stop', r.dataReqs() - n1 <= 1, r.dataReqs() - n1);
@@ -177,7 +174,7 @@ function rig(opts) {
 {
     const r = rig();
     r.start();
-    r.advance(9000);
+    r.served(9000);
     check('connecting, not yet 10 s: kept', r.sockets.length === 1 && !r.sockets[0].closed);
     check('...while the polls bring the data', r.dataReqs() >= 3, r.dataReqs());
     r.advance(4000);
@@ -189,7 +186,7 @@ function rig(opts) {
 
 // 5. an XHR that never answers: one at a time, aborted after 3 s, then the next feed
 {
-    const r = rig({ wsOff: true, feeds: ['xhr-http', 'script-http'] });
+    const r = rig({ wsOff: true });
     r.start();
     let most = 0;
     for (let i = 0; i < 300; i++) { r.advance(100); most = Math.max(most, r.xhr.open()); }
@@ -197,33 +194,39 @@ function rig(opts) {
     check('a hung XHR: never more than one open', most === 1, most);
     check('...each aborted after 3 s, its handler taken off first',
           xs.length >= 3 && xs.slice(0, -1).every(x => x.aborted && x.onreadystatechange === null), xs.map(x => [x.aborted, !!x.onreadystatechange]));
-    check('...three misses: over to the next feed', r.scripts.length >= 1, r.scripts.length);
+    check('...three misses: over to the next feed (xhr-file)', r.xhrs.some(x => x.url === r.ctx.DATA), r.xhrs.map(x => x.url));
     check('...and /log says why', r.log.some(l => /feed xhr-http gave nothing \(timeout\)/.test(l)), r.log);
 }
 
-// 6. no WebSocket in this browser: as 0.9.15 (script-http, a poll at start)
+// 6. no WebSocket in this browser: polled by XHR at once, every 2 s after, never a <script>
 {
     const r = rig({ noWebSocket: true });
     r.start();
-    check('no WebSocket: polled at once, by <script>', r.scripts.length === 1 && /data\.js/.test(r.scripts[0].src), r.scripts.map(s => s.src));
-    r.ctx.TPMS_FEED(r.sample());
-    for (let i = 0; i < 5; i++) { r.advance(2000); if (r.ctx.TPMS_FEED) { r.ctx.TPMS_FEED(r.sample()); } }
-    check('...every 2 s after', r.scripts.length >= 5, r.scripts.length);
-    check('...Settings says script-http', r.ctx.state.feed === 'script-http', r.ctx.state.feed);
+    const first = r.xhrs.filter(x => /data/.test(x.url));
+    check('no WebSocket: polled at once, by XHR from tpms-cmd.lua', first.length === 1 && /8766\/data\?_=/.test(first[0].url), first.map(x => x.url));
+    r.served(10000);
+    check('...every 2 s after', r.xhrs.filter(x => /data/.test(x.url)).length >= 5, r.xhrs.length);
+    check('...Settings says xhr-http', r.ctx.state.feed === 'xhr-http', r.ctx.state.feed);
+    check('...and not one <script>', r.scripts.length === 0, r.scripts.length);
     const t = rig({ wsThrows: true });
     let ok = true;
     try { t.start(); t.advance(5000); } catch (e) { ok = false; }
     check('a WebSocket that throws: the polls carry on', ok && t.dataReqs() >= 1, t.dataReqs());
 }
 
-// 7. a <script> given up on as slow runs later: no error on the page
+// 7. the socket coming and going all drive long: never a <script> either
 {
-    const r = rig({ noWebSocket: true });
-    r.start();
-    r.advance(2000);                                   // the first one timed out (1.8 s)
-    let ok = true;
-    try { r.ctx.TPMS_FEED(r.sample()); } catch (e) { ok = false; }
-    check('a late <script> finds a function, not null', ok && typeof r.ctx.TPMS_FEED === 'function');
+    const r = rig();
+    r.start(); r.advance(100);
+    for (let k = 0; k < 20; k++) {
+        const s = r.sockets[r.sockets.length - 1];
+        r.ws.open(s);
+        for (let i = 0; i < 20; i++) { r.ws.send(s); r.served(1000); }
+        r.ws.drop(s);
+        r.served(8000);
+    }
+    check('20 drops of the socket: polls by XHR between, no <script>', r.scripts.length === 0 && r.xhrs.length > 0,
+          [r.scripts.length, r.xhrs.length]);
 }
 
 // 8. a poll answered after the socket spoke: the socket's newer sample stays
@@ -246,26 +249,6 @@ function rig(opts) {
     if (y) { r.xhr.reply(y, { connected: true, seq: 101, tyres: { fl: { p: 1.5 } } }); }
     check('...and with the socket gone the polls are taken again',
           !!y && r.ctx.state.data.tyres.fl.p === 1.5, y ? r.ctx.state.data.tyres.fl.p : 'no poll');
-}
-
-// 9. the <script> polls in a frame of their own: none in the HMI's page
-{
-    const r = rig({ noWebSocket: true, frames: true });
-    r.start();
-    const fs = r.ctx.frameScripts;
-    check('script polls with a frame: the <script> goes into the frame', fs.length === 1 && r.scripts.length === 0,
-          [fs.length, r.scripts.length]);
-    check('...by the page\'s full address (the frame is about:blank)', /^http:\/\/abs\//.test(fs[0].src), fs[0].src);
-    check('...its callback on the frame\'s window, not the page\'s',
-          typeof r.ctx.frameWin.TPMS_FEED === 'function' && typeof r.ctx.TPMS_FEED !== 'function');
-    const d = r.sample();
-    d.tyres.fl.p = 1.7;
-    r.ctx.frameWin.TPMS_FEED(d);
-    check('...the sample is taken, as a copy of the frame\'s object',
-          r.ctx.state.data.tyres.fl.p === 1.7 && r.ctx.state.data !== d, r.ctx.state.data);
-    check('...and the <script> taken out of the frame', fs[0].parentNode === null);
-    for (let i = 0; i < 5; i++) { r.advance(2000); if (r.ctx.frameWin.TPMS_FEED) { r.ctx.frameWin.TPMS_FEED(r.sample()); } }
-    check('...every poll after it in the frame too', fs.length >= 5 && r.scripts.length === 0, [fs.length, r.scripts.length]);
 }
 
 console.log(failed ? 'FAILED ' + failed : 'all feed checks passed');
