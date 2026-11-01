@@ -40,7 +40,7 @@
 
     // Equal to tpms/VERSION (build-kit.py refuses a kit where they differ);
     // shown in Settings > About and on the touch installer's dialog.
-    var TPMS_VERSION = "1.0.3";
+    var TPMS_VERSION = "1.0.4";
 
     // Set by the loader (tpms-loader.js) on the car; the defaults are the old
     // index.html layout.
@@ -593,8 +593,56 @@
             hmiLog("frame " + name + " off");
             return null;
         }
+        keysHome(f, d);
         hmiLog("frame " + name + " on");
         return { f: f, doc: d, x: null, y: null, w: null, h: null };
+    }
+    // The commander knob comes as key events to the page that has the focus,
+    // and the HMI hears them on its own page only (Multicontroller.js). In the
+    // car's Opera a press in one of our frames gives the focus to that frame:
+    // the knob then did nothing until the screen was touched elsewhere (overlay
+    // HUD 1.3.13 on the car, its frame as ours). window.focus() and the
+    // frame's blur() do not take it back there; focusing an element of the
+    // HMI's page and letting it go does. A key that lands in the frame all
+    // the same is handed on to the HMI, as its own debug panel fakes one
+    // (simulation, which), once.
+    var focusHold = null;
+    function keysHome(f, d) {
+        function back() {
+            try {
+                if (document.activeElement !== f) { return; }
+                if (!focusHold) {
+                    focusHold = document.createElement("span");
+                    focusHold.setAttribute("tabindex", "-1");
+                    focusHold.style.cssText = "position:absolute;left:-50px;top:0;width:1px;height:1px;overflow:hidden";
+                    document.body.appendChild(focusHold);
+                }
+                focusHold.focus();
+                focusHold.blur();
+            } catch (e) { /* none */ }
+        }
+        function pass(e) {
+            try {
+                var k = document.createEvent("Events");
+                k.initEvent(e.type, true, true);
+                k.simulation = true;
+                k.which = e.which || e.keyCode;
+                k.keyCode = e.keyCode;
+                k.shiftKey = e.shiftKey;
+                document.dispatchEvent(k);
+            } catch (x) { /* none */ }
+            e.stopPropagation();
+            e.preventDefault();
+            back();
+        }
+        try { f.setAttribute("tabindex", "-1"); } catch (e0) { /* none */ }
+        try {
+            f.contentWindow.addEventListener("focus", function () { setTimeout(back, 0); }, false);
+            d.addEventListener("mousedown", function () { setTimeout(back, 0); }, true);
+            d.addEventListener("mouseup", function () { setTimeout(back, 0); }, true);
+            d.addEventListener("keydown", pass, true);
+            d.addEventListener("keyup", pass, true);
+        } catch (e1) { /* none */ }
     }
     // its place and size on the screen, written only when they change
     function frameAt(m, x, y, w, h) {

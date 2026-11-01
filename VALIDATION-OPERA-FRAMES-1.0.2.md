@@ -108,3 +108,34 @@ there, 12 Oct 2026); it only runs while the WebSocket is closed or quiet.
 test_feed_ws.js: no `<script>` with no WebSocket, nor through 20 drops of
 the socket. sim_check_frames.py: polled by XHR, no data `<script>`, two
 frames only; the page-path checks pass.
+
+## 1.0.4: the commander knob after a press in a frame
+
+From HANDOFF-knob-focus.md. In the car's Opera a press in an iframe gives
+the frame the focus; the knob's keys then go to the frame's page, and the
+HMI hears keys on its own page only (Multicontroller.js), so the knob did
+nothing until the screen was touched elsewhere (seen on the car with the
+overlay HUD 1.3.13, whose frame is built as ours). `keysHome()`, as the
+overlay's 1.3.14: the focus taken back by focusing a span of the HMI's
+page and letting it go (window.focus() and the frame's blur() do not, in
+the car's Opera), and a key that lands in the frame all the same handed on
+to the HMI's document once, with `simulation` and `which` as
+Multicontroller.js reads a faked key.
+
+Car's Opera 12.10 under qemu (leak_run.py part `tkeyprobe`: the home
+frame given the focus, then key 40 dispatched in the frame's document):
+
+| | 1.0.3 | 1.0.4 |
+|---|---|---|
+| before | BODY | BODY |
+| frame.contentWindow.focus() | IFRAME | IFRAME |
+| 0.5 s later | IFRAME | BODY |
+| key 40 in the frame, at the HMI | nothing | keydown:40, keyup:40, once |
+
+HMI simulator (Chromium), sim_check_frames.py `keys`, 13 checks: after the
+home widget's button opens the tyre screen the focus is the HMI's body and
+the knob reaches the HMI once; after a drag of the CarPlay box in its frame
+the same, and Back on the knob still leaves Move; focus given to the frame
+comes back; with focus() made a no-op (the focus stuck in the frame) each
+key is handed on once, and the next one brings the focus home. On 1.0.3, 7
+of them fail (the drag case passes in Chromium). Not run on a car.

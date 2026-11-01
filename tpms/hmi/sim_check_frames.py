@@ -7,7 +7,7 @@ tpms.css included. "page" then runs the simulator's own check_tpms_home and
 check_tpms_carplay with window.TPMS_FRAME = false: the in-page fallback.
 
     set TPMS_SIM=...\mzd-connect-tpms-research\sim
-    python tpms/hmi/sim_check_frames.py [frames|page|all]
+    python tpms/hmi/sim_check_frames.py [frames|keys|page|all]
 
 The simulator is Chromium: Opera 12 is the leak harness's job (VALIDATION-OPERA-FRAMES-1.0.2.md).
 """
@@ -247,6 +247,81 @@ def run_frames(page, errors):
         "Array.from(document.querySelectorAll('iframe')).length === 2"))
 
 
+# The knob after a press in one of our frames (1.0.4): its keys still reach
+# the HMI's page, once. Counted on the HMI's window before anything else
+# (tpms.js's keys() included), read as Multicontroller.js reads them.
+KEYS = """window.__keys = []; function __hk(e) { window.__keys.push(e.type + ':' + (e.simulation ? e.which : e.keyCode)); }
+window.addEventListener('keydown', __hk, true); window.addEventListener('keyup', __hk, true);"""
+
+
+def run_keys(page, errors):
+    keys = lambda: page.evaluate("window.__keys.splice(0)")
+    focus = lambda: page.evaluate("document.activeElement ? document.activeElement.tagName : null")
+    post("tpms", {"frame": ALL_OK})
+    go(page, "system", "HomeScreen", 3500)
+    keys()
+    page.keyboard.press("ArrowDown")
+    check("keys: the knob reaches the HMI on Home", keys() == ["keydown:40", "keyup:40"])
+    # the Home widget's button: the tyre screen, the knob straight after
+    btn = page.evaluate("""() => { for (const f of document.querySelectorAll('iframe')) {
+        const b = f.contentDocument && f.contentDocument.querySelector('.tpmsHomeBtn'); if (!b) continue;
+        const r = f.getBoundingClientRect(), q = b.getBoundingClientRect();
+        return {x: r.left + q.left + q.width / 2, y: r.top + q.top + q.height / 2}; } return null; }""")
+    page.mouse.move(btn["x"], btn["y"]); page.mouse.down(); page.mouse.up()
+    page.wait_for_timeout(1500)
+    check("keys: the widget's button opened the tyre screen", page.evaluate("() => !!document.querySelector('.tpmsView.tpmsShow')"))
+    check("keys: ...and the focus is the HMI's again, not the frame's", focus() == "BODY", focus())
+    keys()
+    page.keyboard.press("ArrowDown")
+    k = keys()
+    check("keys: ...the knob reaches the HMI, once", k == ["keydown:40", "keyup:40"], k)
+    page.keyboard.press("Backspace")
+    page.wait_for_timeout(1200)
+    # the CarPlay box moved by a drag in its frame, then the knob
+    open_app(page)
+    settings(page)
+    seg(page, "Always")
+    seg(page, "Move")
+    drag(page, 632 + 82, 70 + 48, 500, 200)
+    page.wait_for_timeout(200)
+    check("keys: after a drag in the CarPlay box's frame, the focus is the HMI's", focus() == "BODY", focus())
+    keys()
+    page.keyboard.press("ArrowDown")
+    k = keys()
+    check("keys: ...the knob reaches the HMI, once", k == ["keydown:40", "keyup:40"], k)
+    page.keyboard.press("Backspace")                   # leaves Move like Cancel
+    page.wait_for_timeout(700)
+    check("keys: ...and Back on the knob still leaves Move", not page.evaluate(
+        "() => getComputedStyle(document.querySelector('.tpmsCpEdit')).display !== 'none'"))
+    page.click(".tpmsPClose")
+    go(page, "system", "HomeScreen", 2500)
+    homefr = "Array.from(document.querySelectorAll('iframe')).find(f => f.contentDocument && f.contentDocument.querySelector('.tpmsHome'))"
+    # the focus given to the frame: straight back
+    page.evaluate("() => { %s.contentWindow.focus(); }" % homefr)
+    page.wait_for_timeout(100)
+    check("keys: focus given to the home frame comes back to the HMI's body", focus() == "BODY", focus())
+    keys()
+    page.keyboard.press("Enter")
+    k = keys()
+    check("keys: ...then the knob reaches the HMI, once", k == ["keydown:13", "keyup:13"], k)
+    # the focus kept in the frame (giving it back does nothing): its keys handed on
+    page.evaluate("() => { window.__realFocus = HTMLElement.prototype.focus; HTMLElement.prototype.focus = function () {}; %s.contentWindow.focus(); }" % homefr)
+    page.wait_for_timeout(100)
+    stuck = focus()
+    keys()
+    page.keyboard.press("ArrowUp")
+    k = keys()
+    check("keys: focus stuck in the frame: handed on to the HMI, once", stuck == "IFRAME" and k == ["keydown:38", "keyup:38"], [stuck, k])
+    page.evaluate("() => { HTMLElement.prototype.focus = window.__realFocus; }")
+    page.keyboard.press("ArrowDown")
+    page.wait_for_timeout(100)
+    k = keys()
+    check("keys: the next key in the frame handed on once and the focus back", k == ["keydown:40", "keyup:40"] and focus() == "BODY", [k, focus()])
+    page.keyboard.press("ArrowDown")
+    k = keys()
+    check("keys: then keys go to the HMI itself, once", k == ["keydown:40", "keyup:40"], k)
+
+
 def hmilog():
     try:
         return post("tpms", {"hmilog": True}).get("log", [])
@@ -280,6 +355,9 @@ def main():
         if what in ("frames", "all"):
             errs = session(p, "", run_frames)
             check("frames: no page errors", not errs, errs[:5])
+        if what in ("keys", "all"):
+            errs = session(p, "if (window.top === window) {" + KEYS + "}", run_keys)
+            check("keys: no page errors", not errs, errs[:5])
         if what in ("page", "all"):
             import check_tpms_carplay as cc
             import check_tpms_home as ch
