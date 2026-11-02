@@ -66,6 +66,7 @@ popup() {            # an info box, no cancel button; stays until tapped
 }
 
 log "=== TPMS touch installer ==="
+if [ -f "$HERE/BUILD-INFO.txt" ]; then cat "$HERE/BUILD-INFO.txt"; else log "BUILD-INFO.txt missing"; fi
 
 # Not up yet, or not a car we know: say nothing and change nothing.
 if [ ! -f "$BDS" ] || [ ! -f "$STAGE" ] || [ ! -x "$DIALOG" ]; then
@@ -73,13 +74,35 @@ if [ ! -f "$BDS" ] || [ ! -f "$STAGE" ] || [ ! -x "$DIALOG" ]; then
     exit 0
 fi
 
+# Check before even the read-only status helper: a damaged helper is untrusted.
+# Keep the old presence scan as log evidence; removal may still be possible.
 for f in tpms-install.sh tpms-rollback.sh tpms-precheck.sh tpms-v3.sh tpms-kit/tpms-bds-wrapper.sh tpms-kit/libtpms-v3.so tpms-kit/ble.bts; do
-    if [ ! -f "$HERE/$f" ]; then
-        log "missing on the stick: $f"
-        popup "USB thieu tep TPMS ($f).\nChep lai ca bo kit vao USB.\n\nThe USB is missing a TPMS file ($f).\nCopy the whole kit again."
-        exit 1
-    fi
+    [ -f "$HERE/$f" ] || log "missing on the stick: $f"
 done
+KIT_RC=1
+if [ -f "$HERE/tpms-kit-check.sh" ]; then
+    KIT_REPORT=$(sh "$HERE/tpms-kit-check.sh" "$HERE" 2>&1)
+    KIT_RC=$?
+else
+    KIT_REPORT="MISSING tpms-kit-check.sh
+UNLISTED tpms-rollback.sh - cannot verify removal script"
+fi
+# A truncated checker can exit 0 without finishing verification.
+if [ "$KIT_RC" = 0 ] && ! printf '%s\n' "$KIT_REPORT" | grep -Eq '^kit: [0-9]+ ok, 0 changed, 0 missing, 0 unlisted, 0 invalid$'; then
+    KIT_RC=1
+    KIT_REPORT="$KIT_REPORT
+ERROR tpms-kit-check.sh - incomplete verification report"
+fi
+printf '%s\n' "$KIT_REPORT"
+KIT_N=$(printf '%s\n' "$KIT_REPORT" | awk '/^(CHANGED|MISSING|UNLISTED|INVALID|ERROR) / {n++} END {print n+0}')
+[ "$KIT_N" != 0 ] || KIT_N=1
+KIT_EXAMPLE=$(printf '%s\n' "$KIT_REPORT" | awk '/^(CHANGED|MISSING|UNLISTED|INVALID|ERROR) / {print $2; exit}')
+[ -n "$KIT_EXAMPLE" ] || KIT_EXAMPLE=tpms-kit-check.sh
+kit_stop() {
+    log "result: 12"
+    popup "Bo cai TPMS tren USB bi sua hoac thieu file ($KIT_N tep).\nVi du: $KIT_EXAMPLE\nTai lai bo cai goc, giai nen vao USB sach.\nKhong co gi tren xe bi thay doi.\n\nThe TPMS kit on this USB was modified or is incomplete ($KIT_N files).\ne.g. $KIT_EXAMPLE\nDownload the original kit and unpack it to a clean USB.\nNothing on the car was changed."
+    exit 12
+}
 
 # Diagnostics are collected only by the shared launcher's Log button.
 
@@ -89,7 +112,8 @@ if grep -q "$WSIG" "$BDS" 2>/dev/null; then
     IV=`ver "$DIR/hmi/tpms.js"`
     ST="DA CAI / INSTALLED${IV:+ $IV}"
     [ -f "$DIR/bds-off" ] && ST="$ST\nDANG TAT / switched OFF: `head -n 1 "$DIR/bds-off" 2>/dev/null`"
-    TY=`sh "$HERE/tpms-v3.sh" 2>/dev/null | grep "tyres :" | head -n 1 | sed 's/^ *tyres : *//'`
+    TY=''
+    [ "$KIT_RC" = 0 ] && TY=`sh "$HERE/tpms-v3.sh" 2>/dev/null | grep "tyres :" | head -n 1 | sed 's/^ *tyres : *//'`
     [ -n "$TY" ] && ST="$ST\n$TY"
 elif grep -q "$TSIG" "$BDS" 2>/dev/null; then
     STATE=trial
@@ -98,6 +122,7 @@ else
     STATE=stock
     ST="CHUA CAI / not installed"
 fi
+[ "$KIT_RC" = 0 ] || ST="$ST\nBO CAI BI SUA / kit modified"
 log "status: $STATE"
 
 killall -q jci-dialog 2>/dev/null || true
@@ -111,6 +136,17 @@ case "$?" in
     *) log "cancelled"; exit 0 ;;
 esac
 log "action: $action"
+if [ "$KIT_RC" != 0 ]; then
+    [ "$action" != install ] || kit_stop
+    # A healthy rollback can rescue an otherwise damaged kit. Without a
+    # usable manifest/checker we cannot establish that it is healthy.
+    if ! printf '%s\n' "$KIT_REPORT" | grep -Eq '^kit: [0-9]+ ok, [0-9]+ changed, [0-9]+ missing, [0-9]+ unlisted, [0-9]+ invalid$'; then
+        kit_stop
+    fi
+    if printf '%s\n' "$KIT_REPORT" | grep -Eq '^(CHANGED|MISSING|UNLISTED) tpms-rollback[.]sh($| )|^(INVALID|ERROR) '; then
+        kit_stop
+    fi
+fi
 
 # The watchdog, off for the few seconds of writing, as the CarPlay kit does.
 wd=0

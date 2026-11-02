@@ -167,7 +167,51 @@ Two inputs are not in this repo:
   it contains Mazda's script verbatim. Set `TPMS_BLE_BTS` to it, or leave it
   in `~/Downloads/bts-keep/`.
 - **The TouchTune trigger files** (GPL-3.0, Miatafy), for the touch install.
-  Set `TPMS_TOUCHTUNE` to the folder that holds them.
+  Set `TPMS_TOUCHTUNE` to the complete folder: the `.up` trigger,
+  `jci-autoupdate`, `LAUNCHER.NAME`, `TOUCHTUNE.ID`, `LICENSE`, `NOTICE`,
+  `SOURCE.txt`, `js/`, `css/`, `mp3/`, `go.sh`, `dev.html`, `mp3title.txt`.
+
+The builder now requires both inputs and refuses missing inputs before writing.
+It includes the root library/BTS copies, `CREDITS.txt`, `VERSION` and
+`BUILD-INFO.txt` (version, branch, commit), then writes `SHA256SUMS.txt` last.
+The manifest covers all shipped files except itself and the command-like `.up`
+filename, with sorted relative paths and LF endings. On a USB shared with other
+kits it covers only files this builder ships/keeps, excluding unrelated files,
+existing diagnostic logs and backups. Use a clean output folder for release zips.
+
+### USB kit integrity
+
+Before installing or switching off an armed trial, the touch installer checks
+SHA-256 for every manifest entry, plus a required file list compiled into
+`tpms-kit-check.sh`. It reports `CHANGED`, `MISSING` and `UNLISTED` paths in
+`tpms-touch.log`; a damaged kit shows **BO CAI BI SUA / kit modified**, then
+returns **12** with a bilingual popup naming an affected file. No car files,
+watchdog setting or trial are changed on this refusal. Download the original
+kit and unpack it to a clean USB. This also catches incomplete copies,
+truncation and Windows CRLF conversion.
+
+**GO BO** can still remove TPMS if its own `tpms-rollback.sh` verifies clean.
+An altered, missing or unlisted rollback is blocked; a missing or unreadable
+manifest/checker cannot establish a healthy rollback and blocks removal too.
+Terminal installation checks by default, including dry runs. Developers editing
+a USB kit can pass `--no-kit-check` to `tpms-install.sh`; the touch installer
+never uses this bypass. The existing wrapper signature and LF checks remain.
+The Log button also saves the current report as `tpms/kit-check.txt` and build
+metadata in the diagnostics folder.
+
+The checker is read-only and reads each manifest line itself; it does **not**
+use `sha256sum -c`. It uses `sha256sum` when available, or `openssl dgst -sha256`.
+The locally extracted firmware's BusyBox 1.19.2 lacks the SHA applet and its
+rootfs lacks `/usr/bin/sha256sum`; the car OpenSSL fallback is tested under qemu.
+
+**This detects corruption or edits; it does not authenticate a kit.** Someone
+who changes files and regenerates `SHA256SUMS.txt`, or changes the checker,
+can pass. The 02 November 2026 incident would have been detected because the
+edited kit retained its original manifest. No customer package is committed:
+tests reproduce the edits on builder-created fixtures. Digital signing is
+possible future work only if the owner wants a trusted verification mechanism;
+shipping a signature-checking script alone cannot protect the first install,
+since that script can also be changed.
 
 ## Tests
 
@@ -181,6 +225,7 @@ node tpms/hmi/test_receivers.js
 python tpms/tools/test_bts_splice.py
 BUSYBOX=busybox.exe python tpms/tools/test-hci-probe.py   # busybox-w32
 # in WSL:
+BUSYBOX=none python3 tpms/install/test_kit_check.py       # kit corruption + touch/terminal refusal
 BUSYBOX=none python3 tpms/install/test_install.py         # installer, fake CMU, failure injection
 BUSYBOX=none python3 tpms/install/test_wrapper.py         # the bds wrapper
 python3 tpms/daemon/test_ws_service.py                    # GET /ws on the car's tcpsvd + Lua (CMU rootfs, binfmt)
@@ -189,8 +234,24 @@ sh tpms/v3/run_tests.sh --arm                             # library unit + end-t
 ASH="busybox sh" sh tpms/v3/dry_run.sh                    # as root: tpms-v3.sh against a fake CMU
 ```
 
-Do not run `test_install.py` under a full Linux BusyBox. Its own `mount`
-applet ignores the stub and remounts your root read-only. Use `BUSYBOX=none`.
+Do not run `test_install.py` under a full Linux BusyBox with standalone
+applets: its own `mount` can ignore the stub and remount your root read-only.
+The suite checks command resolution and refuses that configuration. The car's
+`~/carbb` shell honors PATH stubs. To test with the extracted CMU OpenSSL too,
+create a wrapper outside the repo (adjust rootfs paths as needed):
+
+```sh
+#!/bin/sh
+exec qemu-arm -L "$HOME/carroot" \
+  -E LD_LIBRARY_PATH=/home/linux/mazda/firmware/rootfs/usr/lib \
+  -E OPENSSL_CONF=/dev/null \
+  /home/linux/mazda/firmware/rootfs/usr/bin/openssl "$@"
+```
+
+Run both suites with `BUSYBOX=$HOME/carbb CAR_OPENSSL=/path/to/that-wrapper`.
+`CAR_OPENSSL` makes the fixtures hide the PC SHA binary and use the car's
+OpenSSL under qemu. Other host tools still provide fixture plumbing. This is
+a fake CMU test, not a vehicle trial.
 
 ## Version
 
@@ -226,6 +287,17 @@ tự đọc bộ thu.
 
 **Gỡ:** cắm USB, chọn **CAI DAT → GO BO** (USB có thêm bộ cài khác thì
 **CAI DAT → TPMS → GO BO**), xe cũng tự khởi động lại.
+
+**Kiểm tra bộ cài:** trước CAI DAT, bộ cài đối chiếu SHA-256 và danh sách file
+bắt buộc trong code. Nếu bị sửa, thiếu file, chép hỏng hoặc đổi sang CRLF,
+log ghi `CHANGED` / `MISSING` / `UNLISTED` cùng tên file; popup trả mã 12 và
+không đổi gì trên xe. Tải lại bộ gốc, giải nén vào USB sạch. GO BO vẫn chạy
+nếu chính script gỡ được xác minh còn nguyên. Nút Log lưu `tpms/kit-check.txt`.
+
+Đây là phát hiện lỗi/sửa file, **không chống giả mạo**: sửa file rồi tạo lại
+`SHA256SUMS.txt`, hoặc sửa luôn script kiểm tra, vẫn có thể qua. Vụ 02/11/2026
+bị bắt được vì danh sách hash cũ còn nguyên. Không triển khai ký số ở đây;
+script kiểm tra chữ ký cũng có thể bị sửa trong lần cài đầu.
 
 **Lấy log:** chọn **Log** ở màn hình USB đầu tiên, đợi báo xong. Thư mục
 `cmu-logs-*` gom chẩn đoán CMU, TPMS và SpeedMap đang có, có lọc thông tin
