@@ -34,6 +34,15 @@ THACO box --BLE--> the car's own Bluetooth chip --(libtpms-v3 inside bds)-->
 - **`tpms/install/`**: install and rollback, for the touch screen or the
   terminal, and the kit builder.
 
+The Home and CarPlay widgets keep their own iframes. If a focus return fails
+during a screen change, the existing 300 ms screen watcher retries it while
+one of those frames still owns focus, including with unchanged data or hidden
+widgets. It leaves other add-ons' focus alone. The regression fixture uses
+the private firmware's stock Multicontroller; see
+[`VALIDATION-FOCUS-CONTEXT.md`](VALIDATION-FOCUS-CONTEXT.md) for PC/Opera
+evidence and the vehicle checks still required. This source change has not
+been packaged as a new release.
+
 ### Other brands: sensors that broadcast
 
 Many cheap BLE TPMS sensors need no receiver box, because each sensor
@@ -221,6 +230,7 @@ python tpms/daemon/test_tpmsd.py                          # tpmsd.lua under Lua 
 node tpms/hmi/test_feed_ws.js                             # the screen's feed: WebSocket, polls behind it
 node tpms/hmi/test_prefs.js                               # saved settings win over a frozen browser storage
 python tpms/hmi/sim_check_frames.py                       # home widget / CarPlay box in frames, HMI simulator (TPMS_SIM=...)
+python tpms/hmi/test_focus_context.py                     # missed focus return + stock firmware commander (TPMS_MULTICONTROLLER=...)
 node tpms/hmi/test_receivers.js
 python tpms/tools/test_bts_splice.py
 BUSYBOX=busybox.exe python tpms/tools/test-hci-probe.py   # busybox-w32

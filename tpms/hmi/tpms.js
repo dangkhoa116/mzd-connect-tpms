@@ -593,9 +593,9 @@
             hmiLog("frame " + name + " off");
             return null;
         }
-        keysHome(f, d);
+        var focusBack = keysHome(f, d);
         hmiLog("frame " + name + " on");
-        return { f: f, doc: d, x: null, y: null, w: null, h: null };
+        return { f: f, doc: d, x: null, y: null, w: null, h: null, keysHome: focusBack };
     }
     // The commander knob comes as key events to the page that has the focus,
     // and the HMI hears them on its own page only (Multicontroller.js). In the
@@ -638,11 +638,20 @@
         try { f.setAttribute("tabindex", "-1"); } catch (e0) { /* none */ }
         try {
             f.contentWindow.addEventListener("focus", function () { setTimeout(back, 0); }, false);
-            d.addEventListener("mousedown", function () { setTimeout(back, 0); }, true);
-            d.addEventListener("mouseup", function () { setTimeout(back, 0); }, true);
+            d.addEventListener("mousedown", function (e) { e.preventDefault(); back(); setTimeout(back, 0); }, true);
+            d.addEventListener("mouseup", function () { back(); setTimeout(back, 0); }, true);
+            d.addEventListener("click", function () { back(); setTimeout(back, 0); }, true);
             d.addEventListener("keydown", pass, true);
             d.addEventListener("keyup", pass, true);
         } catch (e1) { /* none */ }
+        return back;
+    }
+    // A return attempted during a screen transition may fail without another
+    // focus event afterwards. Retry only our widget frames, using the existing
+    // watcher even when neither the data nor the widget's visibility changes.
+    function framesHome() {
+        if (fr.home && fr.home.keysHome) { fr.home.keysHome(); }
+        if (fr.cp && fr.cp.keysHome) { fr.cp.keysHome(); }
     }
     // its place and size on the screen, written only when they change
     function frameAt(m, x, y, w, h) {
@@ -2513,6 +2522,7 @@
         }
     }
     function renderNow() {
+        framesHome();
         var vis = onScreen(), paintTyres = vis && !nat.covered;
         var wasPainted = state.tyresPainted;
         if (!paintTyres && wasPainted) { el.last = {}; flashStop(); }
@@ -2702,7 +2712,7 @@
         var onHome = homeWanted();
         if (onHome || homeShown) {
             putC(el.home, "tpmsHome" + (fr.home ? " tpmsInFrame" : "") + (onHome ? " tpmsShow" : "") + ((onHome && !ok) ? " tpmsOff" : ""));
-            if (fr.home) { putD(fr.home.f, onHome ? "block" : "none"); }
+            if (fr.home) { fr.home.keysHome(); putD(fr.home.f, onHome ? "block" : "none"); }
         }
         homeShown = onHome;
         if (onHome) {
@@ -2767,7 +2777,7 @@
         }
         putC(el.cp, "tpmsCp" + (fr.cp ? " tpmsInFrame" : "") + (on ? " tpmsShow" : "") + ((on && !ok) ? " tpmsOff" : "") +
                           (anyBad ? " tpmsCpAlarm" : "") + (state.placing ? " tpmsCpMoving" : ""));
-        if (fr.cp) { putD(fr.cp.f, on ? "block" : "none"); }
+        if (fr.cp) { fr.cp.keysHome(); putD(fr.cp.f, on ? "block" : "none"); }
     }
 
     // A short flash on a pressure that changed while the screen is open.
@@ -3093,6 +3103,7 @@
     function watch() {
         var hooked = false;
         setInterval(function () {
+            framesHome();
             if (!hooked) {
                 try { hooked = hookSystem(); } catch (e) { hooked = false; }
             }

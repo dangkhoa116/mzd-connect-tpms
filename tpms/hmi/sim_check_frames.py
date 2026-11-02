@@ -7,13 +7,14 @@ tpms.css included. "page" then runs the simulator's own check_tpms_home and
 check_tpms_carplay with window.TPMS_FRAME = false: the in-page fallback.
 
     set TPMS_SIM=...\mzd-connect-tpms-research\sim
-    python tpms/hmi/sim_check_frames.py [frames|keys|page|all]
+    python tpms/hmi/sim_check_frames.py [frames|keys|context|native|page|all]
 
 The simulator is Chromium: Opera 12 is the leak harness's job (VALIDATION-OPERA-FRAMES-1.0.2.md).
 """
 import json
 import mimetypes
 import os
+import subprocess
 import sys
 import urllib.request
 
@@ -329,6 +330,35 @@ def hmilog():
         return []
 
 
+def run_native_keys(page, errors):
+    """The actual stock button bar immediately after opening from the frame."""
+    from check_tpms_settings import bar
+    post("tpms", {"frame": ALL_OK})
+    go(page, "system", "HomeScreen", 3500)
+    button = page.evaluate("""() => { for (const f of document.querySelectorAll('iframe')) {
+        const b=f.contentDocument && f.contentDocument.querySelector('.tpmsHomeBtn'); if (!b) continue;
+        const r=f.getBoundingClientRect(),q=b.getBoundingClientRect();
+        return {x:r.left+q.left+q.width/2,y:r.top+q.top+q.height/2}; } }""")
+    page.mouse.click(button["x"], button["y"])
+    page.wait_for_selector(".tpmsUmp .Ump3Ctrl", timeout=6000)
+    page.wait_for_timeout(800)
+    check("native keys: Home frame button opens tyre screen", page.evaluate("!!document.querySelector('.tpmsView.tpmsShow')"))
+    check("native keys: focus belongs to HMI after opening", page.evaluate("document.activeElement.tagName === 'BODY'"))
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(800)
+    check("native keys: immediate knob press opens stock Ump3 bar", bar(page)[0] is True, bar(page))
+    page.evaluate("window.__keys=[]")
+    page.keyboard.press("m"); page.keyboard.press("n")
+    check("native keys: rotation down/up reaches HMI once", page.evaluate("window.__keys") == ["keydown:77","keyup:77","keydown:78","keyup:78"])
+    page.screenshot(path=os.path.join(OUT, "native-knob-after-home.png"))
+    page.keyboard.press("Backspace")
+    page.wait_for_timeout(800)
+    check("native keys: Back retracts stock bar", bar(page)[0] is False, bar(page))
+    page.keyboard.press("Backspace")
+    page.wait_for_timeout(1000)
+    check("native keys: next Back closes tyre screen", page.evaluate("!document.querySelector('.tpmsView.tpmsShow')"))
+
+
 def session(p, init, body):
     errors = []
     b = p.chromium.launch(channel="msedge", headless=True)
@@ -350,6 +380,10 @@ def session(p, init, body):
 def main():
     what = sys.argv[1] if len(sys.argv) > 1 else "all"
     os.makedirs(OUT, exist_ok=True)
+    if what in ("context", "all"):
+        subprocess.run([sys.executable, os.path.join(HMI, "test_focus_context.py")], check=True)
+    if what == "context":
+        return 0
     post("tpms", {"reset": True})
     with sync_playwright() as p:
         if what in ("frames", "all"):
@@ -358,6 +392,9 @@ def main():
         if what in ("keys", "all"):
             errs = session(p, "if (window.top === window) {" + KEYS + "}", run_keys)
             check("keys: no page errors", not errs, errs[:5])
+        if what in ("native", "all"):
+            errs = session(p, "window.TPMS_NATIVE = true; if (window.top === window) {" + KEYS + "}", run_native_keys)
+            check("native keys: no page errors", not errs, errs[:5])
         if what in ("page", "all"):
             import check_tpms_carplay as cc
             import check_tpms_home as ch
