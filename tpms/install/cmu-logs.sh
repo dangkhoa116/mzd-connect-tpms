@@ -53,6 +53,18 @@ capture() { # destination, command and arguments
     "$@" 2>&1 | redact > "$OUT/$DST" || FAILED=1
 }
 
+# The checksum report diagnoses incomplete or edited USB kits too.
+mkdir -p "$OUT/tpms" || FAILED=1
+if [ -f "$USB/tpms-kit-check.sh" ]; then
+    KIT_REPORT=$(sh "$USB/tpms-kit-check.sh" "$USB" 2>&1)
+    KIT_RC=$?
+    printf '%s\n' "$KIT_REPORT" | redact > "$OUT/tpms/kit-check.txt" || FAILED=1
+    note "USB kit check exit $KIT_RC -> tpms/kit-check.txt"
+else
+    printf '%s\n' 'MISSING tpms-kit-check.sh - cannot verify the USB kit' > "$OUT/tpms/kit-check.txt" || FAILED=1
+fi
+save "$USB/BUILD-INFO.txt" tpms/BUILD-INFO.txt
+
 # Capture the incident before reading archived logs. No D-Bus or device access.
 snapshot() {
     TAG=$1

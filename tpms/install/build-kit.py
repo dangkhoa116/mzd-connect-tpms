@@ -12,7 +12,10 @@ Stick root afterwards:
 Files are copied byte for byte (LF endings) and checked for CR bytes, which
 BusyBox sh would choke on.
 """
+import hashlib
 import os
+from pathlib import Path
+import subprocess
 import re
 import shutil
 import sys
@@ -60,14 +63,12 @@ KIT_FILES["libtpms-v3.so"] = os.path.join(TPMS, "v3", "libtpms-v3.so")
 # TPMS_BLE_BTS at it, or leave it in the default spot below.
 BLE_BTS = os.environ.get("TPMS_BLE_BTS") or os.path.join(
     os.path.expanduser("~"), "Downloads", "bts-keep", "TI128x-INIT-BLE.bts")
-if os.path.isfile(BLE_BTS):
-    KIT_FILES["ble.bts"] = BLE_BTS
-else:
-    # Not fatal: the board route does not need it, and tpms-install.sh --sw
-    # refuses at the car with its own message if ble.bts is not in the kit.
-    print("note: no spliced pack at %s - the kit will have no ble.bts, so "
-          "tpms-install.sh --sw will refuse. Build it with bts-splice.py."
-          % BLE_BTS)
+KIT_FILES["ble.bts"] = BLE_BTS
+ROOT_FILES["TI128x-INIT-BLE.bts"] = BLE_BTS
+ROOT_FILES["libtpms-v3.so"] = KIT_FILES["libtpms-v3.so"]
+ROOT_FILES["VERSION"] = os.path.join(TPMS, "VERSION")
+ROOT_FILES["CREDITS.txt"] = os.path.join(HERE, "CREDITS.txt")
+ROOT_FILES["tpms-kit-check.sh"] = os.path.join(HERE, "tpms-kit-check.sh")
 
 # The touch install: Mazda's update dialog, through TouchTune's trigger, runs
 # install-patches.sh (our launcher) -> tpms-touch.sh, which drives the same
@@ -82,7 +83,9 @@ ROOT_FILES["tpms-hci-probe.sh"] = os.path.join(TPMS, "tools", "tpms-hci-probe.sh
 # come from the owner's wireless-CarPlay all-in-one folder, as they are.
 TOUCHTUNE = os.environ.get("TPMS_TOUCHTUNE") or os.path.join(
     os.path.expanduser("~"), "Downloads", "mzd-wireless-carplay-v1.0.3-ALL-IN-ONE")
-TOUCHTUNE_FILES = ("jci-autoupdate", "LAUNCHER.NAME", "TOUCHTUNE.ID", "LICENSE", "NOTICE")
+TOUCHTUNE_FILES = ("jci-autoupdate", "LAUNCHER.NAME", "TOUCHTUNE.ID", "LICENSE", "NOTICE",
+                   "SOURCE.txt", "go.sh", "dev.html", "mp3title.txt")
+TOUCHTUNE_DIRS = ("js", "css", "mp3")
 # --- the shared touch launcher ----------------------------------------------
 # install-patches.sh is the same file in every kit (TPMS, VIETNAV, ...): it
 # only picks one of the *-touch.sh payloads on the stick. Keep this block in
@@ -142,6 +145,8 @@ BINARY_EXT = (".png", ".jpg", ".gif", ".bts", ".so")
 
 
 def check(src, dst):
+    if not os.path.isfile(src):
+        return "%s missing" % src
     if dst.endswith(BINARY_EXT):
         return None
     with open(src, "rb") as f:
@@ -173,37 +178,86 @@ def version():
     return v, None
 
 
+def manifest(dest, names):
+    """Only shipped files, never runtime logs/backups or other kits on a USB.
+
+    Paths are data, not shell commands. The command-like TouchTune .up is
+    excluded even when supplied by the caller. Standard sha256sum text, LF.
+    """
+    lines = []
+    for name in sorted(set(names)):
+        if name == "SHA256SUMS.txt" or name.endswith(".up"):
+            continue
+        if any(c in name for c in "\\\r\n"):
+            raise ValueError("unsupported manifest path: %r" % name)
+        digest = hashlib.sha256((Path(dest) / name).read_bytes()).hexdigest()
+        lines.append("%s  %s\n" % (digest, name))
+    target = Path(dest) / "SHA256SUMS.txt"
+    target.with_suffix(".txt.new").write_bytes("".join(lines).encode("utf-8"))
+    target.with_suffix(".txt.new").replace(target)
+
+
+def git_info():
+    def git(*args):
+        return subprocess.check_output(["git", "-C", os.path.dirname(TPMS), *args],
+                                       text=True).strip()
+    return git("branch", "--show-current") or "detached", git("rev-parse", "HEAD")
+
+
+def longp(path):
+    path = os.path.abspath(path)
+    return "\\\\?\\" + path if os.name == "nt" and not path.startswith("\\\\") else path
+
+
 def main():
     dest = sys.argv[1] if len(sys.argv) > 1 else os.path.join(TPMS, "dist")
+    dest = longp(dest)
+    touch_root = Path(longp(TOUCHTUNE))
+    # Validate ALL external inputs before touching an existing stick.
+    external = {name: touch_root / name for name in TOUCHTUNE_FILES}
+    input_errors = []
+    for directory in TOUCHTUNE_DIRS:
+        folder = touch_root / directory
+        if not folder.is_dir() or not any(p.is_file() for p in folder.rglob("*")):
+            input_errors.append("%s missing or empty" % folder)
+        else:
+            for src in folder.rglob("*"):
+                if src.is_file():
+                    external[src.relative_to(touch_root).as_posix()] = src
+    up = list(touch_root.glob("*.up"))
+    if len(up) != 1:
+        input_errors.append("expected exactly one TouchTune .up at %s" % TOUCHTUNE)
+    else:
+        external[up[0].name] = up[0]
+    for name, src in external.items():
+        if not src.is_file():
+            input_errors.append("%s missing" % src)
+        elif name.endswith(".sh") and b"\r" in src.read_bytes():
+            input_errors.append("%s has CR bytes" % src)
     # Check everything first, so a bad file never leaves a half-built stick.
     errors = [e for name, src in list(ROOT_FILES.items()) + list(KIT_FILES.items())
               + [("install-patches.sh", LAUNCHER)]
               for e in [check(src, name)] if e]
+    errors.extend(input_errors)
     ver, err = version()
     if err:
         errors.append(err)
     if errors:
         sys.exit("!! " + "\n!! ".join(errors) + "\nnothing written")
+    branch, commit = git_info()
     os.makedirs(dest, exist_ok=True)
     # The launcher shared by all touch kits goes in first: it is the only
     # file another kit might also own, and it fails before anything is written.
     err = place_launcher(dest, LAUNCHER)
     if err:
         sys.exit("!! " + err + "; nothing written")
-    # TouchTune's trigger: copied when the stick does not have it yet.
-    up = [f for f in os.listdir(TOUCHTUNE) if f.endswith(".up")] if os.path.isdir(TOUCHTUNE) else []
-    if os.path.isdir(TOUCHTUNE) and len(up) == 1:
-        # the .up file's name is a whole shell command, longer than Windows'
-        # 260-character path limit allows unless the path is marked long
-        def longp(p):
-            p = os.path.abspath(p)
-            return "\\\\?\\" + p if os.name == "nt" and not p.startswith("\\\\") else p
-        for f in TOUCHTUNE_FILES + (up[0],):
-            if not os.path.exists(longp(os.path.join(dest, f))):
-                shutil.copyfile(longp(os.path.join(TOUCHTUNE, f)), longp(os.path.join(dest, f)))
-    else:
-        print("note: no TouchTune trigger at %s - the touch install will not "
-              "start from this stick (the terminal one still works)" % TOUCHTUNE)
+    # Keep existing trigger/shared assets on a mixed-kit stick. Hash the
+    # bytes actually shipped/kept; do not hash unrelated files or logs.
+    for name, src in external.items():
+        dst = Path(dest) / name
+        if not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dst)
     for name, src in ROOT_FILES.items():
         copy(src, os.path.join(dest, name))
     # The kit goes to tpms-kit.new first and replaces tpms-kit only when it is
@@ -226,7 +280,12 @@ def main():
             if attempt == 9:
                 raise
             time.sleep(0.5)
-    n = len(ROOT_FILES) + len(KIT_FILES)
+    info = "version: %s\nbranch: %s\ncommit: %s\n" % (ver, branch, commit)
+    (Path(dest) / "BUILD-INFO.txt").write_bytes(info.encode("utf-8"))
+    shipped = list(ROOT_FILES) + ["tpms-kit/" + n for n in KIT_FILES]
+    shipped += list(external) + ["install-patches.sh", "BUILD-INFO.txt"]
+    manifest(dest, shipped)                 # always the LAST build step
+    n = len(shipped) + 1
     print("kit %s written to %s (%d files)" % (ver, dest, n))
 
 

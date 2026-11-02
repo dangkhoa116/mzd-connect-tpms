@@ -21,6 +21,8 @@ ok()   { say "  ok    $*"; }
 bad()  { say "  !!    $*"; BAD=`expr $BAD + 1`; }
 warn() { say "  ?     $*"; WARN=`expr $WARN + 1`; }
 
+mount -o rw,remount "$HERE" 2>/dev/null || true
+
 # keep the report on the stick if the stick is there, otherwise in /tmp
 [ -d "$HERE" ] || OUT=/tmp/tpms-precheck.txt
 echo "=== tpms-precheck ===" >"$OUT" 2>/dev/null
@@ -65,6 +67,20 @@ rm -f "$T"
 say ""
 
 say "4. the kit on the stick"
+if [ -f "$HERE/tpms-kit-check.sh" ]; then
+    KIT_REPORT=$(sh "$HERE/tpms-kit-check.sh" "$HERE" 2>&1)
+    KIT_RC=$?
+    if [ "$KIT_RC" = 0 ] && ! printf '%s\n' "$KIT_REPORT" | grep -Eq '^kit: [0-9]+ ok, 0 changed, 0 missing, 0 unlisted, 0 invalid$'; then
+        KIT_RC=1
+        KIT_REPORT="$KIT_REPORT
+ERROR tpms-kit-check.sh - incomplete verification report"
+    fi
+    say "$KIT_REPORT"
+    if [ "$KIT_RC" = 0 ]; then ok "USB kit checksums match"
+    else bad "the kit on the stick was modified or is incomplete"; fi
+else
+    bad "MISSING tpms-kit-check.sh - cannot verify the kit"
+fi
 N=0
 for f in tpms-boot.sh tpms-loader.js tpmsd.lua tpms-cmd.lua \
          hmi/tpms.js hmi/tpms.css \

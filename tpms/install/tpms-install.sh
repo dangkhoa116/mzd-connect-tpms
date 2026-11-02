@@ -33,6 +33,7 @@
 #   sh /tmp/mnt/sda1/tpms-install.sh --yes         install (reboot to see it)
 #   sh /tmp/mnt/sda1/tpms-install.sh --yes --start install and start the services now
 #
+# Dev only: --no-kit-check bypasses USB checksums while editing a kit.
 # Written for BusyBox ash. Read it before running.
 
 STAGE=/jci/scripts/stage_wifi.sh
@@ -48,19 +49,6 @@ LSIG=tpms-loader            # marks our loader
 HOOK='[ -f /data_persist/tpms/tpms-boot.sh ] && sh /data_persist/tpms/tpms-boot.sh > /dev/null 2>&1 &   # tpms-boot: TPMS add-on, undo with tpms-rollback.sh'
 
 HERE=`dirname "$0"`
-# Everything this prints is kept as well: next to it on the stick when the
-# stick takes a write, otherwise on /data_persist. The car's keyboard cannot
-# type a pipe, so the script runs itself once more through tee.
-if [ -z "${TPMS_TEE:-}" ] && command -v tee > /dev/null 2>&1; then
-    TPMS_TEE=1; export TPMS_TEE
-    L="$HERE/tpms-install.log"
-    { : >> "$L"; } 2>/dev/null || L=/data_persist/tpms-install.log
-    echo "=== `date` up `cut -d' ' -f1 /proc/uptime 2>/dev/null` : $0 $*" >> "$L" 2>/dev/null
-    RCF=/tmp/tpms-install.rc.$$
-    { sh "$0" "$@"; echo $? > "$RCF"; } 2>&1 | tee -a "$L"
-    R=`cat "$RCF" 2>/dev/null`; rm -f "$RCF"
-    exit ${R:-1}
-fi
 KIT="$HERE/tpms-kit"
 FILES="tpms-boot.sh tpms-loader.js tpmsd.lua tpms-cmd.lua hmi/tpms.js hmi/tpms.css hmi/car.png hmi/stage.png hmi/glow.png hmi/glow-bad.png hmi/scan.png hmi/gear.png hmi/carx_top.png hmi/carx_front.png hmi/IcnTpmsLang_En.png hmi/IcnTpmsLang_Ds.png hmi/IcnTpmsSwap_En.png hmi/IcnTpmsSwap_Ds.png"
 
@@ -73,11 +61,13 @@ SWFILES="tpms-bds-wrapper.sh libtpms-v3.so ble.bts"
 GO=0
 START=0
 SW=0
+KIT_CHECK=1
 for a in "$@"; do
     case "$a" in
         --yes)   GO=1 ;;
         --start) START=1 ;;
         --sw)    SW=1 ;;
+        --no-kit-check) KIT_CHECK=0 ;;
         --help|-h) sed -n '2,34p' "$0" | sed 's/^#//; s/^ //'; exit 0 ;;
         *) echo "unknown option: $a" >&2; exit 2 ;;
     esac
@@ -87,6 +77,44 @@ echo "=== tpms-install (dry-run=`[ $GO = 0 ] && echo yes || echo no`) ==="
 
 # --- preflight: read-only checks -------------------------------------------
 fail() { echo "!! $*" >&2; exit 1; }
+# Before tee's fallback to flash, trial changes, writable probes or remounts.
+if [ "$KIT_CHECK" = 1 ]; then
+    KIT_RC=1
+    if [ -f "$HERE/tpms-kit-check.sh" ]; then
+        KIT_REPORT=$(sh "$HERE/tpms-kit-check.sh" "$HERE" 2>&1)
+        KIT_RC=$?
+    else
+        KIT_REPORT="MISSING tpms-kit-check.sh"
+    fi
+    if [ "$KIT_RC" = 0 ] && ! printf '%s\n' "$KIT_REPORT" | grep -Eq '^kit: [0-9]+ ok, 0 changed, 0 missing, 0 unlisted, 0 invalid$'; then
+        KIT_RC=1
+        KIT_REPORT="$KIT_REPORT
+ERROR tpms-kit-check.sh - incomplete verification report"
+    fi
+    printf '%s\n' "$KIT_REPORT"
+    if [ "$KIT_RC" != 0 ]; then
+        # Record a refusal on USB only: never use the flash-log fallback.
+        mount -o rw,remount "$HERE" 2>/dev/null || true
+        { printf '%s\n' "$KIT_REPORT" >> "$HERE/tpms-install.log"; } 2>/dev/null || true
+        FIRST=$(printf '%s\n' "$KIT_REPORT" | sed -n '1,5p')
+        fail "the kit on the stick was modified or is incomplete: $FIRST"
+    fi
+fi
+# Everything this prints is kept as well: next to it on the stick when the
+# stick takes a write, otherwise on /data_persist. The car's keyboard cannot
+# type a pipe, so the script runs itself once more through tee.
+if [ -z "${TPMS_TEE:-}" ] && command -v tee > /dev/null 2>&1; then
+    TPMS_TEE=1; export TPMS_TEE
+    mount -o rw,remount "$HERE" 2>/dev/null || true
+    L="$HERE/tpms-install.log"
+    { : >> "$L"; } 2>/dev/null || L=/data_persist/tpms-install.log
+    echo "=== `date` up `cut -d' ' -f1 /proc/uptime 2>/dev/null` : $0 $*" >> "$L" 2>/dev/null
+    RCF=/tmp/tpms-install.rc.$$
+    { sh "$0" "$@"; echo $? > "$RCF"; } 2>&1 | tee -a "$L"
+    R=`cat "$RCF" 2>/dev/null`; rm -f "$RCF"
+    exit ${R:-1}
+fi
+
 CR=`printf '\r'`
 for f in $FILES; do
     [ -f "$KIT/$f" ] || fail "$KIT/$f missing - copy the whole kit to the stick"
@@ -116,7 +144,7 @@ grep -q "^/\* $LSIG begin" "$KIT/tpms-loader.js" && grep -q "^/\* $LSIG end \*/"
 if [ "$SW" = 1 ]; then
     # Nothing here needs cdc-acm: the radio is the car's own.
     [ -f "$BDS" ] || fail "$BDS missing - wrong unit or firmware"
-    grep -q "$WSIG" "$KIT/tpms-bds-wrapper.sh" || fail "$KIT/tpms-bds-wrapper.sh is not the kit's wrapper"
+    grep -q "$WSIG" "$KIT/tpms-bds-wrapper.sh" || fail "$KIT/tpms-bds-wrapper.sh is not the kit's wrapper (its signature line is missing - the kit was modified?)"
     [ "`head -c 4 "$KIT/ble.bts" 2>/dev/null`" = "BTSB" ] || fail "$KIT/ble.bts is not a BTS script"
     [ "`wc -c < "$KIT/ble.bts"`" -gt 40000 ] || fail "$KIT/ble.bts looks too small to be the spliced pack"
     # A wrapper already in place is fine to replace; a bds.real that does NOT

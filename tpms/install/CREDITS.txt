@@ -1,0 +1,19 @@
+# Credits
+
+- mzd-evo/mzd-connect-1-root: root terminal payload for v74 firmware.
+  https://github.com/mzd-evo/mzd-connect-1-root
+  Not bundled; download it from its own repository.
+- TouchTune by Miatafy (GPL-3.0): USB update trigger and supporting assets.
+  https://github.com/Miatafy/TouchTune
+  See LICENSE, NOTICE and SOURCE.txt bundled with the trigger.
+
+## Trademarks
+
+Mazda and Mazda Connect are trademarks of Mazda Motor Corporation.
+Apple, CarPlay and iPhone are trademarks of Apple Inc. This independent
+project is not affiliated with, endorsed by or supported by these companies.
+
+## Author
+
+Dang Khoa (dangkhoa116), TPMS add-on. Copyright (c) 2026. MIT License.
+https://github.com/dangkhoa116/mzd-connect-tpms

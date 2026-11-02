@@ -7,7 +7,10 @@ mount/insmod/lua/tcpsvd are stubs that log their arguments. The scripts run
 under BusyBox ash (set BUSYBOX=path\\to\\busybox.exe on Windows; on Linux any
 busybox or sh in PATH works).
 """
+import atexit
+import hashlib
 import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -49,6 +52,33 @@ if BUSYBOX in ("none", "sh"):
 elif not BUSYBOX:
     BUSYBOX = shutil.which("busybox")
 SH = [BUSYBOX, "sh"] if BUSYBOX else ["sh"]
+_RUNTIME_PATH = None
+
+
+def runtime_path():
+    """CAR_OPENSSL selects the actual CMU OpenSSL via qemu, hiding PC SHA.
+
+    The extracted car BusyBox has no sha256sum applet. Keep host utilities
+    for fixture plumbing, but do not accidentally verify with the PC hasher.
+    """
+    global _RUNTIME_PATH
+    target = os.environ.get("CAR_OPENSSL")
+    if not target:
+        return os.environ.get("PATH", "")
+    if _RUNTIME_PATH is None:
+        folder = Path(tempfile.mkdtemp(prefix="tpms-car-tools-"))
+        atexit.register(shutil.rmtree, folder, True)
+        for directory in ("/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"):
+            if not Path(directory).is_dir():
+                continue
+            for path in Path(directory).iterdir():
+                if path.is_file() and path.name not in ("sha256sum", "openssl"):
+                    dst = folder / path.name
+                    if not dst.exists():
+                        dst.symlink_to(path.resolve())
+        (folder / "openssl").symlink_to(Path(target).resolve())
+        _RUNTIME_PATH = str(folder)
+    return _RUNTIME_PATH
 
 
 def guard_standalone_shell(stub_dir):
@@ -121,9 +151,29 @@ class Car:
             with open(src, encoding="utf-8") as f:
                 text = f.read()
             self.write("usb/tpms-kit/" + name, rewrite(text, t).encode("utf-8"))
-        for name in ("tpms-install.sh", "tpms-rollback.sh"):
+        for name in ("tpms-install.sh", "tpms-rollback.sh", "tpms-touch.sh",
+                     "tpms-precheck.sh", "tpms-kit-check.sh", "install-patches.sh"):
             with open(os.path.join(HERE, name), encoding="utf-8") as f:
                 self.write("usb/" + name, rewrite(f.read(), t).encode("utf-8"))
+
+        self.write("usb/tpms-v3.sh", b"#!/bin/sh\nexit 0\n")
+        self.write("usb/BUILD-INFO.txt", ("version: %s\nbranch: fixture\ncommit: fixture\n" % VERSION).encode())
+        if BUSYBOX:
+            # Use the real car ash + SHA applet in nested checker calls too.
+            for applet in ("sh",):
+                self.stub("bin/" + applet, applet,
+                          'exec "%s" %s "$@"' % (BUSYBOX, applet))
+        self.seal()
+
+    def seal(self):
+        """Seal a fixture only after path rewrites/stubs, before corrupting it."""
+        usb = Path(self.t) / "usb"
+        lines = []
+        for p in sorted(usb.rglob("*")):
+            name = p.relative_to(usb).as_posix()
+            if p.is_file() and name != "SHA256SUMS.txt" and not name.endswith(".up"):
+                lines.append("%s  %s\n" % (hashlib.sha256(p.read_bytes()).hexdigest(), name))
+        self.write("usb/SHA256SUMS.txt", "".join(lines).encode())
 
     def write(self, rel, data):
         p = os.path.join(self.t, rel)
@@ -144,7 +194,7 @@ class Car:
 
     def run(self, script, *args, env=None):
         e = dict(os.environ)
-        e["PATH"] = self.t + "/bin" + os.pathsep + e.get("PATH", "")
+        e["PATH"] = self.t + "/bin" + os.pathsep + runtime_path()
         e.update(env or {})
         p = subprocess.run(SH + [self.t + "/" + script] + list(args), capture_output=True,
                            text=True, env=e, timeout=120)
@@ -172,7 +222,7 @@ def check(name, ok, info=""):
     if not ok:
         FAILED.append(name)
         if info:
-            print("    " + info.replace("\n", "\n    ")[:1500])
+            print("    " + str(info).replace("\n", "\n    ")[:1500])
 
 
 # The screen loader file is shared with the speed widget, which keeps one
@@ -396,7 +446,9 @@ def main():
         c.write("usb/tpms-kit/tpmsd.lua", c.read("usb/tpms-kit/tpmsd.lua").replace(b"\n", b"\r\n"))
         before = c.tree()
         rc, out = c.run("usb/tpms-install.sh", "--yes")
-        check("CRLF kit file refused, nothing changed", rc != 0 and c.tree() == before and "line endings" in out, out)
+        check("CRLF kit file refused, nothing changed", rc != 0 and c.tree() == before and "CHANGED tpms-kit/tpmsd.lua" in out, out)
+        rc, out = c.run("usb/tpms-install.sh", "--yes", "--no-kit-check")
+        check("dev bypass still refuses CRLF", rc != 0 and "line endings" in out, out)
 
     c = Car()
     os.remove(os.path.join(c.t, "jci/scripts/stage_wifi.sh"))
@@ -656,6 +708,7 @@ mv "@T@/dialog.seq.new" "@T@/dialog.seq"
 exit ${N:-2}
 '''
 TRIAL_STUB = '''#!/bin/sh
+# Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
 case "$1" in
     off) echo "v3 off" >> "@T@/stub.log"
          cp "@T@/stock.bds" "@T@/jci/bds/bds"; rm -f "@T@/jci/bds/bds.real" ;;
@@ -678,6 +731,7 @@ def touch_car(seq):
     c.stub("bin/killall", "killall", "exit 0")
     c.stub("bin/lua", "lua", "exit 0")             # precheck asks `which lua`
     c.write("dialog.seq", ("\n".join(str(s) for s in seq) + "\n").encode())
+    c.seal()
     return c
 
 
