@@ -40,8 +40,8 @@ one of those frames still owns focus, including with unchanged data or hidden
 widgets. It leaves other add-ons' focus alone. The regression fixture uses
 the private firmware's stock Multicontroller; see
 [`VALIDATION-FOCUS-CONTEXT.md`](VALIDATION-FOCUS-CONTEXT.md) for PC/Opera
-evidence and the vehicle checks still required. This source change has not
-been packaged as a new release.
+evidence and the vehicle checks still required. Version 1.0.6 packages this
+focus recovery change; vehicle acceptance is still pending.
 
 ### Other brands: sensors that broadcast
 

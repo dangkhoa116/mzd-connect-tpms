@@ -1,8 +1,9 @@
 # TPMS — phục hồi focus sau CarPlay → Home
 
 Ngày kiểm tra: 02/11/2026. Nhánh làm việc `multi-brand`, base
-`de3371d98bc25c184984f1d1c548ef6246aac881` (1.0.5). Đây là sửa source chưa
-phát hành: không đổi `tpms/VERSION`, không build ZIP, không cài USB/xe.
+`de3371d98bc25c184984f1d1c548ef6246aac881` (1.0.5). Sửa focus được commit ở
+`06d049c295707cdd0d0ae6449bf2a9ef7e0830d0`, sau đó đóng gói thành 1.0.6.
+Không cài USB/xe trong công việc này.
 
 Tham chiếu Overlay: `e04ccfacc2a85174289ab1cb9c31d53812aa9db9`,
 `keysHome`, `showEl`, `renderX` và `tests/hmi/overlay_keys_context.py`.
@@ -33,6 +34,12 @@ SHA-256 `tpms/hmi/tpms.js` đã kiểm tra:
 `553f70cade703523cdc0e5dde4007892755dc22bb350f4fe85f2e63c1df543cb`.
 Đối chiếu diff: số `setInterval` vẫn 2; toàn bộ block data/feed byte-identical
 với base khi đọc dưới dạng source LF.
+
+Khi đóng gói 1.0.6, JS chỉ đổi chuỗi version so với `06d049c`; đã đối chiếu
+byte sau khi thay ngược đúng chuỗi đó. Logic focus/feed và CSS giữ nguyên,
+nên các kết quả GUI/Opera bên dưới là kiểm tra chính logic được đóng gói.
+SHA-256 JS 1.0.6:
+`0b5ce3245aa931e78a5cc9dc0fd54820299e5cc9c1cd2d2cd4af38d9bda76178`.
 
 ## Kiểm tra
 
@@ -76,6 +83,7 @@ màn hình. Phần Move kiểm kéo trong frame, thả ra ngoài, Done lưu và 
 | `node tpms/hmi/test_feed_ws.js` | PASS |
 | `node tpms/hmi/test_prefs.js` | PASS |
 | `node tpms/hmi/test_receivers.js` | PASS |
+| Builder/integrity với version 1.0.6, BusyBox/OpenSSL của CMU qua QEMU | 19/19; cài trên CMU giả, từ chối gói thiếu/sửa/CRLF và kiểm đường gỡ |
 | `git diff --check` | PASS |
 
 Lượt GUI 1: `sim_check_frames.py all` khi fixture focus ban đầu có 33 checks;
@@ -89,6 +97,14 @@ Log/ảnh trên máy: `C:/Users/ADMIN/Documents/ChatGPT/Work/tpms-focus-recovery
 `baseline-edge.log`, các thư mục `gui-r1/`, `gui-r2/` và `*-opera.json`.
 Đã xem ảnh Home, Move và thanh nút native sau khi dùng núm. Frame có chữ/font,
 nút Home vẫn mở màn hình lốp và kéo/lưu/Cancel hộp CarPlay qua cả hai lượt.
+
+Build 1.0.6 dùng thư mục đầu ra sạch, đối chiếu đầu vào BTS/TouchTune với gói
+1.0.4 trước đó và giữ nguyên library ARM SHA-256
+`5590cb0df4f33286854dd4bac788387c93f922a386b4196cdd2c850fbacea2d4`;
+không biên dịch lại library. `BUILD-INFO.txt` trong bộ cài ghi commit nguồn,
+`SHA256SUMS.txt` ghi hash từng file và file `.zip.sha256` đi kèm ghi hash ZIP.
+Log builder/integrity và bằng chứng build nằm ở
+`C:/Users/ADMIN/Documents/ChatGPT/Work/tpms-release-1.0.6/`.
 
 ### Opera ARM
 
