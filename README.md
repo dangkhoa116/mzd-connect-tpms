@@ -167,6 +167,16 @@ with privacy filters and size limits. **HUY** only exits. See `LOG-STEPS.txt`.
 
 ### Building the kit
 
+For sharing a USB with other installers, or preparing encrypted app payloads
+behind one menu, see [the shared/encrypted kit guide](tpms/install/ENCRYPTED-SHARED-KIT.md).
+The ordinary TPMS ZIP is not encrypted; merging release ZIPs by overwriting
+their shared files can invalidate the kit checksums.
+
+The standalone [encrypted 1.0.6 USB kit](https://github.com/dangkhoa116/mzd-connect-tpms/releases/tag/v1.0.6)
+is a separate release asset with an authenticated author notice inside its
+payload. See [its packaging validation](VALIDATION-ENCRYPTED-KIT-1.0.6.md)
+for source hashes, ARM fixture tests and vehicle limitations.
+
 Two inputs are not in this repo:
 
 - **`ble.bts`**: `python tpms/tools/bts-splice.py TI128x_INIT.bts
