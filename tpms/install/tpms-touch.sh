@@ -66,7 +66,7 @@ popup() {            # an info box, no cancel button; stays until tapped
 }
 
 log "=== TPMS touch installer ==="
-if [ -f "$HERE/BUILD-INFO.txt" ]; then cat "$HERE/BUILD-INFO.txt"; else log "BUILD-INFO.txt missing"; fi
+if [ -f "$HERE/TPMS-BUILD-INFO.txt" ]; then cat "$HERE/TPMS-BUILD-INFO.txt"; else log "TPMS-BUILD-INFO.txt missing"; fi
 
 # Not up yet, or not a car we know: say nothing and change nothing.
 if [ ! -f "$BDS" ] || [ ! -f "$STAGE" ] || [ ! -x "$DIALOG" ]; then

@@ -157,7 +157,7 @@ class Car:
                 self.write("usb/" + name, rewrite(f.read(), t).encode("utf-8"))
 
         self.write("usb/tpms-v3.sh", b"#!/bin/sh\nexit 0\n")
-        self.write("usb/BUILD-INFO.txt", ("version: %s\nbranch: fixture\ncommit: fixture\n" % VERSION).encode())
+        self.write("usb/TPMS-BUILD-INFO.txt", ("version: %s\nbranch: fixture\ncommit: fixture\n" % VERSION).encode())
         if BUSYBOX:
             # Use the real car ash + SHA applet in nested checker calls too.
             for applet in ("sh",):
@@ -171,9 +171,9 @@ class Car:
         lines = []
         for p in sorted(usb.rglob("*")):
             name = p.relative_to(usb).as_posix()
-            if p.is_file() and name != "SHA256SUMS.txt" and not name.endswith(".up"):
+            if p.is_file() and name != "TPMS-SHA256SUMS.txt" and not name.endswith(".up"):
                 lines.append("%s  %s\n" % (hashlib.sha256(p.read_bytes()).hexdigest(), name))
-        self.write("usb/SHA256SUMS.txt", "".join(lines).encode())
+        self.write("usb/TPMS-SHA256SUMS.txt", "".join(lines).encode())
 
     def write(self, rel, data):
         p = os.path.join(self.t, rel)

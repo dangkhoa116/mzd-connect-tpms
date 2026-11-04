@@ -80,11 +80,16 @@ Two inputs are not in this repo:
 
 The builder now requires both inputs and refuses missing inputs before writing.
 It includes the root library/BTS copies, `CREDITS.txt`, `VERSION` and
-`BUILD-INFO.txt` (version, branch, commit), then writes `SHA256SUMS.txt` last.
-The manifest covers all shipped files except itself and the command-like `.up`
-filename, with sorted relative paths and LF endings. On a USB shared with other
-kits it covers only files this builder ships/keeps, excluding unrelated files,
-existing diagnostic logs and backups. Use a clean output folder for release zips.
+`TPMS-BUILD-INFO.txt` (version, branch, commit), then writes
+`TPMS-SHA256SUMS.txt` last, with sorted relative paths and LF endings. Both
+names are TPMS's own (since 0.9.20): another kit unpacked onto the same stick
+may bring a `SHA256SUMS.txt` or `BUILD-INFO.txt` of its own. The list covers
+TPMS's files only - its scripts and step cards, `tpms-kit/`, the root
+library/BTS and the build record - not the shared launcher
+(`install-patches.sh`, which keeps the newest of its kind), TouchTune's trigger
+and assets, the shared Log collector (`cmu-logs.sh`, `LOG-STEPS.txt`) or the
+common names `VERSION` and `CREDITS.txt`. The author's line is in every TPMS
+script, which the list does cover. Use a clean output folder for release zips.
 
 ### USB kit integrity
 
@@ -112,7 +117,7 @@ The locally extracted firmware's BusyBox 1.19.2 lacks the SHA applet and its
 rootfs lacks `/usr/bin/sha256sum`; the car OpenSSL fallback is tested under qemu.
 
 **This detects corruption or edits; it does not authenticate a kit.** Someone
-who changes files and regenerates `SHA256SUMS.txt`, or changes the checker,
+who changes files and regenerates `TPMS-SHA256SUMS.txt`, or changes the checker,
 can pass. The 02 November 2026 incident would have been detected because the
 edited kit retained its original manifest. No customer package is committed:
 tests reproduce the edits on builder-created fixtures. Digital signing is
@@ -198,7 +203,7 @@ không đổi gì trên xe. Tải lại bộ gốc, giải nén vào USB sạch.
 nếu chính script gỡ được xác minh còn nguyên. Nút Log lưu `tpms/kit-check.txt`.
 
 Đây là phát hiện lỗi/sửa file, **không chống giả mạo**: sửa file rồi tạo lại
-`SHA256SUMS.txt`, hoặc sửa luôn script kiểm tra, vẫn có thể qua. Vụ 02/11/2026
+`TPMS-SHA256SUMS.txt`, hoặc sửa luôn script kiểm tra, vẫn có thể qua. Vụ 02/11/2026
 bị bắt được vì danh sách hash cũ còn nguyên. Không triển khai ký số ở đây;
 script kiểm tra chữ ký cũng có thể bị sửa trong lần cài đầu.
 

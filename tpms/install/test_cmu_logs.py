@@ -125,9 +125,9 @@ exit 0
                     and p.name not in ("calls", "sequence", "sequence.new")}
 
         put("usb/tpms-kit-check.sh", (HERE / "tpms-kit-check.sh").read_text())
-        put("usb/SHA256SUMS.txt", "0" * 64 + "  payload.txt\n")
+        put("usb/TPMS-SHA256SUMS.txt", "0" * 64 + "  payload.txt\n")
         put("usb/payload.txt", "damaged fixture\n")
-        put("usb/BUILD-INFO.txt", "version: fixture\nbranch: fixture\ncommit: fixture\n")
+        put("usb/TPMS-BUILD-INFO.txt", "version: fixture\nbranch: fixture\ncommit: fixture\n")
         before = car_files()
         env = dict(os.environ, CALLS=str(calls), SEQ=str(base / "sequence"))
 
@@ -163,7 +163,7 @@ exit 0
             assert (out / name).is_file(), name
         assert "CHANGED payload.txt" in (out / "tpms/kit-check.txt").read_text()
         assert "kit:" in (out / "tpms/kit-check.txt").read_text()
-        assert "version: fixture" in (out / "tpms/BUILD-INFO.txt").read_text()
+        assert "version: fixture" in (out / "tpms/TPMS-BUILD-INFO.txt").read_text()
         print("PASS: Log saves the full USB kit check and BUILD-INFO")
         assert "123456" in (out / "incident-before.txt").read_text()
         assert re.search(r"-rwx\S* .*stage_wifi\.sh", (out / "incident-before.txt").read_text())
