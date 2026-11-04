@@ -931,7 +931,7 @@
         }
         try {
             framework.common.startTimedSbn("system", "TpmsAlert", "typeL",
-                { sbnStyle: "Style02", imagePath1: SBN_ICON, text1: notifyText(probs) });
+                { sbnStyle: "Style02", imagePath1: SBN_ICON, text1: notifyText(probs), appData: "tpms-notice" });
         } catch (e) { /* no notification: the screen and the widget still show it */ }
         alertBeep();
     }

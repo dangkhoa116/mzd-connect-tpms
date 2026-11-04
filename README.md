@@ -43,6 +43,15 @@ the private firmware's stock Multicontroller; see
 evidence and the vehicle checks still required. Version 1.0.6 packages this
 focus recovery change; vehicle acceptance is still pending.
 
+TPMS marks its native status-bar requests with `appData: "tpms-notice"`.
+When the updated Traffic add-on is also loaded, these requests share its
+isolated native SbnCtrl drawing document. TPMS's warning conditions, reminder
+interval, beep, queue priority and five-second display stay unchanged.
+Without that optional renderer, the stock Mazda factory handles the request.
+Four combined 25-minute ARM Opera emulator runs completed with the updated
+Traffic renderer. Residual RSS growth of about 0.15–0.25 MiB/min remains;
+this is not a zero-growth claim or physical-vehicle acceptance.
+
 ### Other brands: sensors that broadcast
 
 Many cheap BLE TPMS sensors need no receiver box, because each sensor
