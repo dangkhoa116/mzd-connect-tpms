@@ -9,8 +9,11 @@ OK=0; CHANGED=0; MISSING=0; UNLISTED=0; INVALID=0
 LISTED='
 '
 # Keep in step with FILES/SWFILES in tpms-install.sh (tested in Python).
-# This list must never come from the manifest being checked.
-REQUIRED="tpms-kit-check.sh tpms-install.sh tpms-touch.sh tpms-rollback.sh tpms-precheck.sh tpms-v3.sh install-patches.sh
+# This list must never come from the manifest being checked. TPMS's own
+# files only: the launcher (install-patches.sh) and TouchTune's files may be
+# another kit's on a shared stick, so they are neither required nor listed.
+MANIFEST=TPMS-SHA256SUMS.txt
+REQUIRED="tpms-kit-check.sh tpms-install.sh tpms-touch.sh tpms-rollback.sh tpms-precheck.sh tpms-v3.sh TPMS-BUILD-INFO.txt
 tpms-kit/tpms-boot.sh tpms-kit/tpms-loader.js tpms-kit/tpmsd.lua tpms-kit/tpms-cmd.lua
 tpms-kit/hmi/tpms.js tpms-kit/hmi/tpms.css tpms-kit/hmi/car.png tpms-kit/hmi/stage.png
 tpms-kit/hmi/glow.png tpms-kit/hmi/glow-bad.png tpms-kit/hmi/scan.png tpms-kit/hmi/gear.png
@@ -18,8 +21,8 @@ tpms-kit/hmi/carx_top.png tpms-kit/hmi/carx_front.png
 tpms-kit/hmi/IcnTpmsLang_En.png tpms-kit/hmi/IcnTpmsLang_Ds.png
 tpms-kit/hmi/IcnTpmsSwap_En.png tpms-kit/hmi/IcnTpmsSwap_Ds.png
 tpms-kit/tpms-bds-wrapper.sh tpms-kit/libtpms-v3.so tpms-kit/ble.bts"
-if [ ! -f SHA256SUMS.txt ]; then
-    echo 'MISSING SHA256SUMS.txt - Bo cai khong co danh sach kiem tra / kit has no checksum list'
+if [ ! -f "$MANIFEST" ]; then
+    echo "MISSING $MANIFEST - Bo cai khong co danh sach kiem tra / kit has no checksum list"
     MISSING=1
 elif ! command -v sha256sum >/dev/null 2>&1 && ! command -v openssl >/dev/null 2>&1; then
     echo 'ERROR SHA-256 unavailable (need sha256sum or openssl)'
@@ -31,23 +34,23 @@ else
         case "$rest" in
             '  '*) file=${rest#'  '} ;;
             ' *'*) file=${rest#' *'} ;;
-            *) echo 'INVALID SHA256SUMS.txt - expected hash and relative path'; INVALID=$((INVALID + 1)); continue ;;
+            *) echo "INVALID $MANIFEST - expected hash and relative path"; INVALID=$((INVALID + 1)); continue ;;
         esac
         case "$hash" in
             *[!0-9a-f]*|'') hash=invalid ;;
         esac
         case "$file" in
             ''|/*|../*|*/../*|*/..|./*|*/./*|*/.|*.up|*\\*)
-                echo 'INVALID SHA256SUMS.txt - unsafe or unsupported path'; INVALID=$((INVALID + 1)); continue ;;
+                echo "INVALID $MANIFEST - unsafe or unsupported path"; INVALID=$((INVALID + 1)); continue ;;
         esac
         if [ "${#hash}" != 64 ]; then
-            echo "INVALID SHA256SUMS.txt - bad hash for $file"
+            echo "INVALID $MANIFEST - bad hash for $file"
             INVALID=$((INVALID + 1)); continue
         fi
         case "$LISTED" in
             *"
 $file
-"*) echo "INVALID SHA256SUMS.txt - duplicate $file"; INVALID=$((INVALID + 1)); continue ;;
+"*) echo "INVALID $MANIFEST - duplicate $file"; INVALID=$((INVALID + 1)); continue ;;
         esac
         LISTED="$LISTED$file
 "
@@ -70,7 +73,7 @@ $file
                 echo "CHANGED $file"; CHANGED=$((CHANGED + 1))
             fi
         fi
-    done < SHA256SUMS.txt
+    done < "$MANIFEST"
 fi
 for file in $REQUIRED; do
     case "$LISTED" in

@@ -64,7 +64,7 @@ class Integrity(unittest.TestCase):
         p = self.usb / "tpms-touch.sh"
         p.write_text(p.read_text().replace("/sys/class/gpio/Watchdog Disable/value",
                                          self.c.t + "/sys/class/gpio/Watchdog Disable/value"))
-        self.shipped = [line[66:] for line in (self.usb / "SHA256SUMS.txt").read_text().splitlines()]
+        self.shipped = [line[66:] for line in (self.usb / "TPMS-SHA256SUMS.txt").read_text().splitlines()]
         # All post-build differences above are solely test isolation.
         self.seal()
 
@@ -101,18 +101,24 @@ class Integrity(unittest.TestCase):
         self.assertIn("BO CAI BI SUA / kit modified", self.c.stublog())
 
     def test_clean_builder_install(self):
-        names = (self.usb / "SHA256SUMS.txt").read_text().splitlines()
+        names = (self.usb / "TPMS-SHA256SUMS.txt").read_text().splitlines()
         paths = [line[66:] for line in names]
         self.assertEqual(paths, sorted(paths))
         self.assertNotIn(self.up, paths)
-        self.assertNotIn("SHA256SUMS.txt", paths)
+        self.assertNotIn("TPMS-SHA256SUMS.txt", paths)
         self.assertTrue((self.usb / self.up).exists())
         self.assertFalse((Path(self.c.t) / "SHOULD-NOT-EXIST").exists())
-        for name in ("BUILD-INFO.txt", "VERSION", "CREDITS.txt", "SOURCE.txt",
-                     "TI128x-INIT-BLE.bts", "libtpms-v3.so", "go.sh", "dev.html",
-                     "mp3title.txt", "js/fixture.bin", "css/fixture.bin", "mp3/fixture.bin"):
+        for name in ("TPMS-BUILD-INFO.txt", "TI128x-INIT-BLE.bts", "libtpms-v3.so",
+                     "tpms-kit-check.sh", "tpms-touch.sh", "TPMS-INSTALL-STEPS.txt"):
             self.assertIn(name, paths)
-        info = (self.usb / "BUILD-INFO.txt").read_text()
+        # another kit's on a shared stick, or a common name: shipped, not listed
+        for name in ("install-patches.sh", "cmu-logs.sh", "LOG-STEPS.txt", "VERSION", "CREDITS.txt",
+                     "SOURCE.txt", "go.sh", "dev.html", "mp3title.txt", "LICENSE", "NOTICE",
+                     "js/fixture.bin", "css/fixture.bin", "mp3/fixture.bin", "SHA256SUMS.txt", "BUILD-INFO.txt"):
+            self.assertNotIn(name, paths)
+        for name in ("install-patches.sh", "cmu-logs.sh", "VERSION", "CREDITS.txt", "js/fixture.bin"):
+            self.assertTrue((self.usb / name).exists(), name)
+        info = (self.usb / "TPMS-BUILD-INFO.txt").read_text()
         self.assertIn("version: " + VERSION, info)
         self.assertRegex(info, r"commit: [0-9a-f]{40}")
         rc, out = self.touch()
@@ -137,26 +143,48 @@ class Integrity(unittest.TestCase):
                 changed.append(p.relative_to(self.usb).as_posix())
         p = self.usb / "CREDITS.txt"
         p.write_bytes(p.read_bytes().split(b"## Author")[0])
-        changed.append("CREDITS.txt")
         self.assertIn("tpms-v3.sh", changed)
-        self.blocked("CHANGED CREDITS.txt")
+        # TPMS's own scripts all name the change; the shared launcher, Log
+        # collector and CREDITS.txt are not TPMS's to list (shared stick).
+        # The popup names the first one in the list's order.
+        own = [n for n in self.shipped if n in changed]
+        self.assertIn("tpms-touch.sh", own)
+        self.assertIn("tpms-kit/tpms-bds-wrapper.sh", own)
+        self.blocked("CHANGED " + own[0])
         log = self.c.read("usb/tpms-touch.log").decode()
-        for name in changed:
+        for name in own:
             self.assertIn("CHANGED " + name + "\n", log)
+
+    def test_shared_stick_other_kits_files(self):
+        # Another kit unpacked over this one (Replace All): its own checksum
+        # list, build record, a newer launcher, TouchTune's assets, the shared
+        # Log collector and common names. TPMS's kit is whole: it installs.
+        (self.usb / "SHA256SUMS.txt").write_text("0" * 64 + "  carplay-touch.sh\n")
+        (self.usb / "BUILD-INFO.txt").write_text("version: 9.9.9\nbranch: carplay\n")
+        for name in ("install-patches.sh", "cmu-logs.sh"):
+            p = self.usb / name
+            p.write_bytes(p.read_bytes() + b"# another kit's copy\n")
+        for name in ("VERSION", "CREDITS.txt", "LICENSE", "js/fixture.bin", "LOG-STEPS.txt"):
+            (self.usb / name).write_bytes(b"another kit\n")
+        rc, out = self.checkkit()
+        self.assertEqual(rc, 0, out)
+        rc, out = self.touch()
+        self.assertEqual(rc, 75, out + self.c.read("usb/tpms-touch.log").decode())
+        self.assertIn(b"TPMS bds wrapper", self.c.read("jci/bds/bds"))
 
     def test_missing_payload(self):
         (self.usb / "tpms-kit/tpmsd.lua").unlink()
         self.blocked("MISSING tpms-kit/tpmsd.lua")
 
     def test_unlisted_required_payload(self):
-        p = self.usb / "SHA256SUMS.txt"
+        p = self.usb / "TPMS-SHA256SUMS.txt"
         p.write_text("".join(line for line in p.read_text().splitlines(True)
                              if not line.endswith("  tpms-kit/tpms-loader.js\n")))
         self.blocked("UNLISTED tpms-kit/tpms-loader.js")
 
     def test_missing_manifest(self):
-        (self.usb / "SHA256SUMS.txt").unlink()
-        self.blocked("MISSING SHA256SUMS.txt")
+        (self.usb / "TPMS-SHA256SUMS.txt").unlink()
+        self.blocked("MISSING TPMS-SHA256SUMS.txt")
         self.assertIn("kit has no checksum list", self.c.read("usb/tpms-touch.log").decode())
 
     def test_missing_checker(self):
@@ -186,11 +214,11 @@ class Integrity(unittest.TestCase):
                 elif mode == "missing":
                     rollback.unlink()
                 elif mode == "unlisted":
-                    p = self.usb / "SHA256SUMS.txt"
+                    p = self.usb / "TPMS-SHA256SUMS.txt"
                     p.write_text("".join(line for line in p.read_text().splitlines(True)
                                          if not line.endswith("  tpms-rollback.sh\n")))
                 elif mode == "no-manifest":
-                    (self.usb / "SHA256SUMS.txt").unlink()
+                    (self.usb / "TPMS-SHA256SUMS.txt").unlink()
                 else:
                     (self.usb / "tpms-kit-check.sh").rename(self.usb / "checker-saved")
                 before = self.c.tree()
@@ -277,9 +305,9 @@ class Integrity(unittest.TestCase):
         self.assertIn("CHANGED " + name, out)
 
     def test_invalid_manifest_fails_closed(self):
-        p = self.usb / "SHA256SUMS.txt"
+        p = self.usb / "TPMS-SHA256SUMS.txt"
         p.write_text(p.read_text() + "0" * 64 + "  ../outside\n")
-        self.blocked("INVALID SHA256SUMS.txt")
+        self.blocked("INVALID TPMS-SHA256SUMS.txt")
 
     def test_required_list_tracks_installer(self):
         install = (Path(HERE) / "tpms-install.sh").read_text()

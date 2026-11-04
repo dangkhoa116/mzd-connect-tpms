@@ -156,6 +156,9 @@ def check(src, dst):
 
 
 def copy(src, dst):
+    # Kit names use "/" (hmi/tpms.js); a \\?\ path on Windows takes no "/"
+    # at all (Errno 22 after the root files were already written).
+    dst = dst.replace("/", os.sep)
     with open(src, "rb") as f:
         data = f.read()
     if dst.endswith(".txt"):
@@ -178,6 +181,18 @@ def version():
     return v, None
 
 
+# TPMS's own checksum list and build record. Not SHA256SUMS.txt or
+# BUILD-INFO.txt: another kit unpacked onto the same stick can bring files of
+# those names and would make TPMS refuse a kit that is whole.
+MANIFEST = "TPMS-SHA256SUMS.txt"
+BUILD_INFO = "TPMS-BUILD-INFO.txt"
+# On a stick shared with other kits these may be another kit's bytes (the
+# launcher keeps the newest of its kind, TouchTune's trigger and assets, the
+# shared Log collector) or carry a common name: not TPMS's to check. The
+# author's line is in every TPMS script, which the list does cover.
+SHARED = ("install-patches.sh", "cmu-logs.sh", "LOG-STEPS.txt", "VERSION", "CREDITS.txt")
+
+
 def manifest(dest, names):
     """Only shipped files, never runtime logs/backups or other kits on a USB.
 
@@ -186,13 +201,13 @@ def manifest(dest, names):
     """
     lines = []
     for name in sorted(set(names)):
-        if name == "SHA256SUMS.txt" or name.endswith(".up"):
+        if name == MANIFEST or name.endswith(".up"):
             continue
         if any(c in name for c in "\\\r\n"):
             raise ValueError("unsupported manifest path: %r" % name)
         digest = hashlib.sha256((Path(dest) / name).read_bytes()).hexdigest()
         lines.append("%s  %s\n" % (digest, name))
-    target = Path(dest) / "SHA256SUMS.txt"
+    target = Path(dest) / MANIFEST
     target.with_suffix(".txt.new").write_bytes("".join(lines).encode("utf-8"))
     target.with_suffix(".txt.new").replace(target)
 
@@ -281,11 +296,10 @@ def main():
                 raise
             time.sleep(0.5)
     info = "version: %s\nbranch: %s\ncommit: %s\n" % (ver, branch, commit)
-    (Path(dest) / "BUILD-INFO.txt").write_bytes(info.encode("utf-8"))
-    shipped = list(ROOT_FILES) + ["tpms-kit/" + n for n in KIT_FILES]
-    shipped += list(external) + ["install-patches.sh", "BUILD-INFO.txt"]
+    (Path(dest) / BUILD_INFO).write_bytes(info.encode("utf-8"))
+    shipped = [n for n in ROOT_FILES if n not in SHARED] + ["tpms-kit/" + n for n in KIT_FILES] + [BUILD_INFO]
     manifest(dest, shipped)                 # always the LAST build step
-    n = len(shipped) + 1
+    n = len(ROOT_FILES) + len(KIT_FILES) + len(external) + 3
     print("kit %s written to %s (%d files)" % (ver, dest, n))
 
 

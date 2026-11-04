@@ -63,7 +63,7 @@ if [ -f "$USB/tpms-kit-check.sh" ]; then
 else
     printf '%s\n' 'MISSING tpms-kit-check.sh - cannot verify the USB kit' > "$OUT/tpms/kit-check.txt" || FAILED=1
 fi
-save "$USB/BUILD-INFO.txt" tpms/BUILD-INFO.txt
+save "$USB/TPMS-BUILD-INFO.txt" tpms/TPMS-BUILD-INFO.txt
 
 # Capture the incident before reading archived logs. No D-Bus or device access.
 snapshot() {
