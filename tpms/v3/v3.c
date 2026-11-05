@@ -1064,8 +1064,15 @@ static void ad_scan(const unsigned char *d, unsigned n,
  *     "BR" (the sensors with service 0x27A5),
  *   - the 16-bit service 0x27A5,
  *   - manufacturer data 00 01 + 16 bytes (ZEEPIN / TP630: id, pressure,
- *     temperature, battery, alarm).
+ *     temperature, battery, alarm),
+ *   - an iBeacon (02 15) with the VIETMAP BT10 / Malide TPMS proximity UUID
+ *     858c8986-eb10-41b2-b39e-81bf7734b6eb, any company number, the way the
+ *     VIETMAP Live app's Malide SDK takes it.
  * The decoding is tpmsd.lua's. */
+static const unsigned char VIETMAP_UUID[16] = {
+    0x85, 0x8c, 0x89, 0x86, 0xeb, 0x10, 0x41, 0xb2,
+    0xb3, 0x9e, 0x81, 0xbf, 0x77, 0x34, 0xb6, 0xeb
+};
 static int tpms_like(const unsigned char *d, unsigned n)
 {
     unsigned i = 0;
@@ -1084,6 +1091,10 @@ static int tpms_like(const unsigned char *d, unsigned n)
                 if (uuid16_is(d + i + 2 + k, 16, 0x27a5)) return 1;
         } else if (type == 0xFF) {
             if (len == 19 && d[i + 2] == 0x00 && d[i + 3] == 0x01) return 1;
+            if (len == 26 && d[i + 4] == 0x02 && d[i + 5] == 0x15) {
+                for (k = 0; k < 16 && d[i + 6 + k] == VIETMAP_UUID[k]; k++) {}
+                if (k == 16) return 1;
+            }
         }
         i += len + 1;
     }

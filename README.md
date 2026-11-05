@@ -58,13 +58,15 @@ Many cheap BLE TPMS sensors need no receiver box, because each sensor
 broadcasts its own readings. While the library scans and no THACO box is
 connected, it passes such sensors' advertising data to the daemon as `A`
 lines. It does not decode them and does not connect to them. `tpmsd.lua`
-decodes them by brand. Two formats are supported so far, both published
-with a real capture:
+decodes them by brand. Three formats are supported so far. TP630 and BR
+are published with a real capture; VIETMAP is recovered from an app and has
+no capture yet:
 
 | Brand | How it is recognised | Readings |
 | --- | --- | --- |
 | **TP630** (ZEEPIN and many "BLE TPMS" sensors) | manufacturer data `00 01` + 16 bytes | pressure (Pa), temperature, battery %, alarm, sensor number |
 | **BR** | name `BR` or service `0x27A5` | absolute pressure (0.1 psi); displayed gauge pressure is **estimated (~)** using an atmospheric offset; temperature, voltage, status |
+| **VIETMAP** BT10 (experimental, 1.0.8) | iBeacon `02 15` with UUID `858c8986-eb10-41b2-b39e-81bf7734b6eb` (Malide TPMS SDK in the VIETMAP Live app) | pressure (2.5 kPa steps), temperature; no battery or alarm in the beacon. See [VIETMAP.md](tpms/VIETMAP.md) |
 
 **Settings → TPMS devices → Individual sensors · 1 wheel** lists every sensor heard in the last 10 minutes,
 with its brand, the last four digits of its id and its pressure. Tap one and
@@ -342,7 +344,8 @@ Settings > Thông tin. Hộp thoại cài hiện bản trên USB ở tiêu đề
 ở dòng trạng thái.
 
 **Cảm biến hãng khác:** nhiều loại cảm biến BLE rẻ tự phát số liệu, không cần
-bộ thu. Hiện có bộ giải mã TP630 (ZEEPIN) và BR; áp suất BR là **ước lượng**, có dấu `~`.
+bộ thu. Hiện có bộ giải mã TP630 (ZEEPIN), BR và VIETMAP BT10 (thử nghiệm, lấy từ
+app VIETMAP Live, chưa có capture thật); áp suất BR là **ước lượng**, có dấu `~`.
 Vào **Cài đặt → Thiết bị TPMS** để
 xem các cảm biến xe đang nghe thấy, rồi chạm vào từng cái để chọn bánh.
 **Dùng bộ thu THACO** để quay lại dùng bộ thu. Xe chỉ dò cảm biến khi không nối với

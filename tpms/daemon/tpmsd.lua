@@ -527,6 +527,24 @@ local BRANDS = {
           return { p = psi >= 0 and round2(psi * 0.0689476) or nil, temp = t, volt = m[2] / 10,
                    alarm = bit(m[1], 7), estimated = true, invalid = psi < 0 }
       end },
+    -- VIETMAP BT10 (Malide TPMS SDK inside the VIETMAP Live app; APK-derived,
+    -- no capture yet, see VIETMAP.md): an iBeacon, 02 15, proximity UUID
+    -- 858c8986-eb10-41b2-b39e-81bf7734b6eb, any company number. Minor byte 1 =
+    -- pressure in 2.5 kPa; minor byte 2 = bit 7 part of the sensor's id, bits
+    -- 6..0 temperature + 40 C, 7F = no temperature. Major = the rest of the id.
+    { name = "VIETMAP",
+      match = function(ad)
+          local m = ad.mfr
+          if not (m and #m == 25 and m[3] == 0x02 and m[4] == 0x15) then return false end
+          local uuid = { 0x85,0x8c,0x89,0x86,0xeb,0x10,0x41,0xb2,0xb3,0x9e,0x81,0xbf,0x77,0x34,0xb6,0xeb }
+          for k = 1, 16 do if m[4 + k] ~= uuid[k] then return false end end
+          return true
+      end,
+      decode = function(ad)
+          local m = ad.mfr
+          local t = m[24] % 128
+          return { p = round2(m[23] * 2.5 / 100), temp = t ~= 0x7F and t - 40 or nil, alarm = false }
+      end },
 }
 
 local function near_put(id, e, cache)

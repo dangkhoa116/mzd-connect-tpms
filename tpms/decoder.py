@@ -117,7 +117,16 @@ def decode_adv(data, br_offset=14.5):
         psi = (m[3] << 8 | m[4]) / 10 - br_offset
         return "BR", {"p": _r2(psi * 0.0689476) if psi >= 0 else None, "temp": t, "volt": m[1] / 10,
                       "alarm": bool(m[0] & 0x80), "estimated": True, "invalid": psi < 0}
+    # VIETMAP BT10 (Malide TPMS SDK in the VIETMAP Live APK, VIETMAP.md):
+    # iBeacon 02 15 + this proximity UUID, any company; minor = 2.5 kPa,
+    # then bit 7 id / bits 6..0 C + 40 (7F = none). APK-derived, no capture.
+    if m is not None and len(m) == 25 and m[2:4] == b"\x02\x15" and m[4:20] == VIETMAP_UUID:
+        t = m[23] & 0x7F
+        return "VIETMAP", {"p": _r2(m[22] * 2.5 / 100), "temp": t - 40 if t != 0x7F else None, "alarm": False}
     return "?", {}
+
+
+VIETMAP_UUID = bytes.fromhex("858c8986eb1041b2b39e81bf7734b6eb")
 
 
 def decode_70mai(data, address):

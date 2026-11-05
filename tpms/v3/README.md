@@ -36,7 +36,9 @@ byte stream exactly as it would without us, minus only what is ours.**
 looks like a TPMS sensor broadcasting its own readings goes to the daemon as
 `A <addr> <rssi> <hex ad>`, the advertising data unchanged. A sensor looks
 like that when its name has `TPMS` in it or is exactly `BR`, it lists service
-`0x27A5`, or its manufacturer data is `00 01` plus 16 bytes (ZEEPIN / TP630).
+`0x27A5`, its manufacturer data is `00 01` plus 16 bytes (ZEEPIN / TP630), or it
+is an iBeacon with the VIETMAP BT10 / Malide UUID `858c8986-…-81bf7734b6eb`
+(1.0.8, see `../VIETMAP.md`).
 Nothing else reaches the FIFO, and a box (`CX5-`/`TTC`/`FFE0`) is never an A
 line. The library decodes nothing and connects to nothing for this; brands
 are `tpmsd.lua`'s job, outside bds. In stay mode the gap between scan windows

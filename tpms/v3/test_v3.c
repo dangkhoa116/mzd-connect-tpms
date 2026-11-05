@@ -1960,6 +1960,20 @@ static void chain_sensors(const char *so, const char *child_exe, const char *log
     static const unsigned char mai_ad[] = { 0x19, 0xff, 0x34, 0x12,
         0xf6, 0xe5, 0xd4, 0xc3, 0xb2, 0xa1,
         0x17, 0x1e, 0, 0, 0x18, 0xfb, 4, 1, 0x19, 0x20, 2, 2, 0x1a, 0x21, 8, 3 };
+    /* VIETMAP BT10 (Malide iBeacon, APK-derived): id 1A2B, 230 kPa, 30 C */
+    static const unsigned char v_addr[6] = { 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6 };
+    static const unsigned char v_ad[] = { 0x02, 0x01, 0x06,
+        0x1A, 0xFF, 0x4C, 0x00, 0x02, 0x15,
+        0x85, 0x8C, 0x89, 0x86, 0xEB, 0x10, 0x41, 0xB2,
+        0xB3, 0x9E, 0x81, 0xBF, 0x77, 0x34, 0xB6, 0xEB,
+        0x1A, 0x2B, 0x5C, 0xC6, 0xC5 };
+    /* somebody's iBeacon: the same layout, another UUID */
+    static const unsigned char i_addr[6] = { 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x02 };
+    static const unsigned char i_ad[] = { 0x02, 0x01, 0x06,
+        0x1A, 0xFF, 0x4C, 0x00, 0x02, 0x15,
+        0x85, 0x8C, 0x89, 0x86, 0xEB, 0x10, 0x41, 0xB2,
+        0xB3, 0x9E, 0x81, 0xBF, 0x77, 0x34, 0xB6, 0xEC,
+        0x1A, 0x2B, 0x5C, 0xC6, 0xC5 };
     /* somebody's phone */
     static const unsigned char p_addr[6] = { 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01 };
     static const unsigned char p_ad[] = { 0x02, 0x01, 0x1A,
@@ -2070,6 +2084,10 @@ static void chain_sensors(const char *so, const char *child_exe, const char *log
                     chip_send(pkt, clen, 0);
                     clen = adv_any(pkt, mai_addr, 0x03, mai_ad, sizeof mai_ad, -65);
                     chip_send(pkt, clen, 0);
+                    clen = adv_any(pkt, v_addr, 0x03, v_ad, sizeof v_ad, -70);
+                    chip_send(pkt, clen, 0);
+                    clen = adv_any(pkt, i_addr, 0x03, i_ad, sizeof i_ad, -61);
+                    chip_send(pkt, clen, 0);
                 }
             }
         }
@@ -2101,6 +2119,9 @@ static void chain_sensors(const char *so, const char *child_exe, const char *log
     ck(strstr(lines, "A 112233445566 -66 0303a5270308425208ff281d130105a376\n") != 0,
        "the BR sensor's advertising data reached the daemon unchanged");
     ck(strstr(lines, "aabbccddee01") == 0, "the phone never reached the daemon");
+    ck(strstr(lines, "A c1c2c3c4c5c6 -70 0201061aff4c000215858c8986eb1041b2b39e81bf7734b6eb1a2b5cc6c5\n") != 0,
+       "the VIETMAP iBeacon sensor's advertising data reached the daemon unchanged");
+    ck(strstr(lines, "aabbccddee02") == 0, "another iBeacon never reached the daemon");
     ck(strstr(lines, "B a1b2c3d4e5f6 -65 19ff3412f6e5d4c3b2a1171e000018fb0401192002021a210803\n") != 0,
        "70mai receiver advertising reached the daemon as a B line");
     {
@@ -2128,7 +2149,8 @@ static void chain_sensors(const char *so, const char *child_exe, const char *log
             if (strstr(line, " D h=") && strstr(line, " tpms")) tpmsl++;
             if (strstr(line, "80eaca108a78") || strstr(line, "112233445566") ||
                 strstr(line, "aabbccddee01") || strstr(line, "788a10caea80") ||
-                strstr(line, "a1b2c3d4e5f6") || strstr(line, "f6e5d4c3b2a1")) addr = 1;
+                strstr(line, "a1b2c3d4e5f6") || strstr(line, "f6e5d4c3b2a1") ||
+                strstr(line, "c1c2c3c4c5c6") || strstr(line, "c6c5c4c3c2c1")) addr = 1;
             if ((strstr(line, "ABORT") && !strstr(line, "ABORT uart closing")) ||
                 strstr(line, "FILTER STOPPED") || strstr(line, "BROKEN")) bad = 1;
         }
