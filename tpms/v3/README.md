@@ -27,10 +27,10 @@ byte stream exactly as it would without us, minus only what is ours.**
 | **A shadow** | Parse the stream, pass everything through unchanged. No behaviour change at all. |
 | **A2 LE host** | Read extended features page 1 and the supported-command list, switch LE Host Support on if it is off, read page 1 back to prove it moved. Radio unused. Why: [trip 6](#what-trip-6-taught-us-the-chip-keeps-le-shut-until-it-is-asked). |
 | **B zero-RF** | Ask the chip the LE questions (buffer size, features, states). Radio unused. |
-| **C scan** | Passive scan, 15 ms every 320 ms, bounded rounds, matching the box by name (`CX5-`/`TTC`) or service `FFE0`. Remembers the first **connectable** match. In connect/all mode it then disables scanning immediately, waits for the acknowledgement and only then connects; scan-only mode keeps the full census window. |
+| **C scan** | Passive scan, 15 ms every 320 ms, bounded rounds, matching the box by name (`CX5-`/`TTC`) or service `FFE0`, or a VIETMAP TW50 by its name `Vietmap TPMS` (1.0.9). Remembers the first **connectable** match. In connect/all mode it then disables scanning immediately, waits for the acknowledgement and only then connects; scan-only mode keeps the full census window. |
 | **D connect** | `LE_Create_Connection` at a 100–120 ms connection interval, chosen to be gentle on the phone's classic link. |
-| **E att** | Discover the `FFE1` characteristic and its CCCD, write `0100` to switch notifications on, wait 500 ms, then write `BLE` to start the stream (`../PROTOCOL.md`). |
-| **F run** | Notifications → `F <hex>` lines plus `H up` heartbeats, for `TPMS_V3_RUNMS`, then a clean disconnect. |
+| **E att** | Discover the `FFE1` characteristic (it must have the notify property, 1.0.9) and its CCCD, write `0100` to switch notifications on, wait 500 ms, then write `BLE` to start the stream (`../PROTOCOL.md`). A TW50: the `FFE2` characteristic that notifies, its CCCD only, nothing else written (`../VIETMAP.md`). |
+| **F run** | Notifications → `F <hex>` lines (`V <hex>` from a TW50) plus `H up` heartbeats, for `TPMS_V3_RUNMS`, then a clean disconnect. |
 
 **Sensors with no box** (16 Oct 2026). While stage C scans, an advertiser that
 looks like a TPMS sensor broadcasting its own readings goes to the daemon as
@@ -39,8 +39,8 @@ like that when its name has `TPMS` in it or is exactly `BR`, it lists service
 `0x27A5`, its manufacturer data is `00 01` plus 16 bytes (ZEEPIN / TP630), or it
 is an iBeacon with the VIETMAP BT10 / Malide UUID `858c8986-…-81bf7734b6eb`
 (1.0.8, see `../VIETMAP.md`).
-Nothing else reaches the FIFO, and a box (`CX5-`/`TTC`/`FFE0`) is never an A
-line. The library decodes nothing and connects to nothing for this; brands
+Nothing else reaches the FIFO, and a box (`CX5-`/`TTC`/`FFE0`, or
+`Vietmap TPMS`) is never an A line. The library decodes nothing and connects to nothing for this; brands
 are `tpmsd.lua`'s job, outside bds. In stay mode the gap between scan windows
 also sends `H scan` once a second, because the daemon only writes `data.json`
 when a line comes. A sensor's address goes to the FIFO (RAM) and never to the

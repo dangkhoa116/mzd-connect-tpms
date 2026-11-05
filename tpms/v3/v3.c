@@ -28,22 +28,25 @@
  *   B zero-RF    ask the chip the LE questions (buffer size, features,
  *                states). Questions only, the radio is not used.
  *   C scan       passive scan, low duty, in bounded rounds, for the box's
- *                name (CX5-/TTC) or its FFE0 service.
+ *                name (CX5-/TTC) or its FFE0 service - or a VIETMAP TW50,
+ *                by its name "Vietmap TPMS" (../TW50.md).
  *   D connect    LE_Create_Connection to the box found in C, at a gentle
  *                connection interval so the phone's classic link is barely
  *                affected.
  *   E att        find FFE1 by discovery, switch its notifications on, wait,
  *                then write "BLE" to start the stream (../PROTOCOL.md).
- *   F run        notifications -> "F <hex>" lines, with "H up" heartbeats,
- *                for a bounded time, then disconnect cleanly.
+ *                A TW50: FFE2's notifications on, nothing written.
+ *   F run        notifications -> "F <hex>" lines ("V" from a TW50), with
+ *                "H up" heartbeats, for a bounded time, then disconnect
+ *                cleanly.
  *
  * SENSORS: while it scans, the advertising data of anything that looks like
  * a TPMS sensor broadcasting its own readings (no receiver box: see
  * tpms_like) goes to the daemon unchanged as "A <addr> <rssi> <hex>", and
  * stay mode sends "H scan" once a second meanwhile, so the daemon keeps its
  * file fresh. Nothing is decoded here and nothing is connected to: brands
- * are tpmsd.lua's business, outside bds. A box (CX5-/TTC/FFE0) is never an
- * A line.
+ * are tpmsd.lua's business, outside bds. A box (CX5-/TTC/FFE0, or a TW50)
+ * is never an A line.
  *
  * ABORT: any surprise - an unparseable byte, a missing or failed reply, an
  * ATT error, a short write, a full buffer - permanently stops us for this
@@ -735,6 +738,10 @@ static uint16_t ffe1_val, ffe1_cccd;
  * characteristic list ends; never write THACO's ASCII BLE to that handle. */
 static uint16_t icar_val, icar_desc_end, icar_desc_from;
 static int icar_profile;
+/* VIETMAP TW50 (../TW50.md): picked by its name only. Its notifications
+ * come on FFE2; FFE1 is its command input, so nothing is written there. */
+static int box_vm, tw50_profile;
+#define TW50_STALL_MS 300000UL       /* sensors report rarely when parked */
 /* Accept the Bluetooth base UUID in either ATT encoding. Never match a
  * vendor UUID merely because two of its bytes happen to contain FFE*. */
 static int uuid16_is(const unsigned char *p, unsigned n, uint16_t uuid)
@@ -909,7 +916,7 @@ static void emit_frame(const unsigned char *p, unsigned n)
 {
     char buf[160];
     unsigned o = 0, i;
-    buf[o++] = icar_profile ? 'C' : 'F'; buf[o++] = ' ';
+    buf[o++] = icar_profile ? 'C' : (tw50_profile ? 'V' : 'F'); buf[o++] = ' ';
     for (i = 0; i < n && o + 3 < sizeof buf; i++)
         o = put_hex8(buf, o, sizeof buf, p[i]);
     buf[o++] = '\n';
@@ -1101,8 +1108,9 @@ static int tpms_like(const unsigned char *d, unsigned n)
     return 0;
 }
 
-/* 70mai T01/T02 receiver: four wheel records in AD 0xff. The company
- * number is not known from a hardware capture yet. Require the embedded
+/* 70mai T01/T02 receiver: four wheel records in AD 0xff. One T01 captured
+ * on a PC used company 0059 (../fixtures/70mai-t01-real-2026-10-27.json);
+ * one receiver does not settle every model's. Require the embedded
  * MAC to match the advertiser and a complete, bounded payload instead of
  * guessing a company ID or forwarding every manufacturer's data. This
  * also works when the name is only in an unrequested scan response. */
@@ -1145,7 +1153,7 @@ static void log_report(const unsigned char *r, unsigned n)
 {
     const unsigned char *addr, *name, *data;
     unsigned dlen, nlen, i;
-    int ffe0, match, tpms;
+    int ffe0, match, tpms, vm;
     unsigned short h;
     signed char rssi;
     char buf[352];
@@ -1159,9 +1167,10 @@ static void log_report(const unsigned char *r, unsigned n)
     rssi = (signed char)r[9 + dlen];
     h = hash16(addr, 6);
     ad_scan(data, dlen, &name, &nlen, &ffe0);
-    match = ffe0 || (name && nlen &&
-                     (ci_contains(name, nlen, "cx5-") ||
-                      ci_contains(name, nlen, "ttc")));
+    vm = name && nlen && ci_contains(name, nlen, "vietmap tpms");
+    match = ffe0 || vm || (name && nlen &&
+                           (ci_contains(name, nlen, "cx5-") ||
+                            ci_contains(name, nlen, "ttc")));
     tpms = !match && tpms_like(data, dlen);
     n_reports++;
     seen_add(h);
@@ -1174,6 +1183,7 @@ static void log_report(const unsigned char *r, unsigned n)
         for (i = 0; i < 6; i++) box_addr[i] = addr[i];
         box_addr_type = r[1];
         box_rssi = rssi;
+        box_vm = vm;
         box_found = 1;
         have_addr = 1;
     }
@@ -1317,6 +1327,7 @@ static void att_in(const unsigned char *p, unsigned n)
         if (att_step == A_CHARS && p[4] == 0x0A) {
             /* "attribute not found": the end of the characteristic list */
             if (!ffe1_val) {
+                if (box_vm) { inj_abort("no FFE2 characteristic on the TW50"); return; }
                 if (att_select_icar()) return;
                 inj_abort("no FFE1/FFE4 characteristic on the box"); return;
             }
@@ -1326,6 +1337,7 @@ static void att_in(const unsigned char *p, unsigned n)
         }
         if (att_step == A_DESC) {                /* no descriptor in range */
             if (icar_profile) { inj_abort("ICAR has no notification CCCD"); return; }
+            if (tw50_profile) { inj_abort("TW50 has no notification CCCD"); return; }
             att_step = A_CCCD;                   /* try the usual place */
             ffe1_cccd = (uint16_t)(ffe1_val + 1);
             att_advance();
@@ -1346,20 +1358,34 @@ static void att_in(const unsigned char *p, unsigned n)
             last = (uint16_t)(e[0] | (e[1] << 8));
             if (icar_val && !icar_desc_end && last > icar_val)
                 icar_desc_end = (uint16_t)(last - 1);
+            if (box_vm) {                        /* TW50: FFE2 that notifies */
+                if (uuid16_is(e + 5, len - 5, 0xffe2) &&
+                    (e[2] & 0x10) && !ffe1_val)
+                    ffe1_val = (uint16_t)(e[3] | (e[4] << 8));
+                continue;
+            }
             if (uuid16_is(e + 5, len - 5, 0xffe4) &&
                 (e[2] & 0x10) && !icar_val) {
                 icar_val = (uint16_t)(e[3] | (e[4] << 8));
             }
-            if (uuid16_is(e + 5, len - 5, 0xffe1))
+            /* THACO's FFE1 notifies (../PROTOCOL.md): one that cannot is
+             * not the box's stream, whatever its UUID */
+            if (uuid16_is(e + 5, len - 5, 0xffe1) && (e[2] & 0x10))
                 ffe1_val = (uint16_t)(e[3] | (e[4] << 8));
         }
-        if (ffe1_val) {
+        if (ffe1_val && box_vm) {
+            tw50_profile = 1;
+            fifo_line("I profile tw50\n", 15);
+            emit_mark_u("TW50 FFE2 value handle ", ffe1_val);
+            att_step = A_DESC;
+        } else if (ffe1_val) {
             fifo_line("I profile thaco\n", 16);
             emit_mark_u("FFE1 value handle ", ffe1_val);
             att_step = A_DESC;
         } else if (last && last < 0xFFFF) {
             att_scan_from = (uint16_t)(last + 1);  /* keep looking */
         } else {
+            if (box_vm) { inj_abort("no FFE2 characteristic on the TW50"); return; }
             if (att_select_icar()) return;
             inj_abort("no FFE1/FFE4 characteristic on the box");
             return;
@@ -1377,6 +1403,7 @@ static void att_in(const unsigned char *p, unsigned n)
             const unsigned char *e = p + i;
             last = (unsigned)(e[0] | (e[1] << 8));
             if (uuid16_is(e + 2, sz - 2, 0x2902) &&
+                !(tw50_profile && ffe1_cccd) &&
                 (!icar_profile || ((unsigned)(e[0] | (e[1] << 8)) > ffe1_val &&
                  (unsigned)(e[0] | (e[1] << 8)) <= (icar_desc_end ? icar_desc_end : 0xffff))))
                 ffe1_cccd = (uint16_t)(e[0] | (e[1] << 8));
@@ -1388,6 +1415,8 @@ static void att_in(const unsigned char *p, unsigned n)
             }
             inj_abort("ICAR has no notification CCCD"); return;
         }
+        if (!ffe1_cccd && tw50_profile) { inj_abort("TW50 has no notification CCCD"); return; }
+        /* THACO keeps its old guess, the usual place: the path the car ran */
         if (!ffe1_cccd) ffe1_cccd = (uint16_t)(ffe1_val + 1);
         emit_mark_u("CCCD handle ", ffe1_cccd);
         att_step = A_CCCD;
@@ -1421,9 +1450,10 @@ static void att_advance(void)
         break;
     case A_CCCD: ok = att_write_cccd(); break;
     case A_START:
-        ok = icar_profile ? 1 : att_write_ble();
+        ok = (icar_profile || tw50_profile) ? 1 : att_write_ble();
         if (ok) {
             emit_mark(icar_profile ? "ICAR notifications enabled (experimental)" :
+                      tw50_profile ? "TW50 notifications enabled (experimental)" :
                       "asked the box to start streaming");
             att_step = A_DONE;
             st = S_RUN;
@@ -1935,7 +1965,7 @@ static void conn_complete(const unsigned char *p, unsigned n)
     att_step = A_CHARS;
     att_scan_from = 0x0001;
     ffe1_val = ffe1_cccd = icar_val = icar_desc_end = icar_desc_from = 0;
-    icar_profile = 0;
+    icar_profile = tw50_profile = 0;
     att_advance();
 }
 
@@ -2188,7 +2218,8 @@ static void inj_tick(void)
             return;
         }
         if (stay && our_handle >= 0 &&
-            now - (last_frame_ms > run_from ? last_frame_ms : run_from) > stall_ms) {
+            now - (last_frame_ms > run_from ? last_frame_ms : run_from) >
+            (tw50_profile && stall_ms < TW50_STALL_MS ? TW50_STALL_MS : stall_ms)) {
             /* the app does the same on a silent link: start again */
             emit_mark("no frame from the box for a while - dropping the link "
                       "to start again");
@@ -2307,7 +2338,7 @@ static void relink(void)
     conn_cancel_sent = conn_cancel_due = 0;
     ffe1_val = ffe1_cccd = 0;
     icar_val = icar_desc_end = icar_desc_from = 0;
-    icar_profile = 0;
+    icar_profile = tw50_profile = 0;
     att_step = A_CHARS;
     inj_round = 0;
     fast_rounds = FAST_ROUNDS;

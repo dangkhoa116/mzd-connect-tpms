@@ -39,3 +39,10 @@ TP630 slot0x80–0x83 is only a diagnostic hint; the owner's manual wheel
 assignment stays authoritative. BR may need active scanning if its name/data
 only occurs in a scan response. Individual sensors now explains this; passive
 scan absence does not prove unsupported hardware.
+
+## Battery voltage
+
+The sensor's battery voltage (byte 1, 0.1 V) is decoded as `volt`. Since
+1.0.9 it also reaches the chosen wheel in `data.json` (`tyres.<wheel>.volt`),
+not only the Individual sensors list (`near`). The HMI does not show it yet,
+and no low-battery threshold is set from it: none is known for this sensor.

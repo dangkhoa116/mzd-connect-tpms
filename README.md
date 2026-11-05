@@ -64,7 +64,7 @@ no capture yet:
 
 | Brand | How it is recognised | Readings |
 | --- | --- | --- |
-| **TP630** (ZEEPIN and many "BLE TPMS" sensors) | manufacturer data `00 01` + 16 bytes | pressure (Pa), temperature, battery %, alarm, sensor number |
+| **TP630** (ZEEPIN and many "BLE TPMS" sensors) | manufacturer data `00 01` + 16 bytes | pressure (Pa), temperature, battery %, alarm, sensor number. Over 6.5 bar or outside −40..125 °C is shown as invalid (1.0.9) |
 | **BR** | name `BR` or service `0x27A5` | absolute pressure (0.1 psi); displayed gauge pressure is **estimated (~)** using an atmospheric offset; temperature, voltage, status |
 | **VIETMAP** BT10 (experimental, 1.0.8) | iBeacon `02 15` with UUID `858c8986-eb10-41b2-b39e-81bf7734b6eb` (Malide TPMS SDK in the VIETMAP Live app) | pressure (2.5 kPa steps), temperature; no battery or alarm in the beacon. See [VIETMAP.md](tpms/VIETMAP.md) |
 
@@ -100,11 +100,25 @@ actual BLE path; it does not establish compatibility with a real ICAR/70mai box.
 The connected receiver path now supports the ICAR APK's FFE4 notification /
 FC-XOR protocol, with four-wheel pressure and temperature, existing display
 rotation and alerts. Select **Use THACO / ICAR receiver** to clear any 70mai
-or individual-sensor selection. Discovery keeps THACO FFE1 precedence; ICAR
+or individual-sensor selection. Discovery keeps THACO FFE1 precedence (an
+FFE1 that cannot notify is not THACO's, 1.0.9); ICAR
 only enables notifications and does not send pairing/configuration commands.
 This was built from ICAR BT TPMS 4.04.01 and **synthetic tests**, without a
 receiver capture or vehicle trial. J31 compatibility remains unconfirmed.
 See [ICAR format, selection and trial limitations](tpms/ICAR.md).
+
+### VIETMAP TW50 receiver (experimental, 1.0.9)
+
+The car also connects to a receiver named `Vietmap TPMS`, the VIETMAP TW50.
+It switches on the receiver's FFE2 notifications and writes nothing else: no
+key check, reads or settings. It shows the four wheels' pressure and
+temperature, and the low-battery mark. The format was recovered from the
+VIETMAP Live app, with synthetic tests only. No receiver capture or car
+trial exists yet.
+
+The receiver probably takes one connection at a time, so the car and the
+phone app cannot both hold it. See [VIETMAP.md](tpms/VIETMAP.md) and the
+analysis in [TW50.md](tpms/TW50.md).
 
 ### 70mai T01/T02 receivers (experimental)
 
@@ -350,6 +364,12 @@ Vào **Cài đặt → Thiết bị TPMS** để
 xem các cảm biến xe đang nghe thấy, rồi chạm vào từng cái để chọn bánh.
 **Dùng bộ thu THACO** để quay lại dùng bộ thu. Xe chỉ dò cảm biến khi không nối với
 bộ thu THACO.
+
+**Bộ thu VIETMAP TW50** (thử nghiệm, 1.0.9): xe tự nối vào bộ thu tên
+`Vietmap TPMS`, chỉ bật notify, không ghi lệnh hay cài đặt gì. Bộ thu thường
+chỉ nhận một kết nối, nên khi xe đang nối thì app VIETMAP Live trên điện thoại
+có thể không nối được, và ngược lại. Chưa thử với bộ thu thật. Xem
+[VIETMAP.md](tpms/VIETMAP.md).
 
 **An toàn:** mỗi lần nổ máy thư viện chỉ được nạp vào bds một lần. Nếu bds
 khởi động lại trong cùng lần đó, phần còn lại chạy bds gốc nên xe không bị

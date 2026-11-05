@@ -383,14 +383,18 @@ static unsigned cs_build(unsigned char *p, unsigned op)
     return 7;
 }
 
+/* the box's name; a TW50 is matched by its name alone, so it has no FFE0 */
+static const char *adv_name = "CX5-TEST";
+
 static unsigned adv_build(unsigned char *p)
 {
-    static const char name[] = "CX5-TEST";
+    const char *name = adv_name;
     unsigned char ad[40];
-    unsigned a = 0, n = 0, i, nl = (unsigned)(sizeof name - 1);
+    unsigned a = 0, n = 0, i, nl = (unsigned)strlen(name);
+    int tw50 = name[0] == 'V';
 
     ad[a++] = 0x02; ad[a++] = 0x01; ad[a++] = 0x06;
-    ad[a++] = 0x03; ad[a++] = 0x03; ad[a++] = 0xE0; ad[a++] = 0xFF;
+    if (!tw50) { ad[a++] = 0x03; ad[a++] = 0x03; ad[a++] = 0xE0; ad[a++] = 0xFF; }
     ad[a++] = (unsigned char)(1 + nl); ad[a++] = 0x09;
     memcpy(ad + a, name, nl); a += nl;
 
@@ -1357,11 +1361,15 @@ static void test_bts_download(const char *so, const char *child_exe, int sel)
 }
 
 /* The whole chain - scan, connect, ATT, frames - against one kind of bds:
- * "child" reads in a plain loop, "jci" reads the way libjcibaseband does. */
+ * "child" reads in a plain loop, "jci" reads the way libjcibaseband does.
+ * box: 0 THACO, 1 ICAR (FFE4), 2 VIETMAP TW50 (FFE1 write, FFE2 notify). */
 static void chain_run(const char *so, const char *child_exe, const char *logf,
                       const char *kind, const char *what,
-                      const unsigned char *theirs, unsigned theirs_len, int icar)
+                      const unsigned char *theirs, unsigned theirs_len, int box)
 {
+    int icar = box == 1, tw50 = box == 2;
+    unsigned val = tw50 ? 0x0014 : BOX_VAL, cccd = tw50 ? 0x0015 : BOX_CCCD;
+    int saw_other_write = 0;
     unsigned char tx[4096], pkt[128];
     unsigned tx_len = 0;
     int mfd, sfd;
@@ -1374,6 +1382,7 @@ static void chain_run(const char *so, const char *child_exe, const char *logf,
     int credit_sent = 0;
 
     expect_len = 0;
+    adv_name = tw50 ? "Vietmap TPMS" : "CX5-TEST";
     unlink(logf);
     snprintf(outfile, sizeof outfile, "/tmp/v3-bds-received-%s.bin", kind);
     if (openpty(&mfd, &sfd, sname, NULL, NULL) != 0) { ck(0, "chain: no pty"); return; }
@@ -1527,7 +1536,24 @@ static void chain_run(const char *so, const char *child_exe, const char *logf,
                 unsigned char r[32];
                 if (tx_len < 5 + dlen) break;
                 if (alen >= 1) {
-                    if (a[0] == 0x08) {             /* Read By Type */
+                    if (a[0] == 0x08 && tw50) {     /* FFE1, then FFE2 */
+                        unsigned from = alen >= 3 ? (unsigned)(a[1] | (a[2] << 8)) : 0;
+                        r[0] = 0x09; r[1] = 0x07;
+                        if (from <= 0x10) {
+                            r[2] = 0x10; r[3] = 0x00; r[4] = 0x08;   /* write */
+                            r[5] = 0x11; r[6] = 0x00; r[7] = 0xE1; r[8] = 0xFF;
+                            box_att(r, 9);
+                        } else if (from <= 0x13) {
+                            r[2] = 0x13; r[3] = 0x00; r[4] = 0x10;   /* notify */
+                            r[5] = (unsigned char)(val & 0xff);
+                            r[6] = (unsigned char)(val >> 8);
+                            r[7] = 0xE2; r[8] = 0xFF;
+                            box_att(r, 9);
+                        } else {
+                            r[0] = 1; r[1] = 8; r[2] = a[1]; r[3] = a[2]; r[4] = 0x0a;
+                            box_att(r, 5);
+                        }
+                    } else if (a[0] == 0x08) {      /* Read By Type */
                         r[0] = 0x09; r[1] = 0x07;
                         r[2] = 0x10; r[3] = 0x00; r[4] = 0x10;
                         r[5] = (unsigned char)(BOX_VAL & 0xff);
@@ -1539,20 +1565,21 @@ static void chain_run(const char *so, const char *child_exe, const char *logf,
                         } else box_att(r, 9);
                     } else if (a[0] == 0x04) {      /* Find Information */
                         r[0] = 0x05; r[1] = 0x01;
-                        r[2] = (unsigned char)(BOX_CCCD & 0xff);
-                        r[3] = (unsigned char)(BOX_CCCD >> 8);
+                        r[2] = (unsigned char)(cccd & 0xff);
+                        r[3] = (unsigned char)(cccd >> 8);
                         r[4] = 0x02; r[5] = 0x29;
                         box_att(r, 6);
                     } else if (a[0] == 0x12 && alen >= 5) {   /* Write Request */
                         unsigned h = (unsigned)(a[1] | (a[2] << 8));
-                        if (h == BOX_CCCD && a[3] == 0x01 && a[4] == 0x00) {
+                        if (h == cccd && a[3] == 0x01 && a[4] == 0x00) {
                             notify_on = 1; saw_cccd = 1;
-                        }
+                        } else saw_other_write = 1;
                         r[0] = 0x13;
                         box_att(r, 1);
                     } else if (a[0] == 0x52) {      /* Write Command "BLE" */
                         if (alen >= 6 && a[3] == 'B' && a[4] == 'L' && a[5] == 'E')
                             saw_ble = 1;
+                        else saw_other_write = 1;
                     }
                 }
                 memmove(tx, tx + 5 + dlen, tx_len - 5 - dlen);
@@ -1560,11 +1587,11 @@ static void chain_run(const char *so, const char *child_exe, const char *logf,
             }
 
             /* once streaming, send tyre data like the box does */
-            if (notify_on && (icar || saw_ble) && frames_sent < 4) {
+            if (notify_on && (icar || tw50 || saw_ble) && frames_sent < 4) {
                 unsigned char r[16];
                 r[0] = 0x1B;
-                r[1] = (unsigned char)(BOX_VAL & 0xff);
-                r[2] = (unsigned char)(BOX_VAL >> 8);
+                r[1] = (unsigned char)(val & 0xff);
+                r[2] = (unsigned char)(val >> 8);
                 r[3] = 0x55; r[4] = 0xAA;
                 if (frames_sent == 1) {             /* temperatures */
                     r[5] = 0x77; r[6] = 0x88;
@@ -1582,6 +1609,13 @@ static void chain_run(const char *so, const char *child_exe, const char *logf,
                     for (j = 3; j < 12; j++) sum ^= r[j];
                     r[12] = (unsigned char)sum;
                     box_att(r, 13);
+                } else if (tw50) {                  /* TW50.md: 230 kPa, 25 C */
+                    static const unsigned char w[11] = {
+                        0x80, 0x81, 0xE6, 0x00, 0x19, 0x32, 0, 0, 0, 0, 0
+                    };
+                    memcpy(r + 3, w, 11);
+                    r[4] = (unsigned char)(0x81 + frames_sent);
+                    box_att(r, 14);
                 } else box_att(r, 11);
                 frames_sent++;
             }
@@ -1621,8 +1655,10 @@ static void chain_run(const char *so, const char *child_exe, const char *logf,
     ck(saw_idle_off == 1, "the chip refused an idle scan-off, as the car's does");
     ck(saw_connect == 1, "the library asked to connect to the box");
     ck(saw_cccd == 1, "notifications were switched on at the CCCD");
-    ck(icar ? saw_ble == 0 : saw_ble == 1,
+    ck(icar ? saw_ble == 0 : tw50 ? saw_ble == 0 && saw_other_write == 0 :
+       saw_ble == 1,
        icar ? "ICAR enabled notifications without writing THACO BLE" :
+       tw50 ? "TW50: nothing written but its CCCD" :
        "the box was asked to start streaming with BLE");
     ck(disconnected == 1, "the link was dropped again at the end");
 
@@ -1641,19 +1677,21 @@ static void chain_run(const char *so, const char *child_exe, const char *logf,
         char line[1024];
         FILE *f = fopen(logf, "r");
         int res = 0, match = 0, inv = 0, bad = 0, rew = 0, frames = 0;
-        int alive = 0;
+        int alive = 0, tw50_val = 0;
         while (f && fgets(line, sizeof line, f)) {
             if (strstr(line, "TPMS V3 RESULT: TYRE DATA READ")) res = 1;
-            if (strstr(line, "D MATCH") && strstr(line, "CX5-TEST")) match = 1;
+            if (strstr(line, "D MATCH") && strstr(line, adv_name)) match = 1;
             if (strstr(line, "byte invariant holds")) inv = 1;
             if (strstr(line, "credit event rewritten")) rew = 1;
-            if (strstr(line, icar ? "N fc 08" : "N 55 aa")) frames++;
+            if (strstr(line, icar ? "N fc 08" : tw50 ? "N 80 8" : "N 55 aa")) frames++;
+            if (tw50 && strstr(line, "TW50 FFE2 value handle 20")) tw50_val = 1;
             if (strstr(line, "alive, state")) alive++;
             if (strstr(line, "ABORT") || strstr(line, "FILTER STOPPED") ||
                 strstr(line, "BROKEN")) bad = 1;
         }
         if (f) fclose(f);
         ck(match == 1, "the box was recognised by name and service");
+        if (tw50) ck(tw50_val == 1, "TW50: FFE2 picked, not its write-only FFE1");
         ck(res == 1, "the log reports tyre data was read");
         ck(frames >= 2, "the notifications were decoded as frames");
         ck(rew == 1, "the shared credit event was rewritten, not swallowed");
@@ -1663,6 +1701,7 @@ static void chain_run(const char *so, const char *child_exe, const char *logf,
          * would take the preload away from a perfectly healthy bds */
         ck(alive >= 1, "the log carries proof of life for the watchdog");
     }
+    adv_name = "CX5-TEST";
 }
 
 /* Stay mode (TPMS_V3_RUNMS=0), what the installed add-on runs. The box
@@ -2269,6 +2308,12 @@ int main(int argc, char **argv)
         snprintf(ilog, sizeof ilog, "%s.icar", logf);
         chain_run(so, child_exe, ilog, "jci", "ICAR synthetic FFE4 receiver",
                   theirs, theirs_len, 1);
+    }
+    {
+        char vlog[300];
+        snprintf(vlog, sizeof vlog, "%s.tw50", logf);
+        chain_run(so, child_exe, vlog, "jci", "VIETMAP TW50 synthetic receiver",
+                  theirs, theirs_len, 2);
     }
     {
         char slog[300];

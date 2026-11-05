@@ -1,0 +1,155 @@
+{
+  "schema": 1,
+  "synthetic": true,
+  "source_build": "VIETMAP Live iOS 3.4.3 (179094172)",
+  "note": "Constructed from static arithmetic; no capture, no device execution. Battery byte is raw and isBatteryLow uses <10; percentage/voltage unknown. Gauge vs absolute unverified.",
+  "notifications": [
+    {
+      "name": "lf_normal",
+      "hex": "80 81 E6 00 19 32 00 00 00 00 00",
+      "expected": {
+        "kind": "event",
+        "wheel": "LF",
+        "pressure_kpa": 230,
+        "pressure_bar": 2.3,
+        "temperature_c": 25,
+        "battery_raw": 50,
+        "battery_low_by_app": false,
+        "alarm_raw": 0,
+        "alarm_enum_match": null
+      }
+    },
+    {
+      "name": "rr_cold_battery_alarm",
+      "hex": "80 84 FA 00 F6 05 12 34 56 78 02",
+      "expected": {
+        "kind": "event",
+        "wheel": "RR",
+        "pressure_kpa": 250,
+        "pressure_bar": 2.5,
+        "temperature_c": -10,
+        "battery_raw": 5,
+        "battery_low_by_app": true,
+        "alarm_raw": 2,
+        "alarm_enum_match": "battery"
+      }
+    },
+    {
+      "name": "rf_zero_c_combined_unverified",
+      "hex": "80 82 DC 00 00 32 00 00 00 00 03",
+      "expected": {
+        "kind": "event",
+        "wheel": "RF",
+        "pressure_kpa": 220,
+        "pressure_bar": 2.2,
+        "temperature_c": 0,
+        "battery_raw": 50,
+        "battery_low_by_app": false,
+        "alarm_raw": 3,
+        "alarm_enum_match": null
+      }
+    },
+    {
+      "name": "lr_high_pressure",
+      "hex": "80 83 90 01 50 32 00 00 00 00 08",
+      "expected": {
+        "kind": "event",
+        "wheel": "LR",
+        "pressure_kpa": 400,
+        "pressure_bar": 4.0,
+        "temperature_c": 80,
+        "battery_raw": 50,
+        "battery_low_by_app": false,
+        "alarm_raw": 8,
+        "alarm_enum_match": "pressureHigh"
+      }
+    },
+    {
+      "name": "lf_read_response",
+      "hex": "60 30 E6 00 19 32 00 00 00 00 00",
+      "expected": {
+        "kind": "read",
+        "wheel": "LF",
+        "pressure_kpa": 230,
+        "pressure_bar": 2.3,
+        "temperature_c": 25,
+        "battery_raw": 50,
+        "battery_low_by_app": false,
+        "alarm_raw": 0,
+        "alarm_enum_match": null
+      },
+      "note": "Same payload arithmetic; app read handler logs this response, event handler updates live list."
+    }
+  ],
+  "commands": [
+    {
+      "name": "read_monitor_params",
+      "hex": "60 13",
+      "changes_settings": false
+    },
+    {
+      "name": "read_lf",
+      "hex": "60 30",
+      "changes_settings": false
+    },
+    {
+      "name": "read_rf",
+      "hex": "60 31",
+      "changes_settings": false
+    },
+    {
+      "name": "read_lr",
+      "hex": "60 32",
+      "changes_settings": false
+    },
+    {
+      "name": "read_rr",
+      "hex": "60 33",
+      "changes_settings": false
+    },
+    {
+      "name": "auth_example_ABCDEF",
+      "hex": "FF FF 05 06 06 07 08 07",
+      "code": "ABCDEF",
+      "note": "Synthetic six-hex code; not a real device key, not proof a receiver accepts it."
+    },
+    {
+      "name": "monitor_serializer_words",
+      "hex": "40 13 B4 00 40 01 BE 00 4A 01 50",
+      "changes_settings": true,
+      "wire_words": [
+        180,
+        320,
+        190,
+        330
+      ],
+      "wire_temperature": 80,
+      "note": "Serializer-only synthetic example. Words interpreted by monitor comparison as front low/high, rear low/high; full UI setting call chain not certified."
+    },
+    {
+      "name": "welcome_on_ding",
+      "hex": "40 24 01 00",
+      "changes_settings": true,
+      "welcome": true,
+      "warning_type": 0
+    },
+    {
+      "name": "lf_rf_swap_synthetic_table",
+      "hex": "40 12 01 44 55 66 01 11 22 33 01 77 88 99 01 AA BB CC",
+      "changes_settings": true,
+      "table_ids": [
+        "445566",
+        "112233",
+        "778899",
+        "AABBCC"
+      ],
+      "enabled": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "note": "Synthetic original LF112233/RF445566/LR778899/RRAABBCC with first two records swapped. Full table rewrite, not a dedicated swap command."
+    }
+  ]
+}

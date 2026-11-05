@@ -484,7 +484,7 @@ def sensor_tests():
     check("learned: the map", got.get("learned") == {"fl": TP630[0], "fr": None, "rl": None, "rr": BR[0]},
           got.get("learned"))
     check("learned: fl from TP630", t["fl"] == {"p": 2.3, "temp": 27.9, "batt": 91, "alarm": False, "age": 0, "stale": False}, t["fl"])
-    check("learned: rr from BR", t["rr"] == {"p": 0.8, "temp": 19, "batt": None, "alarm": False, "estimated": True, "invalid": False, "age": 0, "stale": False}, t["rr"])
+    check("learned: rr from BR", t["rr"] == {"p": 0.8, "temp": 19, "batt": None, "alarm": False, "estimated": True, "invalid": False, "age": 0, "stale": False, "volt": 2.9}, t["rr"])
     check("learned: fr, rl empty", t["fr"]["p"] is None and t["rl"]["p"] is None, t)
     check("learned: box defaults", got["limits"] == {"low": 1.8, "high": 3.2, "temp": 75}, got["limits"])
     near = {n["id"]: n for n in got.get("near", [])}

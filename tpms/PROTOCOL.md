@@ -162,6 +162,12 @@ def checksum(b):                  # b = the eight bytes before it
 
 The app passes a ninth byte `0A` to that function, and the function **ignores
 it** - the checksum takes its place. So the wire frame is nine bytes, not ten.
+**Our decoders check it** (`tpmsd.lua`, `decoder.py`, 1.0.9): a nine-byte
+frame whose checksum fails is dropped. All 634 frames of the 5 Oct capture
+pass. Eight bytes with nothing after them, or followed by the next `55 AA`,
+are the old test fixtures' frames without a checksum and are still taken.
+A notification nothing decodes from does not make the data any newer.
+
 Bytes are written with `convertString.stringToBytes` (one `charCodeAt` per
 character), **not** the UTF-8 variant, so values above `0x7F` go out as single
 bytes.

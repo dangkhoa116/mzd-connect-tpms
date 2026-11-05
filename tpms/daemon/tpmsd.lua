@@ -16,6 +16,8 @@ protocol:
 Lines (see ../v3/v3.c):
   F <hex>                      one BLE notification from the THACO box
   C <hex>                      ICAR FFE4 notification (experimental FC protocol)
+  V <hex>                      VIETMAP TW50 FFE2 notification (experimental,
+                               ../TW50.md)
   H <state> <age_ms> <rssi>    heartbeat, once a second
   I <text>                     information, copied to the log
   A <addr> <rssi> <hex ad>     the advertising data of a TPMS sensor that
@@ -190,17 +192,38 @@ local function hex_bytes(hex)
     return b
 end
 
+-- The box's ninth byte (../PROTOCOL.md, "Checksum"): bytes 2..7 + 0xEA,
+-- modulo 255, inverted. Every frame of the 5 Oct capture checks out.
+local function checksum(f)
+    local s = 234
+    for j = 3, 8 do s = s + f[j] end
+    while s > 255 do s = s - 255 end
+    return 255 - s
+end
+
 -- A notification can carry more than one frame, or a frame with trailing
--- bytes. Take every 8 bytes that start with 55 AA.
+-- bytes. Take every frame that starts with 55 AA. A frame of the box is
+-- nine bytes and its checksum must hold. Eight bytes with nothing after
+-- them, or followed by the next 55 AA, are the old fixtures' frames
+-- without a checksum: still taken, as before.
 local function feed(bytes)
     local n, i, kinds = #bytes, 1, {}
     while i + 7 <= n do
         if bytes[i] == 0x55 and bytes[i + 1] == 0xAA then
             local f = {}
             for j = 0, 7 do f[j + 1] = bytes[i + j] end
-            local k = decode(f)
-            if k then kinds[#kinds + 1] = k end
-            i = i + 8
+            local c = bytes[i + 8]
+            if c == nil or (c == 0x55 and bytes[i + 9] == 0xAA) then
+                local k = decode(f)
+                if k then kinds[#kinds + 1] = k end
+                i = i + 8
+            elseif c == checksum(f) then
+                local k = decode(f)
+                if k then kinds[#kinds + 1] = k end
+                i = i + 9
+            else
+                i = i + 1 -- a bad checksum: look for the next 55 AA
+            end
         else
             i = i + 1
         end
@@ -402,9 +425,14 @@ local SENSOR_LIMITS = { low = 1.8, high = 3.2, temp = 75 }
 -- notification stream separate from THACO. Unknown status bytes are NOT
 -- interpreted as battery/alarm. No pairing or configuration commands.
 local ICAR = { buf = {}, seen = {}, last = nil, active = false }
-local function box_profile(icar)
-    ICAR.buf, ICAR.seen, ICAR.last, ICAR.active = {}, {}, nil, icar
-    S.have_frame, S.age = false, nil
+-- VIETMAP TW50, from the VIETMAP Live app (../TW50.md): one message per
+-- notification, no checksum. Same per-wheel freshness as ICAR.
+local TW50 = { seen = {}, last = nil, active = false }
+-- name: "thaco", "icar" or "tw50" (the library's "I profile" line)
+local function box_profile(name)
+    ICAR.buf, ICAR.seen, ICAR.last, ICAR.active = {}, {}, nil, name == "icar"
+    TW50.seen, TW50.last, TW50.active = {}, nil, name == "tw50"
+    S.have_frame, S.age, S.valid_at = false, nil, nil
     S.limits = { low = nil, high = nil, temp = nil }
     for _, k in ipairs(TYRES) do S.tyres[k] = { alarm = false } end
 end
@@ -419,7 +447,7 @@ local function xor8(a, b)
 end
 
 local function icar_feed(bytes)
-    if not ICAR.active then box_profile(true) end
+    if not ICAR.active then box_profile("icar") end
     local b, valid, changed = ICAR.buf, false, false
     for _, v in ipairs(bytes) do b[#b + 1] = v end
     while #b >= 2 do
@@ -453,6 +481,27 @@ local function icar_feed(bytes)
         end
     end
     return valid or changed
+end
+
+-- 80 81..84 = a wheel's event (FL FR RL RR): kPa as LE16 at 2-3, signed
+-- C at 4, battery at 5 (the app: low under 10), 6-9 unknown, 10 a warning
+-- code the app ignores too. The app drops an event whose battery is 0, and
+-- logs read replies (60 30..33) without showing them: so does this.
+local function tw50_feed(b)
+    if not TW50.active then box_profile("tw50") end
+    if #b < 11 or b[1] ~= 0x80 or b[2] < 0x81 or b[2] > 0x84 or b[6] == 0 then
+        return false
+    end
+    local k = TYRES[b[2] - 0x80]
+    local p, t = (b[3] + b[4] * 256) / 100, b[5] >= 128 and b[5] - 256 or b[5]
+    if p > 6.5 or t > 125 then -- the same display guard as ICAR
+        S.tyres[k] = { alarm = false, invalid = true }
+        return true
+    end
+    S.tyres[k] = { p = p, temp = t, alarm = false, low_batt = b[6] < 10 }
+    TW50.seen[k], TW50.last = uptime(), uptime()
+    S.have_frame, S.age = true, 0
+    return true
 end
 
 local function u32le(b, i) return b[i] + b[i + 1] * 256 + b[i + 2] * 65536 + b[i + 3] * 16777216 end
@@ -504,9 +553,16 @@ local BRANDS = {
       match = function(ad) local m = ad.mfr; return m and #m == 18 and m[1] == 0x00 and m[2] == 0x01 end,
       decode = function(ad)
           local m = ad.mfr
-          return { p = round2(u32le(m, 9) / 100000), temp = round2(s32le(m, 13) / 100),
-                   batt = m[17], alarm = m[18] ~= 0,
-                   slot = (m[3] >= 0x80 and m[3] <= 0x83) and (m[3] - 0x7F) or nil }
+          local p, t = round2(u32le(m, 9) / 100000), round2(s32le(m, 13) / 100)
+          local slot = (m[3] >= 0x80 and m[3] <= 0x83) and (m[3] - 0x7F) or nil
+          -- a display guard, not a protocol rule: no tyre is over 6.5 bar or
+          -- outside -40..125 C. Such a reading is shown as invalid and does
+          -- not count as heard. A battery over 100 % is not shown.
+          if p > 6.5 or t < -40 or t > 125 then
+              return { alarm = false, invalid = true, slot = slot }
+          end
+          return { p = p, temp = t, batt = m[17] <= 100 and m[17] or nil, alarm = m[18] ~= 0,
+                   slot = slot }
       end },
     -- "BR", service 0x27A5: status (bit 7 = no pressure), battery in 0.1 V,
     -- temperature C, absolute pressure in 0.1 psi (big endian), trailing
@@ -564,8 +620,9 @@ local function near_put(id, e, cache)
     if n > NEAR_MAX and oid then cache[oid] = nil end
 end
 
--- APK-derived 70mai T01/T02 receiver format; experimental until captured
--- on real hardware. B lines are separate from individual A-line sensors.
+-- 70mai T01/T02 receiver format, from the APK; one T01 was captured on a
+-- PC (../fixtures/70mai-t01-real-2026-10-27.json), not yet on the car or
+-- against the official app. B lines are separate from A-line sensors.
 local function receiver_line(rest)
     local id, rssi, hex = rest:match("^(%x+) (%-?%d+) (%x*)$")
     if not id or #id ~= 12 or #hex % 2 ~= 0 then return false end
@@ -583,10 +640,15 @@ local function receiver_line(rest)
         local invalid = bit(flags, 3)
         local t = m[o + 1]
         if t >= 128 then t = t - 256 end
+        -- alarm = any of the receiver's flags. leak (byte 3 bit 7) and fault
+        -- (byte 2 bit 1) stand apart: the HMI warns of them whatever its own
+        -- pressure limits say (the APK's setLeak / setFault).
         e.tyres[k] = { p = not invalid and m[o] / 10 or nil,
             temp = not invalid and t or nil, batt = nil,
             alarm = not invalid and (bit(flags, 1) or bit(alarms, 3) or bit(alarms, 4)
                 or bit(alarms, 5) or bit(alarms, 6) or bit(alarms, 7)) or false,
+            leak = not invalid and bit(alarms, 7) or false,
+            fault = not invalid and bit(flags, 1) or false,
             low_batt = not invalid and bit(flags, 2) or false }
     end
     near_put(id, e, RECEIVERS)
@@ -690,17 +752,23 @@ local function to_json()
     local tyres, limits, extra = S.tyres, S.limits, ""
     local connected = S.bridge == "up" and S.have_frame
     local age = S.have_frame and S.age or nil
-    if ICAR.active then
+    -- the heartbeat's age counts any notification; the data is only as new
+    -- as the last frame that decoded
+    if age and S.valid_at and now - S.valid_at > age then
+        age = math.floor((now - S.valid_at) * 10 + 0.5) / 10
+    end
+    local box = ICAR.active and ICAR or (TW50.active and TW50)
+    if box then
         tyres = {}
         for _, k in ipairs(TYRES) do
-            local a = ICAR.seen[k] and math.max(0, now - ICAR.seen[k]) or nil
+            local a = box.seen[k] and math.max(0, now - box.seen[k]) or nil
             tyres[k] = S.tyres[k].invalid and { alarm = false, invalid = true }
                 or (a and a <= SENSOR_LIVE and S.tyres[k] or { alarm = false, stale = a ~= nil, age = a })
         end
-        age = ICAR.last and math.max(0, now - ICAR.last) or nil
+        age = box.last and math.max(0, now - box.last) or nil
         connected = S.bridge == "up" and age ~= nil and age <= SENSOR_LIVE
         limits = SENSOR_LIMITS
-        extra = ',"src":"icar","experimental":true'
+        extra = ',"src":"' .. (box == ICAR and "icar" or "tw50") .. '","experimental":true'
     end
     if LEARN and LEARN.receiver then
         local e = RECEIVERS[LEARN.receiver]
@@ -722,7 +790,7 @@ local function to_json()
             local e = LEARN[k] and NEAR[LEARN[k]]
             if e and e.brand ~= "?" then
                 local a = math.max(0, now - e.at)
-                tyres[k] = { p = e.p, temp = e.temp, batt = e.batt, alarm = e.alarm and true or false,
+                tyres[k] = { p = e.p, temp = e.temp, batt = e.batt, volt = e.volt, alarm = e.alarm and true or false,
                     age = a, stale = a > SENSOR_LIVE, estimated = e.estimated, invalid = e.invalid }
                 if not e.invalid and (not newest or e.at > newest) then newest = e.at end
             else
@@ -743,10 +811,11 @@ local function to_json()
     for _, k in ipairs(TYRES) do
         local t = tyres[MAP[k]]
         local meta = ""
-        for _, name in ipairs({ "estimated", "invalid", "stale" }) do
+        for _, name in ipairs({ "estimated", "invalid", "stale", "leak", "fault" }) do
             if t[name] ~= nil then meta = meta .. ',"' .. name .. '":' .. bool(t[name]) end
         end
         if t.age ~= nil then meta = meta .. ',"age":' .. num(t.age) end
+        if t.volt ~= nil then meta = meta .. ',"volt":' .. num(t.volt) end
         parts[#parts + 1] = string.format('"%s":{"p":%s,"temp":%s,"batt":%s,"alarm":%s%s}',
             k, num(t.p), num(t.temp), num(t.batt), t.alarm and "true" or "false",
             (t.low_batt ~= nil and (',"low_batt":' .. bool(t.low_batt)) or "") .. meta)
@@ -796,14 +865,18 @@ local function process_line(line)
     line = line:gsub("[\r\n]+$", "")
     local tag, rest = line:match("^(%u) (.*)$")
     if tag == "F" then
-        if ICAR.active then box_profile(false) end
-        feed(hex_bytes(rest))
-        S.age = 0
+        if ICAR.active or TW50.active then box_profile("thaco") end
+        -- a notification nothing could be decoded from leaves the age alone
+        if #feed(hex_bytes(rest)) > 0 then S.age, S.valid_at = 0, uptime() end
         if not opt.once then append(FRAMES, FRAMES_MAX, string.format("%.1f %s", uptime(), rest)) end
         return true
     elseif tag == "C" then
         local valid = icar_feed(hex_bytes(rest))
         if not opt.once then append(FRAMES, FRAMES_MAX, string.format("%.1f C %s", uptime(), rest)) end
+        return valid
+    elseif tag == "V" then
+        local valid = tw50_feed(hex_bytes(rest))
+        if not opt.once then append(FRAMES, FRAMES_MAX, string.format("%.1f V %s", uptime(), rest)) end
         return valid
     elseif tag == "H" then
         local st, age, rssi = rest:match("^(%a+) (%-?%d+) (%-?%d+)")
@@ -820,8 +893,9 @@ local function process_line(line)
     elseif tag == "B" then
         return receiver_line(rest)
     elseif tag == "I" then
-        if rest == "profile icar" or rest == "profile thaco" then
-            box_profile(rest == "profile icar")
+        local profile = rest:match("^profile (%l[%l%d]*)$")
+        if profile == "icar" or profile == "thaco" or profile == "tw50" then
+            box_profile(profile)
             return true
         end
         log("bridge: " .. rest)

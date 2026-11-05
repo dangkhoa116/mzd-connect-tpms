@@ -14,6 +14,14 @@ TYRES = ("fl", "fr", "rl", "rr")          # byte order 4..7
 ALARM_BITS = {"fl": 0x10, "fr": 0x20, "rl": 0x40, "rr": 0x80}   # status byte, high nibble
 
 
+def checksum(b):
+    """The box's ninth byte (PROTOCOL.md): bytes 2..7 + 0xEA, mod 255, inverted."""
+    s = sum(b[2:8]) + 234
+    while s > 255:
+        s -= 255
+    return ~s & 0xFF
+
+
 class Decoder:
     def __init__(self):
         self.tyres = {k: {"p": None, "temp": None, "batt": None, "alarm": False} for k in TYRES}
@@ -22,9 +30,15 @@ class Decoder:
         self.connected = False
 
     def feed(self, frame, now=None):
-        """Apply one notification. Returns what it was, or None if ignored."""
+        """Apply one notification. Returns what it was, or None if ignored.
+
+        The box's frames are nine bytes and the ninth is the checksum. Eight
+        bytes alone (the old fixtures) or followed by the next 55 AA are
+        taken without one, as tpmsd.lua does."""
         b = bytes(frame)
         if len(b) < 8 or b[0] != 0x55 or b[1] != 0xAA:
+            return None
+        if len(b) > 8 and b[8:10] != b"\x55\xaa" and b[8] != checksum(b[:8]):
             return None
         kind = None
         if b[3] in (0x11, 0x00) and (b[2] == 0x00 or b[2] & 0x0F == 0x04):
@@ -106,10 +120,15 @@ def decode_adv(data, br_offset=14.5):
     # ZEEPIN / TP630 ("BLE TPMS"): 00 01, sensor 80..83, id, Pa u32 LE,
     # 0.01 C s32 LE, battery %, alarm
     if m is not None and len(m) == 18 and m[0] == 0x00 and m[1] == 0x01:
-        temp = int.from_bytes(m[12:16], "little", signed=True)
-        return "TP630", {"p": _r2(int.from_bytes(m[8:12], "little") / 100000), "temp": _r2(temp / 100),
-                         "batt": m[16], "alarm": m[17] != 0,
-                         "slot": m[2] - 0x7F if 0x80 <= m[2] <= 0x83 else None}
+        p = _r2(int.from_bytes(m[8:12], "little") / 100000)
+        temp = _r2(int.from_bytes(m[12:16], "little", signed=True) / 100)
+        slot = m[2] - 0x7F if 0x80 <= m[2] <= 0x83 else None
+        # display guard (no tyre is over 6.5 bar or outside -40..125 C),
+        # not a protocol rule; a battery over 100 % is not shown
+        if p > 6.5 or not -40 <= temp <= 125:
+            return "TP630", {"alarm": False, "invalid": True, "slot": slot}
+        return "TP630", {"p": p, "temp": temp, "batt": m[16] if m[16] <= 100 else None,
+                         "alarm": m[17] != 0, "slot": slot}
     # "BR", service 0x27A5: status, 0.1 V, C, 0.1 psi absolute (BE), check
     # (github.com/andi38/TPMS; github.com/upiir/arduino_tpms_tire_pressure)
     if m is not None and len(m) == 7 and (ad["name"] == "BR" or 0x27A5 in ad["uuid"]):
@@ -132,8 +151,11 @@ VIETMAP_UUID = bytes.fromhex("858c8986eb1041b2b39e81bf7734b6eb")
 def decode_70mai(data, address):
     """Experimental T01/T02 receiver advertising, recovered from APK 4.4.0.
 
-    Synthetic fixtures only; company ID and radio behavior need a capture.
-    One receiver carries four wheels, unlike decode_adv's single sensors.
+    One T01 was captured on a PC (fixtures/70mai-t01-real-2026-10-27.json);
+    not yet tried on the car or compared with the official app. One
+    receiver carries four wheels, unlike decode_adv's single sensors.
+    leak (byte 3 bit 7) and fault (byte 2 bit 1) are kept apart from the
+    pressure/temperature flags: the HMI warns of them whatever its limits.
     """
     m = ad_parse(bytes(data))["mfr"]
     if m is None or not 24 <= len(m) <= 27 or len(address) != 12:
@@ -147,7 +169,9 @@ def decode_70mai(data, address):
         tyres[wheel] = {"p": p / 10 if valid else None,
                         "temp": (t - 256 if t >= 128 else t) if valid else None,
                         "batt": None, "low_batt": bool(valid and flags & 4),
-                        "alarm": bool(valid and (flags & 2 or alarms & 0xf8))}
+                        "alarm": bool(valid and (flags & 2 or alarms & 0xf8)),
+                        "leak": bool(valid and alarms & 0x80),
+                        "fault": bool(valid and flags & 2)}
     return tyres
 
 

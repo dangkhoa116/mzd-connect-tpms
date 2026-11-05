@@ -110,6 +110,7 @@ static void rig_reset(void)
     att_step = A_CHARS; att_scan_from = 0x0001; active_scan = 0;
     ffe1_val = ffe1_cccd = 0; att_pause_until = 0;
     icar_val = icar_desc_end = icar_desc_from = 0; icar_profile = 0;
+    box_vm = tw50_profile = 0;
     l2_len = l2_want = 0;
     last_frame_ms = last_hb_ms = 0;
     box_notify_pending = box_notify_enabled = 0;
@@ -2552,6 +2553,63 @@ static void test_icar_att(void)
        "ICAR: missing descriptor aborts without guessing/writing a handle");
 }
 
+/* REVIEW-BRANDS-1.0.8: an FFE1 that cannot notify is not THACO's stream,
+ * so a notifying FFE4 beside it is used. And the TW50 (synthetic GATT from
+ * ../TW50.md): FFE2, its real CCCD only, nothing else written. */
+static void test_ffe1_role_and_tw50_att(void)
+{
+    unsigned char mixed[] = { 0x09, 7, 0x10, 0, 0x04, 0x11, 0, 0xe1, 0xff,
+                              0x20, 0, 0x10, 0x21, 0, 0xe4, 0xff };
+    unsigned char end[] = { 1, 8, 0x22, 0, 0x0a };
+    unsigned char vm1[] = { 0x09, 7, 0x10, 0, 0x08, 0x11, 0, 0xe1, 0xff };
+    unsigned char vm2[] = { 0x09, 7, 0x13, 0, 0x10, 0x14, 0, 0xe2, 0xff };
+    unsigned char vmend[] = { 1, 8, 0x15, 0, 0x0a };
+    unsigned char desc[] = { 5, 1, 0x15, 0, 2, 0x29, 0x16, 0, 2, 0x29 };
+    unsigned char nodesc[] = { 1, 4, 0x15, 0, 0x0a };
+    unsigned char ack[] = { 0x13 };
+    unsigned char note[] = { 0x1b, 0x14, 0, 0x80, 0x81, 0xe6, 0, 0x19, 0x32, 0, 0, 0, 0, 0 };
+    char lines[1024], tx[256];
+    int n;
+
+    rig_reset(); our_handle = 0x41; st = S_WAITATT;
+    att_in(mixed, sizeof mixed);
+    ck(!ffe1_val && st == S_WAITATT, "FFE1 without notify is not taken as THACO");
+    att_in(end, sizeof end);
+    ck(icar_profile && ffe1_val == 0x21 && att_step == A_DESC,
+       "a notifying FFE4 beside a write-only FFE1 is used");
+
+    rig_reset(); our_handle = 0x41; st = S_WAITATT; box_vm = 1;
+    att_in(vm1, sizeof vm1);
+    ck(!ffe1_val && !tw50_profile && st == S_WAITATT && att_scan_from == 0x11,
+       "TW50: write-only FFE1 skipped, discovery goes on");
+    att_in(vm2, sizeof vm2);
+    ck(tw50_profile && !icar_profile && ffe1_val == 0x14 && att_step == A_DESC,
+       "TW50: FFE2 with notify selected");
+    att_in(desc, sizeof desc);
+    ck(ffe1_cccd == 0x15 && att_step == A_CCCD, "TW50: the first CCCD after FFE2");
+    att_in(ack, sizeof ack);
+    while (recv(sv[1], tx, sizeof tx, MSG_DONTWAIT) > 0) ;
+    att_step = A_START; att_advance();
+    n = (int)recv(sv[1], tx, sizeof tx, MSG_DONTWAIT);
+    ck(st == S_RUN && att_step == A_DONE && n < 0, "TW50: run without writing anything");
+    att_in(note, sizeof note);
+    fifo_read(lines, sizeof lines);
+    ck(strstr(lines, "I profile tw50\n") && strstr(lines, "V 8081e60019320000000000\n"),
+       "TW50: profile line and the notification as a V line");
+    relink();
+    ck(!tw50_profile && !ffe1_val, "TW50: profile cleared before reconnect");
+
+    rig_reset(); our_handle = 0x41; st = S_WAITATT; box_vm = 1;
+    att_in(vm1, sizeof vm1); att_in(vm2, sizeof vm2);
+    while (recv(sv[1], tx, sizeof tx, MSG_DONTWAIT) > 0) ;
+    att_in(nodesc, sizeof nodesc);
+    ck(st == S_FAIL && !ffe1_cccd, "TW50: no CCCD found aborts, no guessed handle");
+
+    rig_reset(); our_handle = 0x41; st = S_WAITATT; box_vm = 1;
+    att_in(vm1, sizeof vm1); att_in(vmend, sizeof vmend);
+    ck(st == S_FAIL && !tw50_profile, "TW50: no FFE2 aborts, FFE1 is never used");
+}
+
 static void test_uuid_encodings_and_active_scan(void)
 {
     unsigned char u[16] = {0xfb,0x34,0x9b,0x5f,0x80,0,0,0x80,0,0x10,0,0,0xe0,0xff,0,0};
@@ -2679,6 +2737,7 @@ int main(void)
     test_bts_swap_rules();
     test_mai_advertising();
     test_icar_att();
+    test_ffe1_role_and_tw50_att();
     test_uuid_encodings_and_active_scan();
 
     printf("%d checks, %d failures\n", checks, fails);

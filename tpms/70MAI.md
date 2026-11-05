@@ -46,6 +46,9 @@ Each four-byte wheel record:
 Invalid readings become null and do not generate a low-battery warning.
 A battery-low flag is exposed separately as low_batt, not invented as a
 battery percentage. Fault/pressure/temperature/leak flags feed alarm.
+Leak (byte 3 bit 7) and fault (byte 2 bit 1) are also kept as `leak` and
+`fault` (1.0.9): the HMI warns of them even when the pressure and
+temperature are inside its limits, which otherwise decide the warning.
 Configured HMI thresholds override the fallback 1.8/3.2 bar and 75 Celsius;
 those defaults are not claimed to be thresholds read from a 70mai device.
 
