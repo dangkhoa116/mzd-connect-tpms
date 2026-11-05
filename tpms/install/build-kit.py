@@ -36,6 +36,8 @@ KIT_FILES = {
     "tpms-loader.js": os.path.join(HERE, "tpms-loader.js"),
     "tpmsd.lua": os.path.join(TPMS, "daemon", "tpmsd.lua"),
     "tpms-cmd.lua": os.path.join(TPMS, "daemon", "tpms-cmd.lua"),
+    # T611 USB receiver helper, built by ../usb/build.sh for the car's glibc
+    "tpms-t611": os.path.join(TPMS, "usb", "tpms-t611"),
     "hmi/tpms.js": os.path.join(TPMS, "hmi", "tpms.js"),
     "hmi/tpms.css": os.path.join(TPMS, "hmi", "tpms.css"),
 }
@@ -142,12 +144,14 @@ def place_launcher(dest, ours_path):
 # Anything that is really bytes, not text: the CR check below is about shell
 # and JS line endings and would reject every PNG on sight.
 BINARY_EXT = (".png", ".jpg", ".gif", ".bts", ".so")
+# ...and the programs, which have no extension at all
+BINARY_NAMES = ("tpms-t611",)
 
 
 def check(src, dst):
     if not os.path.isfile(src):
         return "%s missing" % src
-    if dst.endswith(BINARY_EXT):
+    if dst.endswith(BINARY_EXT) or os.path.basename(dst) in BINARY_NAMES:
         return None
     with open(src, "rb") as f:
         if b"\r" in f.read() and not dst.endswith(".txt"):

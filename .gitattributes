@@ -12,3 +12,5 @@
 *.so    binary
 *.bin   binary
 *.png   binary
+# the T611 helper is an ARM program
+tpms/usb/tpms-t611 binary

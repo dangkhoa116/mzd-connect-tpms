@@ -21,6 +21,8 @@ Lines (see ../v3/v3.c):
   A <addr> <rssi> <hex ad>     the advertising data of a TPMS sensor that
                                broadcasts its own readings (no box)
   B <addr> <rssi> <hex ad>     candidate 70mai receiver advertising (four wheels)
+  U <$...#> | U .              T611 USB receiver frame from ../usb/t611.c, or
+                               its once-a-second keepalive (experimental)
 
 Plain Lua 5.1 (the CMU's /usr/bin/lua): no C modules, no bit library.
 
@@ -455,13 +457,58 @@ local function icar_feed(bytes)
     return valid or changed
 end
 
+-- T611 USB receiver (SYT com.syt.tmps 1.1 APK, ../T611.md): tpms-t611
+-- hands over its ASCII frames as "U $...#". A wheel is
+-- "$" pos s1 s2 d hh tt "#": pos 0..3 = FL FR RL RR, pressure d + 0x hh * 10
+-- in 0.1 psi, temperature 0x tt - 40 C (tt 00 = no sensor). s1 bits: 3 signal
+-- lost, 2 low battery, 1 slow leak, 0 fast leak; s2: 3 hot, 2 high, 1 low.
+-- "$T" hh ll tt "#" = the receiver's own limits (psi, psi, C).
+local T611 = { seen = {}, last = nil, limits = nil, tyres = {} }
+local PSI_PER_BAR = 14.5
+
+local function round2(x) return math.floor(x * 100 + 0.5) / 100 end
+
+local function t611_line(rest)
+    if rest == "." then return true end   -- keepalive: data.json age moves on
+    local pos, s1, s2, d, hh, tt = rest:match("^%$([0-3])(%x)(%x)(%d)(%x%x)(%x%x)#$")
+    if pos then
+        local k = TYRES[tonumber(pos) + 1]
+        s1, s2, tt = tonumber(s1, 16), tonumber(s2, 16), tonumber(tt, 16)
+        if tt == 0 then
+            T611.tyres[k], T611.seen[k] = { alarm = false }, nil
+            return true
+        end
+        local p, t = round2((tonumber(d) + tonumber(hh, 16) * 10) / 10 / PSI_PER_BAR), tt - 40
+        if p > 6.5 or t > 125 then
+            T611.tyres[k] = { alarm = false, invalid = true }
+            return true
+        end
+        local lost = bit(s1, 3)
+        T611.tyres[k] = { p = p, temp = t, alarm = bit(s1, 0) or bit(s1, 1) or bit(s2, 1) or bit(s2, 2) or bit(s2, 3),
+            low_batt = bit(s1, 2), stale = lost or nil }
+        -- a wheel the receiver itself says it lost keeps its old time
+        if not lost then T611.seen[k], T611.last = uptime(), uptime() end
+        return true
+    end
+    local hi, lo, tl = rest:match("^%$T(%x%x)(%x%x)(%x%x)#$")
+    if hi then
+        hi, lo, tl = tonumber(hi, 16), tonumber(lo, 16), tonumber(tl, 16)
+        T611.limits = {
+            high = hi > 0 and round2(hi / PSI_PER_BAR) or SENSOR_LIMITS.high,
+            low = lo > 0 and round2(lo / PSI_PER_BAR) or SENSOR_LIMITS.low,
+            temp = tl > 0 and tl or SENSOR_LIMITS.temp,
+        }
+        return true
+    end
+    return false
+end
+
 local function u32le(b, i) return b[i] + b[i + 1] * 256 + b[i + 2] * 65536 + b[i + 3] * 16777216 end
 local function s32le(b, i)
     local v = u32le(b, i)
     if v >= 2147483648 then v = v - 4294967296 end
     return v
 end
-local function round2(x) return math.floor(x * 100 + 0.5) / 100 end
 
 -- AD structures -> { name, uuid = {[0x27A5] = true}, mfr = {bytes} }
 local function ad_parse(b)
@@ -684,6 +731,26 @@ local function to_json()
         limits = SENSOR_LIMITS
         extra = ',"src":"icar","experimental":true'
     end
+    -- A T611 that is plugged in and reporting wins over the radio's box: the
+    -- driver plugged it in to use it. A chosen 70mai/sensors still wins.
+    if T611.last and now - T611.last <= SENSOR_LIVE then
+        tyres = {}
+        for _, k in ipairs(TYRES) do
+            local a = T611.seen[k] and math.max(0, now - T611.seen[k]) or nil
+            local t = T611.tyres[k] or { alarm = false }
+            if t.invalid or (t.stale and t.p ~= nil) then
+                tyres[k] = t
+            elseif a and a <= SENSOR_LIVE then
+                tyres[k] = t
+            else
+                tyres[k] = { alarm = false, stale = a ~= nil, age = a }
+            end
+        end
+        age = math.floor((now - T611.last) * 10 + 0.5) / 10
+        connected = true
+        limits = T611.limits or SENSOR_LIMITS
+        extra = ',"src":"t611","experimental":true'
+    end
     if LEARN and LEARN.receiver then
         local e = RECEIVERS[LEARN.receiver]
         tyres = {}
@@ -801,6 +868,10 @@ local function process_line(line)
         return sensor_line(rest)
     elseif tag == "B" then
         return receiver_line(rest)
+    elseif tag == "U" then
+        local ok = t611_line(rest)
+        if ok and rest ~= "." and not opt.once then append(FRAMES, FRAMES_MAX, string.format("%.1f U %s", uptime(), rest)) end
+        return ok
     elseif tag == "I" then
         if rest == "profile icar" or rest == "profile thaco" then
             box_profile(rest == "profile icar")

@@ -142,6 +142,31 @@ def decode_70mai(data, address):
     return tyres
 
 
+def decode_t611(text):
+    """Experimental T611 USB receiver frame (SYT com.syt.tmps 1.1 APK, T611.md).
+
+    "$" pos s1 s2 d hh tt "#" -> (wheel, reading), reading None for "no
+    sensor" (tt 00); "$T" hh ll tt "#" -> ("limits", {...}); else None.
+    Pressure is d + 0x hh * 10 in 0.1 psi, temperature 0x tt - 40 C.
+    """
+    import re
+    m = re.fullmatch(r"\$([0-3])([0-9A-Fa-f])([0-9A-Fa-f])(\d)([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})#", text)
+    if m:
+        s1, s2, tt = int(m.group(2), 16), int(m.group(3), 16), int(m.group(6), 16)
+        wheel = TYRES[int(m.group(1))]
+        if tt == 0:
+            return wheel, None
+        return wheel, {"p": _r2((int(m.group(4)) + int(m.group(5), 16) * 10) / 10 / 14.5), "temp": tt - 40,
+                       "low_batt": bool(s1 & 4), "lost": bool(s1 & 8),
+                       "alarm": bool(s1 & 3 or s2 & 0xE)}
+    m = re.fullmatch(r"\$T([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})#", text)
+    if m:
+        hi, lo, t = (int(g, 16) for g in m.groups())
+        return "limits", {"high": _r2(hi / 14.5) if hi else 3.2, "low": _r2(lo / 14.5) if lo else 1.8,
+                          "temp": t or 75}
+    return None
+
+
 def frame(text):
     """'55 AA 00 11 17 17 16 17' -> bytes"""
     return bytes.fromhex(text.replace(" ", ""))

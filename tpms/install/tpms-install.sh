@@ -50,7 +50,7 @@ HOOK='[ -f /data_persist/tpms/tpms-boot.sh ] && sh /data_persist/tpms/tpms-boot.
 
 HERE=`dirname "$0"`
 KIT="$HERE/tpms-kit"
-FILES="tpms-boot.sh tpms-loader.js tpmsd.lua tpms-cmd.lua hmi/tpms.js hmi/tpms.css hmi/car.png hmi/stage.png hmi/glow.png hmi/glow-bad.png hmi/scan.png hmi/gear.png hmi/carx_top.png hmi/carx_front.png hmi/IcnTpmsLang_En.png hmi/IcnTpmsLang_Ds.png hmi/IcnTpmsSwap_En.png hmi/IcnTpmsSwap_Ds.png"
+FILES="tpms-boot.sh tpms-loader.js tpmsd.lua tpms-cmd.lua tpms-t611 hmi/tpms.js hmi/tpms.css hmi/car.png hmi/stage.png hmi/glow.png hmi/glow-bad.png hmi/scan.png hmi/gear.png hmi/carx_top.png hmi/carx_front.png hmi/IcnTpmsLang_En.png hmi/IcnTpmsLang_Ds.png hmi/IcnTpmsSwap_En.png hmi/IcnTpmsSwap_Ds.png"
 
 # The software route reads the tyres through the car's own Bluetooth chip,
 # with libtpms-v3.so riding inside bds. It needs three more files and one more
@@ -121,7 +121,7 @@ for f in $FILES; do
     # Pictures are binary and are full of 0x0d by nature; the line-ending trap
     # is for the shell, Lua, JS and CSS files only.
     case "$f" in
-        *.png) ;;
+        *.png|tpms-t611) ;;
         *) grep -q "$CR" "$KIT/$f" && fail "$KIT/$f has Windows line endings. Re-copy it without opening it." ;;
     esac
 done
@@ -288,6 +288,8 @@ for f in $FILES; do
     cp "$KIT/$f" "$DIR/$f.new" && mv "$DIR/$f.new" "$DIR/$f" || fail "copy of $f failed"
     cmp -s "$KIT/$f" "$DIR/$f" || fail "$DIR/$f does not match the kit"
 done
+# the T611 USB receiver's helper is a program; a FAT stick keeps no x bit
+chmod 755 "$DIR/tpms-t611" || fail "cannot make $DIR/tpms-t611 executable"
 rm -f "$DIR/disabled"
 if [ "$SW" = 1 ]; then
     for f in ble.bts; do

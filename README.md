@@ -142,6 +142,17 @@ See [the format and trial notes](tpms/70MAI.md) for the explicit active-scan
 opt-in before first discovery. ICAR/THACO and BR now also accept the full
 Bluetooth base UUID encoding; selected devices survive a crowded scan cache.
 
+### T611 USB receiver (experimental, 2.0.0, branch `usb-t611`)
+
+A receiver that plugs into one of the car's USB ports (WCH CH9326 USB-HID
+UART bridge, `1a86:e010`, seller app `TPMS_USB_T611_VN.apk` /
+`com.syt.tmps`). On the software route a small helper, `tpms-t611`, takes it
+over from usbhid and feeds its `$...#` frames to the daemon. While it
+reports, the screen shows **T611 USB (experimental)**, and it wins over a
+THACO/ICAR box. Pair the sensors with the seller's app first. Built from the
+decompiled app and synthetic tests only: no receiver capture and no car
+trial yet. See [the format, wiring and open questions](tpms/T611.md).
+
 ## Safety
 
 - The library gets one bds start per boot. If bds starts again in the same

@@ -22,8 +22,13 @@ const ctx = {
 };
 ctx.T.receiverTrialHint = '70mai experimental receiver';
 vm.createContext(ctx);
-for (const name of ['natPage', 'natSelect', 'natBack', 'fresh', 'problem', 'tyreLive', 'tyrePressure', 'readingTyre', 'savedPair']) vm.runInContext(fn(name), ctx);
+for (const name of ['srcTrial', 'natPage', 'natSelect', 'natBack', 'fresh', 'problem', 'tyreLive', 'tyrePressure', 'readingTyre', 'savedPair']) vm.runInContext(fn(name), ctx);
 assert.equal(ctx.natPage('receivers').items[0].checked, true);
+ctx.state.data = {src: 't611'};
+assert.equal(ctx.natPage('receivers').items[0].checked, true, 'T611 USB rides the default receiver choice');
+assert.equal(ctx.natPage('learn').items[0].label1, 'T611 USB (experimental)');
+assert.equal(ctx.fresh({src: 't611', connected: true, age: 120, seq: 1}), true, 'T611 freshness like the other trial receivers');
+ctx.state.data = null;
 assert.equal(ctx.natPage('receivers').items[1].disabled, true);
 const id = 'a1b2c3d4e5f6';
 ctx.state.data = {src: '70mai', receiver: id, receivers: [{id}, {id}]};

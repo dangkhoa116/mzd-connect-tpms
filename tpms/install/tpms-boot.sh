@@ -53,6 +53,19 @@ if [ "$ROUTE" = sw ]; then
     # says "no connection" rather than a daemon that exits.
     [ -p "$SRC" ] || { rm -f "$SRC"; mkfifo "$SRC" 2>> "$LOG"; }
     log "software route: reading $SRC"
+    # The T611 USB receiver (experimental): tpms-t611 waits for 1a86:e010 on
+    # USB and writes its frames into the same FIFO. Unplugged it only looks
+    # at sysfs every 3 s. touch $DIR/t611-off to keep it from starting.
+    if [ -x "$DIR/tpms-t611" ] && [ ! -f "$DIR/t611-off" ]; then
+        (
+            while [ ! -f "$DIR/disabled" ]; do
+                "$DIR/tpms-t611" --fifo "$SRC" 2>> "$LOG"
+                log "tpms-t611 exited ($?), restart in 10 s"
+                sleep 10
+            done
+        ) &
+        log "T611 USB helper started"
+    fi
 else
     SRC=/dev/ttyACM0
     # The ESP32 bridge needs the kernel's CDC-ACM driver (on disk, not loaded

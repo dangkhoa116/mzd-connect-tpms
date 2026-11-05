@@ -151,6 +151,9 @@ class Car:
             with open(src, encoding="utf-8") as f:
                 text = f.read()
             self.write("usb/tpms-kit/" + name, rewrite(text, t).encode("utf-8"))
+        # the T611 helper is an ARM program; a stub that says how it was run
+        self.stub("usb/tpms-kit/tpms-t611", "tpms-t611", "exit 0")
+        os.chmod(os.path.join(t, "usb/tpms-kit/tpms-t611"), 0o644)   # a FAT stick has no x bit
         for name in ("tpms-install.sh", "tpms-rollback.sh", "tpms-touch.sh",
                      "tpms-precheck.sh", "tpms-kit-check.sh", "install-patches.sh"):
             with open(os.path.join(HERE, name), encoding="utf-8") as f:
@@ -473,6 +476,7 @@ def main():
     d = c.t + "/data_persist/tpms"
     check("boot: loads cdc-acm", "insmod " + c.t + "/lib/modules/3.0.35/kernel/drivers/usb/class/cdc-acm.ko" in log, log)
     check("boot: rotation service on loopback", "tcpsvd -E 127.0.0.1 8766 " in log and d + "/tpms-cmd.lua --map " + d + "/map" in log, log)
+    check("board boot: no T611 helper (no fifo to write to)", "tpms-t611" not in log, log)
     check("boot: daemon with the right args", "lua " + d + "/tpmsd.lua --dev /dev/ttyACM0 --out " + c.t + "/tmp/tpms/data.json --map " + d + "/map" in log, log)
     check("boot: stops once disabled", rc == 0 and b"disabled, stopping" in (c.read("tmp/tpms/boot.log") or b""),
           (c.read("tmp/tpms/boot.log") or b"").decode())
@@ -531,6 +535,10 @@ def main():
     log = c.stublog()
     check("sw boot: the daemon reads the fifo", "tpms.fifo" in log and "ttyACM0" not in log, log)
     check("sw boot: no cdc-acm is loaded", "insmod" not in log, log)
+    check("sw boot: the T611 helper writes into the same fifo",
+          "tpms-t611 --fifo " + c.t + "/tmp/tpms/tpms.fifo" in log, log)
+    check("the T611 helper is installed executable",
+          os.access(os.path.join(c.t, "data_persist/tpms/tpms-t611"), os.X_OK))
 
     rc, out = c.run("usb/tpms-rollback.sh")
     check("rollback puts the real bds back, byte for byte", c.read("jci/bds/bds") == STOCK_BDS, out)

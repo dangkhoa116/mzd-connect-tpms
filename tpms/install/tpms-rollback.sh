@@ -75,7 +75,7 @@ if [ -d "$DIR" ]; then
 fi
 
 # --- 2. stop the services -------------------------------------------------------
-for p in `ps | grep -e tpms-boot.sh -e tpmsd.lua -e tpms-cmd.lua -e "tcpsvd.*8766" | grep -v grep | awk '{print $1}'`; do
+for p in `ps | grep -e tpms-boot.sh -e tpmsd.lua -e tpms-cmd.lua -e tpms-t611 -e "tcpsvd.*8766" | grep -v grep | awk '{print $1}'`; do
     kill "$p" 2>/dev/null
 done
 rm -f /tmp/tpms/boot.pid

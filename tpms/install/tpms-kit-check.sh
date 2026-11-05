@@ -14,7 +14,7 @@ LISTED='
 # another kit's on a shared stick, so they are neither required nor listed.
 MANIFEST=TPMS-SHA256SUMS.txt
 REQUIRED="tpms-kit-check.sh tpms-install.sh tpms-touch.sh tpms-rollback.sh tpms-precheck.sh tpms-v3.sh TPMS-BUILD-INFO.txt
-tpms-kit/tpms-boot.sh tpms-kit/tpms-loader.js tpms-kit/tpmsd.lua tpms-kit/tpms-cmd.lua
+tpms-kit/tpms-boot.sh tpms-kit/tpms-loader.js tpms-kit/tpmsd.lua tpms-kit/tpms-cmd.lua tpms-kit/tpms-t611
 tpms-kit/hmi/tpms.js tpms-kit/hmi/tpms.css tpms-kit/hmi/car.png tpms-kit/hmi/stage.png
 tpms-kit/hmi/glow.png tpms-kit/hmi/glow-bad.png tpms-kit/hmi/scan.png tpms-kit/hmi/gear.png
 tpms-kit/hmi/carx_top.png tpms-kit/hmi/carx_front.png

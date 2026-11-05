@@ -40,7 +40,7 @@
 
     // Equal to tpms/VERSION (build-kit.py refuses a kit where they differ);
     // shown in Settings > About and on the touch installer's dialog.
-    var TPMS_VERSION = "1.0.7";
+    var TPMS_VERSION = "2.0.0";
 
     // Set by the loader (tpms-loader.js) on the car; the defaults are the old
     // index.html layout.
@@ -841,7 +841,7 @@
     function fresh(d) {
         // sensors that broadcast are heard now and then, not five times a
         // second like the box: the daemon says how old their newest reading is
-        var lim = (d && (d.src === "sensors" || d.src === "70mai" || d.src === "icar")) ? SENSOR_STALE_S : STALE_S;
+        var lim = (d && (d.src === "sensors" || d.src === "70mai" || d.src === "icar" || d.src === "t611")) ? SENSOR_STALE_S : STALE_S;
         if (!(d && d.connected && typeof d.age === "number" && d.age <= lim)) { return false; }
         if (typeof d.seq === "number" && new Date().getTime() - state.seqAt > STALE_S * 1000) { return false; }
         return true;
@@ -1543,6 +1543,12 @@
         out.sort(function (a, b) { return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0); });
         return out;
     }
+    // a trial receiver feeding the tyres now: "ICAR (trial)", "T611 USB (trial)"
+    function srcTrial() {
+        var src = state.data && state.data.src, name = { icar: "ICAR", "70mai": "70mai", t611: "T611 USB" }[src];
+        return name ? name + " (" + T.receiverTrial + ")" : "";
+    }
+
     function learnCount() {
         var m = learnedMap(), n = 0;
         for (var i = 0; i < TYRE_KEYS.length; i++) { if (m[TYRE_KEYS[i]]) { n++; } }
@@ -1583,7 +1589,7 @@
                 { itemStyle: "styleOnOff", text1: T.homeRow, value: sw.home ? 1 : 2, appData: "home", hasCaret: false },
                 { itemStyle: "styleOnOff", text1: T.notifyRow, value: sw.notify ? 1 : 2, appData: "notify", hasCaret: false },
                 { itemStyle: "style06", text1: T.cpRow, label1: cpText(CP), appData: "cp", hasCaret: true },
-                { itemStyle: "style06", text1: T.learnRow, label1: (state.data && state.data.src === "icar") ? "ICAR (" + T.receiverTrial + ")" : ((state.data && state.data.src === "70mai") ? "70mai (" + T.receiverTrial + ")" : (learnCount() || "THACO")), appData: "learn", hasCaret: true },
+                { itemStyle: "style06", text1: T.learnRow, label1: srcTrial() || learnCount() || "THACO", appData: "learn", hasCaret: true },
                 { itemStyle: "style06", text1: T.langRow, label1: T.langName, appData: "lang", hasCaret: true },
                 { itemStyle: "style06", text1: T.aboutRow, label1: "", appData: "about", hasCaret: true },
                 { itemStyle: "style01", text1: T.defaults, appData: "reset", hasCaret: false }
@@ -1630,7 +1636,7 @@
             p.title = T.learnRow;
             p.items = [
                 { itemStyle: "style06", text1: T.receiverGroup,
-                  label1: (state.data && state.data.src === "icar") ? "ICAR (" + T.receiverTrial + ")" : ((state.data && state.data.src === "70mai") ? "70mai (" + T.receiverTrial + ")" : (!(state.data && state.data.src) ? "THACO" : "")),
+                  label1: srcTrial() || (!(state.data && state.data.src) ? "THACO" : ""),
                   appData: "receivers", hasCaret: true },
                 { itemStyle: "style06", text1: T.sensorGroup, label1: learnCount(),
                   appData: "sensors", hasCaret: true }
@@ -1648,7 +1654,7 @@
             if (receiver && !listed[receiver]) { rs.push(receiver); }
             rs.sort();
             p.sig = rs.join(",") + ":" + (receiver || "") + ":" + JSON.stringify(company) + ":" + !!(state.data && state.data.pending_restart);
-            p.items.push({ itemStyle: "style03", image1: "radio", checked: !(state.data && state.data.src) || state.data.src === "icar",
+            p.items.push({ itemStyle: "style03", image1: "radio", checked: !(state.data && state.data.src) || state.data.src === "icar" || state.data.src === "t611",
                            text1: T.receiverDefault, appData: { receiver: "default" }, hasCaret: false });
             for (ri = 0; ri < rs.length; ri++) {
                 p.items.push({ itemStyle: "style03", image1: "radio", checked: receiver === rs[ri],
