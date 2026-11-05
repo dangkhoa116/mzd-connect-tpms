@@ -40,7 +40,7 @@
 
     // Equal to tpms/VERSION (build-kit.py refuses a kit where they differ);
     // shown in Settings > About and on the touch installer's dialog.
-    var TPMS_VERSION = "1.0.9";
+    var TPMS_VERSION = "1.0.10";
 
     // Set by the loader (tpms-loader.js) on the car; the defaults are the old
     // index.html layout.
@@ -82,8 +82,8 @@
             yes: "Có", no: "Không", hide: "Ẩn nút",
             learnRow: "Thiết bị TPMS", learnNone: "Chưa thấy thiết bị nào khác", unknownB: "Chưa rõ hãng",
             receiverGroup: "Bộ thu · 4 bánh", sensorGroup: "Cảm biến rời · 1 bánh", receiverTrial: "thử nghiệm",
-            receiverNone: "Chưa thấy bộ thu 70mai", receiverDefault: "Dùng bộ thu THACO / ICAR", notUsed: "Không dùng",
-            restartRequired: "Áp dụng sau khi khởi động lại xe", connectedLimit: "THACO/ICAR: kết nối bộ tìm thấy đầu tiên",
+            receiverNone: "Chưa thấy bộ thu 70mai", receiverDefault: "Dùng bộ thu THACO / ICAR / TW50", notUsed: "Không dùng",
+            restartRequired: "Áp dụng sau khi khởi động lại xe", connectedLimit: "THACO/ICAR/TW50: kết nối bộ tìm thấy đầu tiên",
             scanHint: "Không thấy cảm biến? Có thể cần quét chủ động", estimatedHint: "BR: dấu ~ là áp suất ước lượng",
             estimated: "Ước lượng", stale: "Dữ liệu cũ", invalid: "Dữ liệu không hợp lệ", pendingRestart: "Đã lưu · cần khởi động lại xe",
             receiverTrialHint: "70mai: thử nghiệm, chưa xác minh bộ thu thật"
@@ -117,8 +117,8 @@
             yes: "Yes", no: "No", hide: "Hide buttons",
             learnRow: "TPMS devices", learnNone: "No other devices heard yet", unknownB: "Unknown brand",
             receiverGroup: "Receivers · 4 wheels", sensorGroup: "Individual sensors · 1 wheel", receiverTrial: "experimental",
-            receiverNone: "No 70mai receiver heard yet", receiverDefault: "Use THACO / ICAR receiver", notUsed: "Not used",
-            restartRequired: "Applies after restarting the car", connectedLimit: "THACO/ICAR: connects to the first receiver found",
+            receiverNone: "No 70mai receiver heard yet", receiverDefault: "Use THACO / ICAR / TW50 receiver", notUsed: "Not used",
+            restartRequired: "Applies after restarting the car", connectedLimit: "THACO/ICAR/TW50: connects to the first receiver found",
             scanHint: "No sensor found? Active scanning may be needed", estimatedHint: "BR: ~ marks estimated gauge pressure",
             estimated: "Estimated", stale: "Old reading", invalid: "Invalid reading", pendingRestart: "Saved · restart the car to apply",
             receiverTrialHint: "70mai: experimental; real receiver unverified"

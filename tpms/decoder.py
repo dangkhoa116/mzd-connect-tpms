@@ -30,49 +30,75 @@ class Decoder:
         self.connected = False
 
     def feed(self, frame, now=None):
-        """Apply one notification. Returns what it was, or None if ignored.
+        """Apply one notification. Returns what its last frame was, or None
+        if nothing in it decoded.
 
-        The box's frames are nine bytes and the ninth is the checksum. Eight
+        Every frame that starts with 55 AA is taken, as tpmsd.lua does. The
+        box's frames are nine bytes and the ninth is the checksum. Eight
         bytes alone (the old fixtures) or followed by the next 55 AA are
-        taken without one, as tpmsd.lua does."""
-        b = bytes(frame)
-        if len(b) < 8 or b[0] != 0x55 or b[1] != 0xAA:
-            return None
-        if len(b) > 8 and b[8:10] != b"\x55\xaa" and b[8] != checksum(b[:8]):
-            return None
-        kind = None
+        taken without one; a bad checksum moves on by one byte."""
+        b, i, kind = bytes(frame), 0, None
+        while i + 8 <= len(b):
+            if b[i] != 0x55 or b[i + 1] != 0xAA:
+                i += 1
+                continue
+            f = b[i:i + 8]
+            if i + 8 == len(b) or b[i + 8:i + 10] == b"\x55\xaa":
+                step = 8
+            elif b[i + 8] == checksum(f):
+                step = 9
+            else:
+                i += 1
+                continue
+            k = self._frame(f)
+            if k:
+                kind = k
+                self.connected = True
+                # only a reading makes the data fresh (REVIEW-1.0.9): a status,
+                # battery or limits frame, or the no-sensor 77 88 00 00 00 00,
+                # does not
+                if k in ("pressure", "temperature"):
+                    self.last = time.time() if now is None else now
+            i += step
+        return kind
+
+    def _frame(self, b):
+        """One 8-byte frame. Returns its kind, or None."""
         if b[3] in (0x11, 0x00) and (b[2] == 0x00 or b[2] & 0x0F == 0x04):
             for k in TYRES:
                 self.tyres[k]["alarm"] = bool(b[2] & ALARM_BITS[k])
-            if b[3] == 0x11:                      # the app only stores pressures then
-                for i, k in enumerate(TYRES):
-                    # 0xFF: no reading for that tyre (25.5 bar is not a tyre)
-                    self.tyres[k]["p"] = None if b[4 + i] == 0xFF else b[4 + i] / 10.0
-            kind = "pressure"
-        elif b[2] == 0x77 and b[3] == 0x88:
+            if b[3] != 0x11:                      # the app only stores pressures then
+                return "status"
             for i, k in enumerate(TYRES):
-                # Trip 14b (10 Oct 2026): a box that has heard no sensor yet
-                # sends 55 AA 00 00 FF FF FF FF and 55 AA 77 88 00 00 00 00.
-                # A 0 for a tyre with no pressure is that, not 0 degC.
+                # 0xFF: no reading for that tyre (25.5 bar is not a tyre)
+                self.tyres[k]["p"] = None if b[4 + i] == 0xFF else b[4 + i] / 10.0
+            return "pressure"
+        if b[2] == 0x77 and b[3] == 0x88:
+            # Trip 14b (10 Oct 2026): a box that has heard no sensor yet
+            # sends 55 AA 00 00 FF FF FF FF and 55 AA 77 88 00 00 00 00.
+            # All four 0 is that frame, not four tyres at 0 degC; a 0 for a
+            # tyre with no pressure is no reading either.
+            if not any(b[4:8]):
+                return "status"
+            for i, k in enumerate(TYRES):
                 t = b[4 + i]
                 self.tyres[k]["temp"] = None if (t == 0 and self.tyres[k]["p"] is None) else t
-            kind = "temperature"
-        elif b[2] == 0xF9 and b[3] == 0xAC:
+            return "temperature"
+        if b[2] == 0xF9 and b[3] == 0xAC:
             for i, k in enumerate(TYRES):
                 self.tyres[k]["batt"] = b[4 + i]
-            kind = "battery"
-        elif b[2] == 0x97 and b[3] == 0x23:
+            return "battery"
+        if b[2] == 0x97 and b[3] == 0x23:
             self.limits = {"low": b[4] / 10.0, "high": b[5] / 10.0, "temp": b[6]}
-            kind = "limits"
-        if kind:
-            self.last = time.time() if now is None else now
-            self.connected = True
-        return kind
+            return "limits"
+        return None
 
     def to_dict(self, now=None):
         now = time.time() if now is None else now
         age = None if self.last is None else round(now - self.last, 1)
-        return {"connected": self.connected and self.last is not None,
+        # connected: the box sent a frame that decoded, a reading or not
+        # (tpmsd.lua: bridge up and a frame); age: since the last reading
+        return {"connected": self.connected,
                 "age": age, "tyres": self.tyres, "limits": self.limits}
 
     def to_json(self, now=None):
@@ -175,6 +201,27 @@ def decode_70mai(data, address):
     return tyres
 
 
+def decode_tw50(data):
+    """VIETMAP TW50 receiver notification (TW50.md; from the app, synthetic
+    vectors only). 80 81..84 = a wheel's event: kPa LE16 at 2-3, signed C at
+    4, battery at 5 (an event with 0 is dropped, low under 10), byte 10 a
+    warning code kept raw. Returns (wheel, reading) or None; tpmsd.lua's
+    tw50_feed must agree."""
+    b = bytes(data)
+    if len(b) < 11 or b[0] != 0x80 or not 0x81 <= b[1] <= 0x84 or b[5] == 0:
+        return None
+    wheel = TYRES[b[1] - 0x81]
+    p = (b[2] | b[3] << 8) / 100
+    t = b[4] - 256 if b[4] >= 128 else b[4]
+    # display guard, as TP630's: the byte is signed, so -128 is possible
+    if p > 6.5 or not -40 <= t <= 125:
+        return wheel, {"alarm": False, "invalid": True}
+    r = {"p": p, "temp": t, "alarm": False, "low_batt": b[5] < 10}
+    if b[10]:
+        r["warn"] = b[10]
+    return wheel, r
+
+
 def frame(text):
     """'55 AA 00 11 17 17 16 17' -> bytes"""
     return bytes.fromhex(text.replace(" ", ""))
@@ -193,13 +240,14 @@ if __name__ == "__main__":
     assert [d.tyres[k]["temp"] for k in TYRES] == [30, 31, 29, 30]
     assert d.feed(frame("55 AA 97 23 12 20 4B 00"), now=4) == "limits"
     assert d.limits == {"low": 1.8, "high": 3.2, "temp": 75}
-    assert d.feed(frame("55 AA 00 00 00 00 00 00"), now=5) == "pressure"   # status only
+    assert d.feed(frame("55 AA 00 00 00 00 00 00"), now=5) == "status"     # status only
     assert d.tyres["rl"]["p"] == 1.4 and not d.tyres["rl"]["alarm"]         # pressures kept, alarm cleared
     assert d.feed(frame("55 AA 99 11 00 00 00 00")) is None                 # low nibble != 4
     # trip 14b: what the box sends before it has heard any sensor
     e = Decoder()
-    assert e.feed(frame("55 AA 00 00 FF FF FF FF"), now=0) == "pressure"
-    assert e.feed(frame("55 AA 77 88 00 00 00 00"), now=0) == "temperature"
+    assert e.feed(frame("55 AA 00 00 FF FF FF FF"), now=0) == "status"
+    assert e.feed(frame("55 AA 77 88 00 00 00 00"), now=0) == "status"
+    assert e.last is None                                                    # nothing read yet
     assert [e.tyres[k]["p"] for k in TYRES] == [None] * 4
     assert [e.tyres[k]["temp"] for k in TYRES] == [None] * 4
     assert e.feed(frame("55 AA 00 11 17 FF 16 17"), now=1) == "pressure"     # one tyre unheard
@@ -207,7 +255,12 @@ if __name__ == "__main__":
     assert [e.tyres[k]["p"] for k in TYRES] == [2.3, None, 2.2, 2.3]
     assert [e.tyres[k]["temp"] for k in TYRES] == [30, None, 29, 0]          # rr: a real 0 degC
     assert d.feed(frame("12 34")) is None
-    assert d.to_dict(now=10)["age"] == 5.0
+    assert d.to_dict(now=10)["age"] == 7.0      # limits at 4, status at 5: no reading
+    # two frames in one notification, both taken (REVIEW-1.0.9 P3)
+    m = Decoder()
+    assert m.feed(frame("55aa001118191919a0 55aa77881e1f1d1e" + "%02x" % checksum(frame("55aa77881e1f1d1e"))),
+                  now=0) == "temperature"
+    assert m.tyres["fl"]["p"] == 2.4 and m.tyres["fl"]["temp"] == 30
     # broadcasting sensors (the published examples, the TP630 at 2.3 bar)
     b, r = decode_adv(bytes.fromhex("02010613ff000180eaca108a7870820300e60a00005b00"))
     assert b == "TP630" and r == {"p": 2.3, "temp": 27.9, "batt": 91, "alarm": False, "slot": 1}, r

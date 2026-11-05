@@ -2,7 +2,11 @@
 No real receiver capture is available."""
 import json
 import os
+import sys
 from test_tpmsd import run_lua
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from decoder import decode_tw50  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(HERE, '..', 'TW50-vectors.json'), encoding='utf-8') as f:
@@ -77,4 +81,33 @@ j = run_lua(['I profile tw50', 'V ' + ev['lf_normal'], 'I profile icar', 'H up 0
 check('ICAR after TW50 starts empty', j['src'] == 'icar' and j['tyres']['fl']['p'] is None)
 j = run_lua(['I profile tw50x', 'V ' + ev['lf_normal'], 'H up 0 -50'])
 check('an unknown profile word is only logged', j['src'] == 'tw50')
+# REVIEW-1.0.9 P2: the temperature byte is signed and had no lower bound
+for raw, name in ((0x80, '-128 C'), (0xd7, '-41 C')):
+    j = read(['V ' + (base[:4] + bytes([raw]) + base[5:]).hex()])
+    check(name + ' is invalid, not shown', j['tyres']['fl'].get('invalid') is True
+          and j['tyres']['fl']['temp'] is None and not j['connected'])
+# REVIEW-1.0.9 P3: the warning code is kept raw, and judged by nothing yet
+for code in (0x10, 0x20):
+    j = read(['V ' + (base[:10] + bytes([code])).hex()])
+    t = j['tyres']['fl']
+    check('warning %02x kept raw, no alarm of its own' % code, t['warn'] == code and t['alarm'] is False
+          and t['p'] == 2.3)
+check('no warning, no warn field', 'warn' not in read(['V ' + ev['lf_normal']])['tyres']['fl'])
+
+# decoder.py's TW50 reference and tw50_feed agree, field by field
+edge = [hx(v['hex']) for v in VECTORS['notifications']]
+edge += [(base[:4] + bytes([raw]) + base[5:]).hex() for raw in (0x80, 0xd7, 0xd8, 0x7d, 0x7e)]
+edge += [(base[:2] + bytes([lo, hi]) + base[4:]).hex() for lo, hi in ((0x8a, 0x02), (0x8b, 0x02))]
+edge += [(base[:10] + bytes([c])).hex() for c in (0x10, 0x20, 0xff)]
+edge += [(base[:5] + bytes(1) + base[6:]).hex(), base[:10].hex()]
+for h in edge:
+    j = read(['V ' + h])
+    ref = decode_tw50(bytes.fromhex(h))
+    if ref is None:
+        same = all(t['p'] is None and not t.get('invalid') for t in j['tyres'].values())
+    else:
+        k, r = ref
+        t = j['tyres'][k]
+        same = all(t.get(f) == r.get(f) for f in ('p', 'temp', 'low_batt', 'invalid', 'warn', 'alarm'))
+    check('decoder.py agrees with tpmsd on ' + h, same)
 print('%d TW50 checks passed' % checks)

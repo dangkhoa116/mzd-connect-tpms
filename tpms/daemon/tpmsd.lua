@@ -165,16 +165,23 @@ local function decode(b)
                 -- 0xFF: no reading for that tyre (25.5 bar is not a tyre)
                 if b[4 + i] == 0xFF then S.tyres[k].p = nil else S.tyres[k].p = b[4 + i] / 10 end
             end
+            kind = "pressure"
+        else
+            kind = "status"  -- alarms only, no reading
         end
-        kind = "pressure"
     elseif t2 == 0x77 and t3 == 0x88 then
         -- trip 14b: a box that has heard no sensor sends 00 00 FF FF FF FF and
-        -- 77 88 00 00 00 00; a 0 for a tyre with no pressure is that, not 0 degC
-        for i, k in ipairs(TYRES) do
-            local t = b[4 + i]
-            if t == 0 and S.tyres[k].p == nil then S.tyres[k].temp = nil else S.tyres[k].temp = t end
+        -- 77 88 00 00 00 00. All four 0 is that frame, not four tyres at 0
+        -- degC; a 0 for a tyre with no pressure is no reading either.
+        if b[5] + b[6] + b[7] + b[8] == 0 then
+            kind = "status"
+        else
+            for i, k in ipairs(TYRES) do
+                local t = b[4 + i]
+                if t == 0 and S.tyres[k].p == nil then S.tyres[k].temp = nil else S.tyres[k].temp = t end
+            end
+            kind = "temperature"
         end
-        kind = "temperature"
     elseif t2 == 0xF9 and t3 == 0xAC then
         for i, k in ipairs(TYRES) do S.tyres[k].batt = b[4 + i] end
         kind = "battery"
@@ -485,8 +492,8 @@ end
 
 -- 80 81..84 = a wheel's event (FL FR RL RR): kPa as LE16 at 2-3, signed
 -- C at 4, battery at 5 (the app: low under 10), 6-9 unknown, 10 a warning
--- code the app ignores too. The app drops an event whose battery is 0, and
--- logs read replies (60 30..33) without showing them: so does this.
+-- code the app decodes and then drops. The app drops an event whose battery
+-- is 0, and logs read replies (60 30..33) without showing them: so does this.
 local function tw50_feed(b)
     if not TW50.active then box_profile("tw50") end
     if #b < 11 or b[1] ~= 0x80 or b[2] < 0x81 or b[2] > 0x84 or b[6] == 0 then
@@ -494,11 +501,15 @@ local function tw50_feed(b)
     end
     local k = TYRES[b[2] - 0x80]
     local p, t = (b[3] + b[4] * 256) / 100, b[5] >= 128 and b[5] - 256 or b[5]
-    if p > 6.5 or t > 125 then -- the same display guard as ICAR
+    -- display guard, as TP630's: the byte is signed, so -128 is possible
+    if p > 6.5 or t < -40 or t > 125 then
         S.tyres[k] = { alarm = false, invalid = true }
         return true
     end
-    S.tyres[k] = { p = p, temp = t, alarm = false, low_batt = b[6] < 10 }
+    -- the warning code is kept raw (airLeak 0x10, noSignal 0x20 in the app)
+    -- and judged by nothing until a capture shows what the receiver sends
+    S.tyres[k] = { p = p, temp = t, alarm = false, low_batt = b[6] < 10,
+                   warn = b[11] ~= 0 and b[11] or nil }
     TW50.seen[k], TW50.last = uptime(), uptime()
     S.have_frame, S.age = true, 0
     return true
@@ -751,7 +762,8 @@ local function to_json()
     local now = uptime()
     local tyres, limits, extra = S.tyres, S.limits, ""
     local connected = S.bridge == "up" and S.have_frame
-    local age = S.have_frame and S.age or nil
+    -- no age before a reading: status frames alone are not data
+    local age = S.have_frame and S.valid_at and S.age or nil
     -- the heartbeat's age counts any notification; the data is only as new
     -- as the last frame that decoded
     if age and S.valid_at and now - S.valid_at > age then
@@ -816,6 +828,7 @@ local function to_json()
         end
         if t.age ~= nil then meta = meta .. ',"age":' .. num(t.age) end
         if t.volt ~= nil then meta = meta .. ',"volt":' .. num(t.volt) end
+        if t.warn ~= nil then meta = meta .. ',"warn":' .. num(t.warn) end
         parts[#parts + 1] = string.format('"%s":{"p":%s,"temp":%s,"batt":%s,"alarm":%s%s}',
             k, num(t.p), num(t.temp), num(t.batt), t.alarm and "true" or "false",
             (t.low_batt ~= nil and (',"low_batt":' .. bool(t.low_batt)) or "") .. meta)
@@ -866,8 +879,12 @@ local function process_line(line)
     local tag, rest = line:match("^(%u) (.*)$")
     if tag == "F" then
         if ICAR.active or TW50.active then box_profile("thaco") end
-        -- a notification nothing could be decoded from leaves the age alone
-        if #feed(hex_bytes(rest)) > 0 then S.age, S.valid_at = 0, uptime() end
+        -- only a reading makes the data new: a notification nothing could be
+        -- decoded from, a status, battery or limits frame, or the no-sensor
+        -- 77 88 00 00 00 00, leaves the age alone (REVIEW-1.0.9)
+        for _, k in ipairs(feed(hex_bytes(rest))) do
+            if k == "pressure" or k == "temperature" then S.age, S.valid_at = 0, uptime() end
+        end
         if not opt.once then append(FRAMES, FRAMES_MAX, string.format("%.1f %s", uptime(), rest)) end
         return true
     elseif tag == "C" then

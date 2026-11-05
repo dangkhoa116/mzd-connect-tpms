@@ -167,6 +167,11 @@ frame whose checksum fails is dropped. All 634 frames of the 5 Oct capture
 pass. Eight bytes with nothing after them, or followed by the next `55 AA`,
 are the old test fixtures' frames without a checksum and are still taken.
 A notification nothing decodes from does not make the data any newer.
+Since 1.0.10 only a reading does: a pressure frame (`.. 11`) or a
+temperature frame that is not all zero. A status frame (`.. 00`, alarms
+only), battery or limits, and the no-sensor pair `00 00 FF FF FF FF` /
+`77 88 00 00 00 00` (trip 14b) leave the data's age alone, so pressures
+from before go stale on the screen as they should.
 
 Bytes are written with `convertString.stringToBytes` (one `charCodeAt` per
 character), **not** the UTF-8 variant, so values above `0x7F` go out as single

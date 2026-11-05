@@ -724,6 +724,12 @@ static int box_found;
 static unsigned char box_addr[6];
 static unsigned char box_addr_type;
 static signed char box_rssi;
+/* Devices that connected but turned out not to be a box of ours (no FFE1
+ * that notifies, no FFE4, no TW50 FFE2), kept in RAM for this bds start so
+ * the next rounds pass them over. Never written to the log. */
+#define SKIP_MAX 8
+static unsigned char skip_addr[SKIP_MAX][6];
+static unsigned skip_n;
 
 /* our LE connection */
 static int our_handle = -1;
@@ -1080,6 +1086,22 @@ static const unsigned char VIETMAP_UUID[16] = {
     0x85, 0x8c, 0x89, 0x86, 0xeb, 0x10, 0x41, 0xb2,
     0xb3, 0x9e, 0x81, 0xbf, 0x77, 0x34, 0xb6, 0xeb
 };
+/* the VIETMAP BT10 sensor's iBeacon (../VIETMAP.md) */
+static int bt10_beacon(const unsigned char *d, unsigned n)
+{
+    unsigned i = 0, k;
+    while (i < n) {
+        unsigned len = d[i];
+        if (!len || i + 1 + len > n) break;
+        if (d[i + 1] == 0xFF && len == 26 && d[i + 4] == 0x02 && d[i + 5] == 0x15) {
+            for (k = 0; k < 16 && d[i + 6 + k] == VIETMAP_UUID[k]; k++) {}
+            if (k == 16) return 1;
+        }
+        i += len + 1;
+    }
+    return 0;
+}
+
 static int tpms_like(const unsigned char *d, unsigned n)
 {
     unsigned i = 0;
@@ -1149,6 +1171,16 @@ static void emit_adv(char tag, const unsigned char *addr, signed char rssi,
     fifo_line(buf, o);
 }
 
+static int skipped(const unsigned char *addr)
+{
+    unsigned i, k;
+    for (i = 0; i < skip_n && i < SKIP_MAX; i++) {
+        for (k = 0; k < 6 && skip_addr[i][k] == addr[k]; k++) {}
+        if (k == 6) return 1;
+    }
+    return 0;
+}
+
 static void log_report(const unsigned char *r, unsigned n)
 {
     const unsigned char *addr, *name, *data;
@@ -1167,7 +1199,9 @@ static void log_report(const unsigned char *r, unsigned n)
     rssi = (signed char)r[9 + dlen];
     h = hash16(addr, 6);
     ad_scan(data, dlen, &name, &nlen, &ffe0);
-    vm = name && nlen && ci_contains(name, nlen, "vietmap tpms");
+    /* a BT10 sensor stays a sensor (an A line) whatever name it carries */
+    vm = name && nlen && ci_contains(name, nlen, "vietmap tpms") &&
+         !bt10_beacon(data, dlen);
     match = ffe0 || vm || (name && nlen &&
                            (ci_contains(name, nlen, "cx5-") ||
                             ci_contains(name, nlen, "ttc")));
@@ -1179,7 +1213,7 @@ static void log_report(const unsigned char *r, unsigned n)
 
     /* remember the first connectable match: that is what D connects to.
      * The address stays in memory and is never written to the log. */
-    if (match && !box_found && (r[0] == 0x00 || r[0] == 0x01)) {
+    if (match && !box_found && (r[0] == 0x00 || r[0] == 0x01) && !skipped(addr)) {
         for (i = 0; i < 6; i++) box_addr[i] = addr[i];
         box_addr_type = r[1];
         box_rssi = rssi;
@@ -1294,6 +1328,8 @@ static int att_write_ble(void)
 }
 
 static void att_advance(void);
+static void not_our_box(const char *why);
+static void leave_send(uint64_t now);
 
 static int att_select_icar(void)
 {
@@ -1327,9 +1363,9 @@ static void att_in(const unsigned char *p, unsigned n)
         if (att_step == A_CHARS && p[4] == 0x0A) {
             /* "attribute not found": the end of the characteristic list */
             if (!ffe1_val) {
-                if (box_vm) { inj_abort("no FFE2 characteristic on the TW50"); return; }
+                if (box_vm) { not_our_box("no FFE2 characteristic on the TW50"); return; }
                 if (att_select_icar()) return;
-                inj_abort("no FFE1/FFE4 characteristic on the box"); return;
+                not_our_box("no FFE1/FFE4 characteristic on the box"); return;
             }
             att_step = A_DESC;
             att_advance();
@@ -1385,9 +1421,9 @@ static void att_in(const unsigned char *p, unsigned n)
         } else if (last && last < 0xFFFF) {
             att_scan_from = (uint16_t)(last + 1);  /* keep looking */
         } else {
-            if (box_vm) { inj_abort("no FFE2 characteristic on the TW50"); return; }
+            if (box_vm) { not_our_box("no FFE2 characteristic on the TW50"); return; }
             if (att_select_icar()) return;
-            inj_abort("no FFE1/FFE4 characteristic on the box");
+            not_our_box("no FFE1/FFE4 characteristic on the box");
             return;
         }
         att_advance();
@@ -1468,6 +1504,31 @@ static void att_advance(void)
     }
     if (!ok) { inj_abort("could not send an ATT request"); return; }
     st = S_WAITATT;
+}
+
+/* Discovery found no stream of ours on the device we connected to: a TW50
+ * whose name was only in the scan response we do not ask for, or a stranger
+ * advertising FFE0 in a car park. 1.0.9 aborted here, and TPMS was gone
+ * until bds restarted (REVIEW-1.0.9 P2). In stay mode drop the link the way
+ * a silent one is dropped, keep the address out of the next rounds and look
+ * again. Nothing has been written to the device. A one-off run still stops. */
+static void not_our_box(const char *why)
+{
+    uint64_t now;
+    unsigned k;
+
+    if (!stay || our_handle < 0) { inj_abort(why); return; }
+    emit_mark2("not our box: ", why);
+    for (k = 0; k < 6; k++) skip_addr[skip_n % SKIP_MAX][k] = box_addr[k];
+    skip_n++;
+    have_addr = 0;                       /* the next look scans */
+    direct_try = 0;
+    now = now_ms();
+    stall_leave = 1;
+    stall_leave_ms = now;
+    step = ST_LEAVE;
+    st = S_SHADOW;
+    leave_send(now);
 }
 
 /* ------------------------------------------------- flow-control rewrite */

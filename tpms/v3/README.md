@@ -593,6 +593,17 @@ Two things change, and nothing else:
      frame (we drop that link ourselves) all lead to the same thing: forget
      the box and scan again after `TPMS_V3_RELINKMS` (5 s), at most 200
      times per bds start;
+   - a device that connects but has no stream of ours (no FFE1 that
+     notifies, no FFE4, for a TW50 no FFE2) is dropped the same way, and
+     its address is passed over until bds restarts (at most 8 kept, in RAM,
+     never logged). 1.0.9 aborted there for the whole bds start
+     (REVIEW-1.0.9). Nothing is written to such a device. A one-off run
+     (`TPMS_V3_RUNMS` not 0) still aborts;
+   - the stall timer counts any notification on the box's handle, not only
+     a frame the daemon can decode: a link that sends only junk is not
+     dropped by it. The daemon shows such data as old all the same
+     (`valid_at`). Left as it is until a car trial can check a change in
+     bds;
    - `TPMS_V3_ROUNDS=0` lifts the scan-round limit;
    - the log stays small for hours: a frame line only when its value changes,
      no raw copy of each notification, and at most 300 sightings that are

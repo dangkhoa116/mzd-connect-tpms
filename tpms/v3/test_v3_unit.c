@@ -110,7 +110,7 @@ static void rig_reset(void)
     att_step = A_CHARS; att_scan_from = 0x0001; active_scan = 0;
     ffe1_val = ffe1_cccd = 0; att_pause_until = 0;
     icar_val = icar_desc_end = icar_desc_from = 0; icar_profile = 0;
-    box_vm = tw50_profile = 0;
+    box_vm = tw50_profile = 0; skip_n = 0;
     l2_len = l2_want = 0;
     last_frame_ms = last_hb_ms = 0;
     box_notify_pending = box_notify_enabled = 0;
@@ -2610,6 +2610,90 @@ static void test_ffe1_role_and_tw50_att(void)
     ck(st == S_FAIL && !tw50_profile, "TW50: no FFE2 aborts, FFE1 is never used");
 }
 
+/* one connectable sighting with FFE0 and no name, from addr */
+static void sight(const unsigned char *addr)
+{
+    unsigned char r[9 + 7 + 1] = { 0x00, 0x00 };
+    static const unsigned char ad[] = { 2, 1, 6, 3, 3, 0xe0, 0xff };
+    memcpy(r + 2, addr, 6);
+    r[8] = sizeof ad;
+    memcpy(r + 9, ad, sizeof ad);
+    r[16] = (unsigned char)-60;
+    log_report(r, sizeof r);
+}
+
+/* REVIEW-1.0.9 P2: a device matched by FFE0 alone whose FFE1 cannot notify
+ * (a TW50 whose name was not in the passive scan, a stranger in a car park)
+ * aborted TPMS for the whole bds start. In stay mode it is dropped, passed
+ * over from then on, and the scan goes on. */
+static void test_not_our_box_is_skipped(void)
+{
+    unsigned char vm1[] = { 0x09, 7, 0x10, 0, 0x08, 0x11, 0, 0xe1, 0xff };
+    unsigned char vmend[] = { 1, 8, 0x15, 0, 0x0a };
+    unsigned char drop[7] = { 0x04, 0x05, 0x04, 0x00, 0, 0, 0x16 };
+    unsigned char stranger[6], other[6];
+    long mark;
+    int i, sent;
+
+    stay_up();
+    ck(st == S_RUN && our_handle >= 0, "not ours: no link to start from");
+    memcpy(stranger, box_addr, 6);
+    /* the same link, as if it had just been discovered */
+    st = S_WAITATT; att_step = A_CHARS; att_scan_from = 1;
+    ffe1_val = ffe1_cccd = 0; box_vm = 0;
+    mark = log_pos();
+    att_in(vm1, sizeof vm1);
+    att_in(vmend, sizeof vmend);
+    ck(st != S_FAIL, "not ours: a device without our stream aborted TPMS");
+    ck(log_since(mark, "not our box: no FFE1/FFE4 characteristic on the box"),
+       "not ours: the reason was not logged");
+    ck(skip_n == 1 && have_addr == 0 && stall_leave == 1 && step == ST_LEAVE,
+       "not ours: not dropped and remembered");
+    for (i = 0, sent = 0; i < 20 && !(sent = chip_sent_op(OP_DISCONNECT, 0, 0)); i++) {
+        fake_now += 50; inj_tick();
+    }
+    ck(sent, "not ours: the link was not dropped");
+    drop[4] = (unsigned char)(our_handle & 0xff);
+    drop[5] = (unsigned char)(our_handle >> 8);
+    rx_feed(drop, sizeof drop);
+    ck(st == S_GAP && step == ST_SCAN_PARAMS && box_found == 0 && direct_try == 0,
+       "not ours: the next look does not scan, or goes back to the same address");
+
+    sight(stranger);
+    ck(box_found == 0, "not ours: the same device was picked again");
+    memcpy(other, stranger, 6); other[0] ^= 0x5a;
+    sight(other);
+    ck(box_found == 1 && box_addr[0] == other[0], "not ours: another box is not picked up");
+
+    /* the TW50 path the same way */
+    stay_up();
+    st = S_WAITATT; att_step = A_CHARS; att_scan_from = 1;
+    ffe1_val = ffe1_cccd = 0; box_vm = 1;
+    att_in(vm1, sizeof vm1);
+    att_in(vmend, sizeof vmend);
+    ck(st != S_FAIL && skip_n == 1 && !tw50_profile, "not ours: a TW50 without FFE2 aborted TPMS");
+
+    /* a named BT10 sensor stays a sensor */
+    {
+        unsigned char r[9 + 30 + 14 + 1] = { 0x03, 0x00 }, *d = r + 9, lines[512];
+        static const unsigned char nm[] = "Vietmap TPMS";
+        unsigned k, a = 0;
+        rig_reset();
+        d[a++] = 26; d[a++] = 0xff; d[a++] = 0x4c; d[a++] = 0x00; d[a++] = 0x02; d[a++] = 0x15;
+        for (k = 0; k < 16; k++) d[a++] = VIETMAP_UUID[k];
+        d[a++] = 0; d[a++] = 1; d[a++] = 0; d[a++] = 2; d[a++] = 0xc5;
+        d[a++] = 13; d[a++] = 0x09;
+        for (k = 0; k < 12; k++) d[a++] = nm[k];
+        memset(r + 2, 0x33, 6);
+        r[8] = (unsigned char)a;
+        r[9 + a] = (unsigned char)-70;
+        log_report(r, 9 + a + 1);
+        fifo_read((char *)lines, sizeof lines);
+        ck(strstr((char *)lines, "A 333333333333 -70 ") != 0 && !box_found,
+           "a BT10 beacon named Vietmap TPMS is still a sensor, not a box");
+    }
+}
+
 static void test_uuid_encodings_and_active_scan(void)
 {
     unsigned char u[16] = {0xfb,0x34,0x9b,0x5f,0x80,0,0,0x80,0,0x10,0,0,0xe0,0xff,0,0};
@@ -2738,6 +2822,7 @@ int main(void)
     test_mai_advertising();
     test_icar_att();
     test_ffe1_role_and_tw50_att();
+    test_not_our_box_is_skipped();
     test_uuid_encodings_and_active_scan();
 
     printf("%d checks, %d failures\n", checks, fails);

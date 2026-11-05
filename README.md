@@ -99,7 +99,7 @@ actual BLE path; it does not establish compatibility with a real ICAR/70mai box.
 
 The connected receiver path now supports the ICAR APK's FFE4 notification /
 FC-XOR protocol, with four-wheel pressure and temperature, existing display
-rotation and alerts. Select **Use THACO / ICAR receiver** to clear any 70mai
+rotation and alerts. Select **Use THACO / ICAR / TW50 receiver** to clear any 70mai
 or individual-sensor selection. Discovery keeps THACO FFE1 precedence (an
 FFE1 that cannot notify is not THACO's, 1.0.9); ICAR
 only enables notifications and does not send pairing/configuration commands.
@@ -119,6 +119,14 @@ trial exists yet.
 The receiver probably takes one connection at a time, so the car and the
 phone app cannot both hold it. See [VIETMAP.md](tpms/VIETMAP.md) and the
 analysis in [TW50.md](tpms/TW50.md).
+
+1.0.10 (REVIEW-1.0.9): a device the car connects to that turns out to have
+no stream of ours (a TW50 seen only by FFE0, a stranger in a car park) no
+longer stops TPMS until bds restarts. The car drops it, passes over that
+address for the rest of the bds start and scans on. A TW50 temperature
+outside −40..125 °C is shown as invalid, and its warning code is kept raw in
+`data.json` (`warn`). A THACO frame with no reading in it (the box's "no
+sensor yet" status, battery, limits) no longer makes old pressures look new.
 
 ### 70mai T01/T02 receivers (experimental)
 
@@ -267,6 +275,8 @@ since that script can also be changed.
 ```
 python tpms/decoder.py                                    # decoder self-test
 python tpms/daemon/test_tpmsd.py                          # tpmsd.lua under Lua 5.1 (pip install lupa)
+python tpms/daemon/test_tw50.py                           # TW50 vectors, tpmsd.lua = decoder.py
+python tpms/daemon/test_review_109.py                     # THACO frames without a reading, real capture
 node tpms/hmi/test_feed_ws.js                             # the screen's feed: WebSocket, polls behind it
 node tpms/hmi/test_prefs.js                               # saved settings win over a frozen browser storage
 python tpms/hmi/sim_check_frames.py                       # home widget / CarPlay box in frames, HMI simulator (TPMS_SIM=...)
@@ -370,6 +380,12 @@ bộ thu THACO.
 chỉ nhận một kết nối, nên khi xe đang nối thì app VIETMAP Live trên điện thoại
 có thể không nối được, và ngược lại. Chưa thử với bộ thu thật. Xem
 [VIETMAP.md](tpms/VIETMAP.md).
+
+**1.0.10:** nếu xe nối nhầm vào một thiết bị không phải bộ thu (ví dụ TW50 chỉ
+thấy qua FFE0, hay một thiết bị lạ ở bãi xe), xe ngắt ra, bỏ qua địa chỉ đó và
+dò tiếp, thay vì tắt TPMS tới lần khởi động sau. Frame THACO không có số đo
+(trạng thái "chưa nghe cảm biến", pin, ngưỡng) không còn làm áp suất cũ trông
+như mới. Nhiệt độ TW50 ngoài −40..125 °C bị coi là không hợp lệ.
 
 **An toàn:** mỗi lần nổ máy thư viện chỉ được nạp vào bds một lần. Nếu bds
 khởi động lại trong cùng lần đó, phần còn lại chạy bds gốc nên xe không bị

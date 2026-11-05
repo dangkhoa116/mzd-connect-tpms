@@ -1,4 +1,4 @@
-# VIETMAP TPMS (experimental, 1.0.8 / 1.0.9)
+# VIETMAP TPMS (experimental, 1.0.8 / 1.0.9 / 1.0.10)
 
 Recovered from the **VIETMAP Live** app (`vn.vietmap.live`). There is no
 sensor or receiver capture and no car trial yet. The vectors in the tests
@@ -75,9 +75,11 @@ the tests use. In short:
 
   Whether the receiver sends anything without these is unknown.
 
-### On the car (1.0.9)
+### On the car (1.0.9, 1.0.10)
 
-- `v3.c` treats a connectable advertiser named `Vietmap TPMS` like a box.
+- `v3.c` treats a connectable advertiser named `Vietmap TPMS` like a box,
+  unless it carries the BT10 beacon: a BT10 stays a sensor whatever its
+  name (1.0.10).
   - It connects, finds FFE2 (with the notify property), finds its CCCD and
     writes `01 00` to it.
   - **It writes nothing else.** There is no key check, no reads and no
@@ -92,7 +94,11 @@ the tests use. In short:
     and read replies (`60 3x`) are not shown.
   - The warning code is kept out of `alarm`, because the app ignores it too.
     The HMI applies its own limits and the default ones (1.8 / 3.2 bar,
-    75 °C).
+    75 °C). Since 1.0.10 a non-zero code is kept raw in `data.json`
+    (`tyres.<wheel>.warn`, e.g. `16` = the app's airLeak, `32` = noSignal),
+    for the logs; nothing judges it until a capture shows what it means.
+  - A temperature outside −40..125 °C (the byte is signed, so down to
+    −128) marks the wheel invalid, as TP630 does (1.0.10).
   - `data.json` says `"src":"tw50","experimental":true`. Each wheel goes
     stale 10 minutes after its last message, like ICAR.
 - The HMI shows the receiver as **VIETMAP TW50 (experimental)** under
@@ -103,11 +109,17 @@ connection. While the car holds the TW50, the phone's VIETMAP Live app
 probably cannot connect to it, and the other way round: whoever connects
 first keeps it. The car only looks for a box when it has none.
 
-**When the name is not in the advertisement**, the car may still find the
-TW50 by service FFE0, if the TW50 advertises it. It then treats it as a
-THACO box: it writes `BLE` to FFE1 and waits on FFE1, which a TW50 never
-notifies. The link is dropped as silent after 30 s and tried again. Only a
-capture can show which case a real TW50 is.
+**When the name is not in the advertisement** (the car's scan is passive,
+so a name only in the scan response is never seen), the car may still find
+the TW50 by service FFE0, if the TW50 advertises it, and connect to it as a
+THACO box. Its FFE1 cannot notify, so it is not taken; with no FFE4 either,
+the device is not a box of ours. Nothing is written to it. 1.0.9 stopped
+TPMS there for the rest of that bds start. Since 1.0.10 the car drops the
+link, keeps that address out of its next rounds (in RAM, until bds
+restarts) and goes on scanning, so a THACO box nearby is still found. Such
+a TW50 is then never read: that needs the name, i.e. an active scan
+(`TPMS_V3_ACTIVE_SCAN=1`, not tried on the car). Only a capture can show
+which case a real TW50 is.
 
 ## Not done / not verified
 
