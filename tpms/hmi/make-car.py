@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
+# Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
 """Make the simple skin's car.png out of the x-ray render, and paint it.
 
 The two skins used to be two different drawings: carx_top.png (a render) for

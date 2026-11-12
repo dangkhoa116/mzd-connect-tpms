@@ -1,7 +1,7 @@
 --[[
 tpmsd.lua - TPMS daemon for Mazda Connect (CMU150, v74).
-Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
-SPDX-License-Identifier: MIT
+Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
+SPDX-License-Identifier: LicenseRef-Proprietary
 
 Keeps /tmp/tpms/data.json current for the HMI add-on (tpms.js). The JSON
 matches ../decoder.py, which is the reference for the frame decoding.

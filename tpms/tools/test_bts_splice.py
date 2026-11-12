@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
+# Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
 """Tests for bts-splice.py.
 
 Runs on synthetic scripts, so it needs no firmware and is safe to run

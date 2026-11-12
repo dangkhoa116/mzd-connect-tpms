@@ -1,7 +1,7 @@
 #!/bin/sh
 # cmu-logs.sh - read-only diagnostics for all kits on the shared stick.
-# Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
-# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Proprietary
 # Usage: sh cmu-logs.sh /tmp/mnt/sda1
 # Writes only to USB; does not start services, query sensors, change log
 # settings, clear caches or run a second CPU gauge. Missing files are normal.

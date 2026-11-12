@@ -1,7 +1,7 @@
 #!/bin/sh
 #
-# Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
-# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Proprietary
 #
 # run_tests.sh - build and test libtpms-v3 on the PC. Run it in WSL (or any
 # Linux); nothing here needs the car.

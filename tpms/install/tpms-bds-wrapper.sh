@@ -1,5 +1,5 @@
 #!/bin/sh
-# TPMS bds wrapper, production. Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
+# TPMS bds wrapper, production. Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
 #
 # Installed by tpms-install.sh --sw as /jci/bds/bds, with the real binary kept
 # beside it as /jci/bds/bds.real, byte for byte. It sets LD_PRELOAD so

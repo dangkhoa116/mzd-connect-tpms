@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Dang Khoa. MIT License.
+// Copyright (c) 2026 Dang Khoa. All rights reserved.
 #pragma once
 #include <stdint.h>
 #include <stddef.h>

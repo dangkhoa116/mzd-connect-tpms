@@ -1,7 +1,7 @@
 #!/bin/sh
 #
-# Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
-# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Proprietary
 #
 # dry_run.sh - exercise ../tools/tpms-v3.sh against a FAKE CMU, under real
 # BusyBox ash, before it is ever run on the car. It checks the things that

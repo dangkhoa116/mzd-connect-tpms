@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
+# Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
 """Read-only shared Log menu/collector against a fake CMU (Linux/WSL).
 
 Only fixture paths are visible to scripts. Mutating commands are absolute

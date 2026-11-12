@@ -101,8 +101,8 @@
  *   arm-linux-gnueabi-gcc -shared -fPIC -O2 -s -fno-stack-protector \
  *       -o libtpms-v3.so v3.c -ldl
  *
- * Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
- * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
+ * SPDX-License-Identifier: LicenseRef-Proprietary
  */
 
 #define _GNU_SOURCE

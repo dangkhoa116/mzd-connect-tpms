@@ -1,7 +1,7 @@
 #!/bin/sh
 # install-patches.sh - the shared touch launcher for this stick.
-# Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
-# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Proprietary
 # mzd-touch-launcher: 12
 #
 # TouchTune's update trigger (github.com/Miatafy/TouchTune, GPL-3.0, by

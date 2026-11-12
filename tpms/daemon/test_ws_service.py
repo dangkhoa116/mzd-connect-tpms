@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
-# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Proprietary
 """tpms-cmd.lua's WebSocket feed (GET /ws) on the car's own BusyBox tcpsvd and
 Lua 5.1, run as ARM binaries through binfmt/QEMU with the CMU rootfs as the
 loader prefix (no root needed). Linux/WSL only.

@@ -15,8 +15,8 @@
  *
  *   gcc -g -O1 -Wall -Wextra -DTPMS_V3_UNIT -o test_v3_unit test_v3_unit.c
  *
- * Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
- * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
+ * SPDX-License-Identifier: LicenseRef-Proprietary
  */
 
 #define _GNU_SOURCE        /* before any header: v3.c needs RTLD_NEXT */

@@ -1,7 +1,7 @@
 #!/bin/sh
 #
-# Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
-# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Proprietary
 #
 # tpms-boot.sh - starts the TPMS add-on's two services at boot:
 #   tpmsd.lua    reads the ESP32 bridge, writes /tmp/tpms/data.json

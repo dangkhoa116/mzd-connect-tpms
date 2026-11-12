@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Dang Khoa. MIT License.
+// Copyright (c) 2026 Dang Khoa. All rights reserved.
 // Synthetic BLE receiver for testing Mazda TPMS 0.9.14 multi-brand.
 // ESP32-C3 SuperMini, Arduino ESP32 3.3.2, NimBLE-Arduino 2.3.7.
 // USB CDC on boot. No external wiring, no RF433 receiver, no real tyres.

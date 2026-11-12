@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
+# Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
 """USB integrity regressions; BUSYBOX=none or BUSYBOX=$HOME/carbb in WSL.
 
 Synthetic external assets only. Build the actual kit first, then relocate

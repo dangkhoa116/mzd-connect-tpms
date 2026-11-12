@@ -1,6 +1,6 @@
 #!/bin/sh
-# Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
-# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Proprietary
 # Read-only corruption check, NOT authentication. No sha256sum -c or eval.
 # Optional first argument is the kit root; stdout is the complete report.
 ROOT=${1:-$(dirname "$0")}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
+# Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
 """Draw the add-on's own icons for the HMI's button bar (Ump3Ctrl).
 
 The tyre screen's buttons are the car's own bar, as on the Fuel Economy

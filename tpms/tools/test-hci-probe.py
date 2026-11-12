@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
+# Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
 """Run tpms-hci-probe.sh against a fake radio and check what it CONCLUDES.
 
 Why this exists. The first real run of the probe (9 Oct 2026) printed

@@ -1,5 +1,5 @@
 #!/bin/sh
-# TPMS pre-install check. Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
+# TPMS pre-install check. Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
 #
 # Read-only. Changes NOTHING on the car. It answers, before you commit to an
 # install, the few things that were never verified here: is tcpsvd really on

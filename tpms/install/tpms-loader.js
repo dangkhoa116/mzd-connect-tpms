@@ -1,4 +1,4 @@
-/* tpms-loader begin: TPMS add-on for Mazda Connect (dangkhoa116, MIT License).
+/* tpms-loader begin: TPMS add-on for Mazda Connect (dangkhoa116, all rights reserved).
  * tpms-install.sh puts this block into /data/integration/developer_mode_GuiConfig.js,
  * which /jci/gui/index.html loads if it exists, so the add-on needs no change
  * to any HMI file. Other add-ons keep their own blocks in the same file:

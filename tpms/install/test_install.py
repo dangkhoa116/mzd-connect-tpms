@@ -708,7 +708,7 @@ mv "@T@/dialog.seq.new" "@T@/dialog.seq"
 exit ${N:-2}
 '''
 TRIAL_STUB = '''#!/bin/sh
-# Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
+# Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
 case "$1" in
     off) echo "v3 off" >> "@T@/stub.log"
          cp "@T@/stock.bds" "@T@/jci/bds/bds"; rm -f "@T@/jci/bds/bds.real" ;;

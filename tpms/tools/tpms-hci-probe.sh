@@ -1,5 +1,5 @@
 #!/bin/sh
-# TPMS kernel-BlueZ probe. Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
+# TPMS kernel-BlueZ probe. Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
 #
 # Runs INSIDE the bds wrapper, on the FIRST start only, BEFORE bds.real is
 # exec'd. For a bounded number of seconds it hands /dev/ttymxc3 to the kernel's

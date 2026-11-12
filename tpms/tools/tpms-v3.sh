@@ -1,7 +1,7 @@
 #!/bin/sh
 #
-# Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
-# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Proprietary
 #
 # tpms-v3.sh - the whole software-only TPMS chain, on the car.
 #

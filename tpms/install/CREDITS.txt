@@ -15,5 +15,5 @@ project is not affiliated with, endorsed by or supported by these companies.
 
 ## Author
 
-Dang Khoa (dangkhoa116), TPMS add-on. Copyright (c) 2026. MIT License.
+Dang Khoa (dangkhoa116), TPMS add-on. Copyright (c) 2026. All rights reserved.
 https://github.com/dangkhoa116/mzd-connect-tpms

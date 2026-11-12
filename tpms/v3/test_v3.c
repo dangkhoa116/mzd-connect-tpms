@@ -18,8 +18,8 @@
  * Run it through the runner, which also drives the real daemon:
  *   sh run_tests.sh
  *
- * Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
- * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
+ * SPDX-License-Identifier: LicenseRef-Proprietary
  */
 
 #define _GNU_SOURCE

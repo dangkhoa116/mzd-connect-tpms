@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
+# Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
 """Pre-render the add-on's SVGs to PNG, the way the stock HMI does it.
 
 The car's HMI is 1,641 PNG files and **zero** SVG. That is not an accident: a

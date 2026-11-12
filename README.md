@@ -323,7 +323,10 @@ it, change `tpms/VERSION` and `TPMS_VERSION` in `tpms/hmi/tpms.js` together:
 
 ## License
 
-MIT, © 2026 Dang Khoa (dangkhoa116). Mazda, Mazda Connect and CX-5 are
+All rights reserved, © 2026 Dang Khoa (dangkhoa116): no copying, redistribution
+or modification without the author's written permission. See [LICENSE](LICENSE).
+Third-party parts (TouchTune GPL-3.0 and others) keep their own licenses.
+Mazda, Mazda Connect and CX-5 are
 trademarks of Mazda Motor Corporation. THACO is a trademark of its owner.
 This project is not affiliated with either.
 

@@ -1,6 +1,6 @@
 /*
  * TPMS add-on for the Mazda Connect HMI (CMU150, v74).
- * Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
+ * Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
  *
  * Adds "Tyre pressure (TPMS)" to the Applications list. Selecting it shows the
  * four tyres (pressure and temperature) over the list, under the HMI's own

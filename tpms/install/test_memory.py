@@ -4,7 +4,7 @@
 
 No services, mounts or radio commands are run.
 """
-# Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
+# Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
 from pathlib import Path
 import subprocess
 import tempfile

@@ -1,6 +1,6 @@
 #!/bin/sh
 # tpms-touch.sh - the TPMS add-on's TOUCH installer: no keyboard, no typing.
-# Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
+# Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
 #
 # It is started as root from Mazda's own update dialog, through the TouchTune
 # update trigger (github.com/Miatafy/TouchTune, GPL-3.0, by Miatafy) - the

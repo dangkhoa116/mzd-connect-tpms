@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
+# Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
 """Splice TI's BLE FW add-on into the car's own Bluetooth init script.
 
 The car's /jci/bds/TI128x_INIT.bts (Quattro L 6.0.15 ROM, automotive service

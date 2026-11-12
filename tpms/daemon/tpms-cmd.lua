@@ -1,7 +1,7 @@
 --[[
 tpms-cmd.lua - saves tyre rotation for the TPMS add-on (CMU150, v74).
-Copyright (c) 2026 Dang Khoa (dangkhoa116). MIT License.
-SPDX-License-Identifier: MIT
+Copyright (c) 2026 Dang Khoa (dangkhoa116). All rights reserved.
+SPDX-License-Identifier: LicenseRef-Proprietary
 
 The HMI can't write files, so when the driver swaps two tyres on the TPMS
 screen or changes the alert settings, tpms.js asks this handler over HTTP on
