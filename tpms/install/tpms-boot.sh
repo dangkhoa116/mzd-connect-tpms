@@ -38,6 +38,33 @@ if [ -f "$RUN/boot.pid" ] && kill -0 "`cat "$RUN/boot.pid"`" 2>/dev/null; then
     exit 0
 fi
 echo $$ > "$RUN/boot.pid"
+
+# --- screen loader repair
+# A factory reset of the screen ends in `rm -rf /data/*` at the next boot
+# (/sbin/init_cmu, [fw] 74.00.331): developer_mode_GuiConfig.js goes, our
+# block with it, while /data_persist and the stage_wifi.sh hook stay. The
+# TPMS row was then gone for good (reported, 4 Dec 2026). Put our block back
+# when neither it nor the unmarked loader of older kits is in the file;
+# every other line is kept. Before the delay, so the screen usually reads it
+# on this boot already (otherwise from the next one). tpms-rollback.sh stops
+# this script before it takes the block out.
+DEVJS=${TPMS_DEVJS:-/data/integration/developer_mode_GuiConfig.js}
+if [ -f "$DIR/tpms-loader.js" ] && ! grep -q -e '^/\* tpms-loader begin' -e '^/\* tpms-loader:' "$DEVJS" 2>/dev/null; then
+    if mkdir -p "`dirname "$DEVJS"`" && {
+            if [ -f "$DEVJS" ]; then
+                cat "$DEVJS"
+                [ -s "$DEVJS" ] && [ -n "`tail -c 1 "$DEVJS"`" ] && echo ""
+            fi
+            cat "$DIR/tpms-loader.js"
+        } > "$DEVJS.tpms-new" && mv -f "$DEVJS.tpms-new" "$DEVJS"; then
+        log "screen loader block was missing (factory reset?) - put back"
+    else
+        rm -f "$DEVJS.tpms-new"
+        log "screen loader block missing, could not put it back"
+    fi
+fi
+# --- end of screen loader repair
+
 log "tpms-boot start, waiting $DELAY s"
 sleep "$DELAY"
 

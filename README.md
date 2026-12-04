@@ -120,6 +120,14 @@ The receiver probably takes one connection at a time, so the car and the
 phone app cannot both hold it. See [VIETMAP.md](tpms/VIETMAP.md) and the
 analysis in [TW50.md](tpms/TW50.md).
 
+1.0.11 (4 Dec 2026, reported): after a factory reset of the screen the TPMS
+row was gone from Applications for good. The reset deletes `/data/*` at the
+next boot ([fw] `/sbin/init_cmu`), the screen loader file with it, while
+`/data_persist/tpms` and the boot hook stay. `tpms-boot.sh` now puts its block
+back (every other line kept) before its start delay, so the row returns on
+that boot or the next. `tpms/install/test_loader_repair.py` [pc], 8 tests,
+all fail on 1.0.10.
+
 1.0.10 (REVIEW-1.0.9): a device the car connects to that turns out to have
 no stream of ours (a TW50 seen only by FFE0, a stranger in a car park) no
 longer stops TPMS until bds restarts. The car drops it, passes over that
@@ -288,6 +296,7 @@ BUSYBOX=busybox.exe python tpms/tools/test-hci-probe.py   # busybox-w32
 BUSYBOX=none python3 tpms/install/test_kit_check.py       # kit corruption + touch/terminal refusal
 BUSYBOX=none python3 tpms/install/test_install.py         # installer, fake CMU, failure injection
 BUSYBOX=none python3 tpms/install/test_wrapper.py         # the bds wrapper
+python3 tpms/install/test_loader_repair.py                # loader back after a factory reset
 python3 tpms/daemon/test_ws_service.py                    # GET /ws on the car's tcpsvd + Lua (CMU rootfs, binfmt)
 python3 tpms/install/test_cmu_logs.py                     # shared Log menu/collector, fake CMU
 sh tpms/v3/run_tests.sh --arm                             # library unit + end-to-end, ARM build gate
@@ -383,6 +392,10 @@ bộ thu THACO.
 chỉ nhận một kết nối, nên khi xe đang nối thì app VIETMAP Live trên điện thoại
 có thể không nối được, và ngược lại. Chưa thử với bộ thu thật. Xem
 [VIETMAP.md](tpms/VIETMAP.md).
+
+**1.0.11:** sau khi khôi phục cài đặt gốc màn hình, hàng TPMS không còn mất
+hẳn khỏi Applications: lúc khởi động TPMS tự gắn lại dòng nạp màn hình (hiện lại
+ngay lần đó hoặc lần khởi động sau).
 
 **1.0.10:** nếu xe nối nhầm vào một thiết bị không phải bộ thu (ví dụ TW50 chỉ
 thấy qua FFE0, hay một thiết bị lạ ở bãi xe), xe ngắt ra, bỏ qua địa chỉ đó và
