@@ -75,13 +75,20 @@ for a in "$@"; do
         *) echo "unknown option: $a" >&2; exit 2 ;;
     esac
 done
-# MZD Store runs one fixed command for every car. --keep-route: our wrapper in
-# bds means the software route is installed, so this update keeps it; any other
-# car gets the board route, as without the flag. A board install on top of the
-# software route (no --sw, no --keep-route) is still refused below.
-if [ "$KEEP" = 1 ] && [ "$SW" = 0 ] && grep -q "$WSIG" "$BDS" 2>/dev/null; then
-    SW=1
-    echo "the software route is installed: keeping it (--keep-route)"
+# MZD Store runs one fixed command for every car. --keep-route: a car on the
+# software route stays on it; any other car gets the board route, as without
+# the flag. The software route is known by our wrapper (or the trial's) in bds,
+# or, once bds is stock again (the Store's Remove ran tpms-rollback.sh, or a
+# firmware reflash), by the route file it left: putting that car on the board
+# route would report success and show no tyres (1.0.13). A board install on top
+# of the software route (no --sw, no --keep-route) is still refused below.
+if [ "$KEEP" = 1 ] && [ "$SW" = 0 ]; then
+    if grep -q -e "$WSIG" -e "tpms-v3 trial wrapper" "$BDS" 2>/dev/null \
+            || [ "`cat "$DIR/route" 2>/dev/null`" = sw ]; then
+        SW=1
+        # once: in the run through tee below, which keeps it in the log
+        { [ -n "${TPMS_TEE:-}" ] || ! command -v tee > /dev/null 2>&1; } && echo "the software route is installed: keeping it (--keep-route)"
+    fi
 fi
 
 echo "=== tpms-install (dry-run=`[ $GO = 0 ] && echo yes || echo no`) ==="
@@ -281,6 +288,15 @@ fi
 if [ "$DEVSTATE" = foreign ] && [ ! -f "$PBACKUP/developer_mode_GuiConfig.js" ]; then
     cp "$DEVJS" "$PBACKUP/developer_mode_GuiConfig.js" || fail "backup of $DEVJS failed - nothing changed"
 fi
+# bds is stock here (not our wrapper, no bds.real), so it IS the real bds. A
+# backup that differs was taken under an earlier firmware: a reflash keeps
+# /data_persist. Restoring that one would put the old firmware's bds back, so
+# it is set aside as bds.old and this bds becomes the backup (1.0.13).
+if [ "$SW" = 1 ] && [ "$BDSSTATE" = stock ] && [ -f "$PBACKUP/bds" ] && ! cmp -s "$BDS" "$PBACKUP/bds"; then
+    mv -f "$PBACKUP/bds" "$PBACKUP/bds.old" || fail "cannot set aside the old $PBACKUP/bds - nothing changed"
+    [ -n "$USB" ] && rm -f "$USB/tpms-backup/bds"
+    echo "  $PBACKUP/bds was another firmware's bds: kept as bds.old, backing up this one"
+fi
 if [ "$SW" = 1 ] && [ "$BDSSTATE" = stock ] && [ ! -f "$PBACKUP/bds" ]; then
     cp "$BDS" "$PBACKUP/bds" || fail "backup of $BDS failed - nothing changed"
     cmp -s "$BDS" "$PBACKUP/bds" || fail "backup of $BDS does not match - nothing changed"
@@ -320,25 +336,25 @@ echo "2. kit copied to $DIR (route: `cat "$DIR/route"`)"
 # --- 3. the screen loader -------------------------------------------------------
 # What is there now, minus any loader of ours, then our block at the end.
 mkdir -p "`dirname "$DEVJS"`" || fail "cannot create `dirname "$DEVJS"`"
-KEEP="$DEVJS.keep"
-rm -f "$KEEP" "$DEVJS.new" "$DEVJS.chk"
+LKEEP="$DEVJS.keep"
+rm -f "$LKEEP" "$DEVJS.new" "$DEVJS.chk"
 if [ -f "$DEVJS" ]; then
-    loader_strip "$DEVJS" "$KEEP" || { rm -f "$KEEP"; fail "could not read $DEVJS - not changed"; }
+    loader_strip "$DEVJS" "$LKEEP" || { rm -f "$LKEEP"; fail "could not read $DEVJS - not changed"; }
 else
-    : > "$KEEP" || fail "could not write $KEEP"
+    : > "$LKEEP" || fail "could not write $LKEEP"
 fi
 # a last line without its newline gets one, so our block starts a line
-[ -s "$KEEP" ] && [ -n "`tail -c 1 "$KEEP"`" ] && echo "" >> "$KEEP"
-cat "$KEEP" "$KIT/tpms-loader.js" > "$DEVJS.new" || { rm -f "$KEEP" "$DEVJS.new"; fail "could not write $DEVJS.new - $DEVJS not changed"; }
+[ -s "$LKEEP" ] && [ -n "`tail -c 1 "$LKEEP"`" ] && echo "" >> "$LKEEP"
+cat "$LKEEP" "$KIT/tpms-loader.js" > "$DEVJS.new" || { rm -f "$LKEEP" "$DEVJS.new"; fail "could not write $DEVJS.new - $DEVJS not changed"; }
 # One block of ours, everyone else's blocks still there, and taking ours out
 # again gives back exactly the lines that were kept.
 N=`grep -c "^/\* $LSIG begin" "$DEVJS.new"`
 if [ "$N" != 1 ] || [ "`loader_others "$DEVJS"`" != "`loader_others "$DEVJS.new"`" ] \
-        || ! loader_strip "$DEVJS.new" "$DEVJS.chk" || ! cmp -s "$DEVJS.chk" "$KEEP"; then
-    rm -f "$KEEP" "$DEVJS.new" "$DEVJS.chk"
+        || ! loader_strip "$DEVJS.new" "$DEVJS.chk" || ! cmp -s "$DEVJS.chk" "$LKEEP"; then
+    rm -f "$LKEEP" "$DEVJS.new" "$DEVJS.chk"
     fail "$DEVJS.new check failed ($N blocks of ours) - $DEVJS not changed"
 fi
-rm -f "$KEEP" "$DEVJS.chk"
+rm -f "$LKEEP" "$DEVJS.chk"
 mv "$DEVJS.new" "$DEVJS" || fail "could not write $DEVJS"
 grep -q "$LSIG" "$DEVJS" || fail "$DEVJS check failed"
 echo "3. screen loader block in $DEVJS (`loader_others "$DEVJS"` other add-on block(s) kept)"

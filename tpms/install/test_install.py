@@ -700,6 +700,54 @@ def main():
     rc, out = c.run("usb/tpms-install.sh", "--keep-route")
     check("--keep-route dry run changes nothing", rc == 0 and c.tree() == before and "DRY RUN" in out, out)
 
+    # 1.0.13 (review, 8 Dec 2026): the software route with bds stock again.
+    # The Store's Remove runs tpms-rollback.sh (stock bds, route file kept);
+    # its next Install ran the board route, "DONE", and no tyres.
+    c = Car()
+    c.run("usb/tpms-install.sh", "--sw", "--yes")
+    c.run("usb/tpms-rollback.sh")
+    rc, out = c.run("usb/tpms-install.sh", "--yes", "--keep-route")
+    ok, why = bds_ok(c)
+    check("--keep-route after the Store's remove: the software route again (%s)" % why,
+          rc == 0 and why.startswith("wrapper")
+          and (c.read("data_persist/tpms/route") or b"").strip() == b"sw", out)
+    check("...said once", out.count("keeping it (--keep-route)") == 1, out)
+
+    # A reflash: stock bds of the NEW firmware, /data_persist kept with the
+    # old firmware's bds as the backup. Nothing may ever put that one back.
+    NEW_BDS = STOCK_BDS + b"# firmware 74.00.999\n"
+    def reflashed():
+        c = Car()
+        c.run("usb/tpms-install.sh", "--sw", "--yes")
+        for f in ("jci/bds/bds.real", "jci/bds/libtpms-v3.so"):
+            os.remove(os.path.join(c.t, f))
+        c.write("jci/bds/bds", NEW_BDS)
+        return c
+    c = reflashed()
+    rc, out = c.run("usb/tpms-install.sh", "--yes", "--keep-route")
+    check("--keep-route after a reflash: the software route over the NEW bds",
+          rc == 0 and b"TPMS bds wrapper, production" in (c.read("jci/bds/bds") or b"")
+          and c.read("jci/bds/bds.real") == NEW_BDS, out)
+    check("...the backup is now the new bds, the old one kept as bds.old",
+          c.read("data_persist/tpms-backup/bds") == NEW_BDS
+          and c.read("data_persist/tpms-backup/bds.old") == STOCK_BDS, out)
+    rc, out = c.run("usb/tpms-rollback.sh")
+    check("...and its rollback gives back the NEW bds", c.read("jci/bds/bds") == NEW_BDS, out)
+
+    c = reflashed()
+    os.makedirs(os.path.join(c.t, "jci/bds/libtpms-v3.so"), exist_ok=True)   # the install fails
+    rc, out = c.run("usb/tpms-install.sh", "--sw", "--yes")
+    check("a failed --sw install after a reflash leaves the NEW bds, not the old one",
+          rc != 0 and c.read("jci/bds/bds") == NEW_BDS, out)
+
+    # The trial wrapper still armed: --keep-route refuses, never a board install over it.
+    c = Car()
+    c.write("jci/bds/bds", b"#!/bin/sh\n# tpms-v3 trial wrapper\nexec /jci/bds/bds.orig\n")
+    before = c.tree()
+    rc, out = c.run("usb/tpms-install.sh", "--yes", "--keep-route")
+    check("--keep-route with the trial armed refuses and changes nothing",
+          rc != 0 and "trial is still armed" in out and c.tree() == before, out)
+
     # The other direction needs no ceremony: --sw on top of a board install.
     c = Car()
     c.run("usb/tpms-install.sh", "--yes")

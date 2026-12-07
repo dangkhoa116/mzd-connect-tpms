@@ -120,6 +120,17 @@ The receiver probably takes one connection at a time, so the car and the
 phone app cannot both hold it. See [VIETMAP.md](tpms/VIETMAP.md) and the
 analysis in [TW50.md](tpms/TW50.md).
 
+1.0.13 (8 Dec 2026, review [pc]): two gaps the 1.0.12 review found.
+`--keep-route` also keeps the software route once bds is stock again (the
+Store's Remove ran `tpms-rollback.sh`, or a reflash), by the route file left
+behind: 1.0.12 put that car on the board route, said DONE and showed no tyres.
+With the trial wrapper still armed it now refuses instead of installing the
+board route over it. A `--sw` install over a stock bds that differs from
+`tpms-backup/bds` (a backup taken under an earlier firmware) sets that one
+aside as `bds.old` and backs up the current bds; before, a failed install, or
+a later rollback, put the old firmware's bds back. `test_install.py` [pc],
+7 new checks (6 fail on 1.0.12); 171 ok under the car's BusyBox 1.19.2.
+
 1.0.12 (7 Dec 2026, reported): MZD Store's update to 1.0.11 failed on a car
 with the software route: the Store runs `tpms-install.sh --yes`, which installs
 the board route, and the installer refuses a board install over the bds
@@ -401,6 +412,10 @@ bộ thu THACO.
 chỉ nhận một kết nối, nên khi xe đang nối thì app VIETMAP Live trên điện thoại
 có thể không nối được, và ngược lại. Chưa thử với bộ thu thật. Xem
 [VIETMAP.md](tpms/VIETMAP.md).
+
+**1.0.13:** xe dùng TPMS kiểu phần mềm, đã gỡ TPMS (hoặc nạp lại firmware) rồi
+cài lại từ MZD Store vẫn giữ kiểu phần mềm, không chuyển sang kiểu gắn bo mạch.
+Sau khi nạp firmware mới, TPMS không bao giờ chép bds của firmware cũ trở lại.
 
 **1.0.12:** cập nhật TPMS từ MZD Store không còn lỗi trên xe đang dùng TPMS
 kiểu phần mềm (đọc cảm biến qua Bluetooth của xe): bản cập nhật giữ nguyên kiểu
