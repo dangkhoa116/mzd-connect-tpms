@@ -671,6 +671,35 @@ def main():
     check("rollback then board install works", rc == 0, out)
     check("and bds is stock again", c.read("jci/bds/bds") == STOCK_BDS, out)
 
+    # --keep-route (1.0.12): MZD Store updates TPMS with one fixed command, so
+    # the installer keeps whichever route the car already has. The Store's
+    # 1.0.11 update ran "--yes" on a car with the software route and was
+    # refused with the board message above (reported, 7 Dec 2026, 20261207-01).
+    c = Car()
+    c.run("usb/tpms-install.sh", "--sw", "--yes")
+    rc, out = c.run("usb/tpms-install.sh", "--yes", "--keep-route")
+    check("--keep-route on a software install: updates, no refusal", rc == 0 and "DONE" in out, out)
+    check("...the route is still sw", (c.read("data_persist/tpms/route") or b"").strip() == b"sw", out)
+    ok, why = bds_ok(c)
+    check("...and the wrapper still wraps a good bds (%s)" % why, ok and why.startswith("wrapper"), out)
+    check("...and the backup is still the stock bds, not the wrapper",
+          c.read("data_persist/tpms-backup/bds") == STOCK_BDS, out)
+    c = Car()
+    c.run("usb/tpms-install.sh", "--yes")
+    rc, out = c.run("usb/tpms-install.sh", "--yes", "--keep-route")
+    check("--keep-route on a board install: stays board, bds stock",
+          rc == 0 and c.read("jci/bds/bds") == STOCK_BDS
+          and (c.read("data_persist/tpms/route") or b"board").strip() != b"sw", out)
+    c = Car()
+    rc, out = c.run("usb/tpms-install.sh", "--yes", "--keep-route")
+    check("--keep-route on a car without TPMS: the board route, bds stock",
+          rc == 0 and c.read("jci/bds/bds") == STOCK_BDS, out)
+    c = Car()
+    c.run("usb/tpms-install.sh", "--sw", "--yes")
+    before = c.tree()
+    rc, out = c.run("usb/tpms-install.sh", "--keep-route")
+    check("--keep-route dry run changes nothing", rc == 0 and c.tree() == before and "DRY RUN" in out, out)
+
     # The other direction needs no ceremony: --sw on top of a board install.
     c = Car()
     c.run("usb/tpms-install.sh", "--yes")

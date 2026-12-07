@@ -120,6 +120,15 @@ The receiver probably takes one connection at a time, so the car and the
 phone app cannot both hold it. See [VIETMAP.md](tpms/VIETMAP.md) and the
 analysis in [TW50.md](tpms/TW50.md).
 
+1.0.12 (7 Dec 2026, reported): MZD Store's update to 1.0.11 failed on a car
+with the software route: the Store runs `tpms-install.sh --yes`, which installs
+the board route, and the installer refuses a board install over the bds
+wrapper ("Or install the software route with --sw", Store report
+20261207-01). Nothing was changed on the car. New `--keep-route`: when our
+wrapper is in bds the update keeps the software route, any other car gets the
+board route as before; the Store's TPMS entry passes it. `--yes` alone still
+refuses. `tpms/install/test_install.py` [pc], 4 new checks, all fail on 1.0.11.
+
 1.0.11 (4 Dec 2026, reported): after a factory reset of the screen the TPMS
 row was gone from Applications for good. The reset deletes `/data/*` at the
 next boot ([fw] `/sbin/init_cmu`), the screen loader file with it, while
@@ -392,6 +401,10 @@ bộ thu THACO.
 chỉ nhận một kết nối, nên khi xe đang nối thì app VIETMAP Live trên điện thoại
 có thể không nối được, và ngược lại. Chưa thử với bộ thu thật. Xem
 [VIETMAP.md](tpms/VIETMAP.md).
+
+**1.0.12:** cập nhật TPMS từ MZD Store không còn lỗi trên xe đang dùng TPMS
+kiểu phần mềm (đọc cảm biến qua Bluetooth của xe): bản cập nhật giữ nguyên kiểu
+đang cài.
 
 **1.0.11:** sau khi khôi phục cài đặt gốc màn hình, hàng TPMS không còn mất
 hẳn khỏi Applications: lúc khởi động TPMS tự gắn lại dòng nạp màn hình (hiện lại

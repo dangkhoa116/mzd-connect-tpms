@@ -32,6 +32,7 @@
 #   sh /tmp/mnt/sda1/tpms-install.sh               dry run
 #   sh /tmp/mnt/sda1/tpms-install.sh --yes         install (reboot to see it)
 #   sh /tmp/mnt/sda1/tpms-install.sh --yes --start install and start the services now
+#   --keep-route: an update keeps the route the car has (MZD Store uses it)
 #
 # Dev only: --no-kit-check bypasses USB checksums while editing a kit.
 # Written for BusyBox ash. Read it before running.
@@ -61,17 +62,27 @@ SWFILES="tpms-bds-wrapper.sh libtpms-v3.so ble.bts"
 GO=0
 START=0
 SW=0
+KEEP=0
 KIT_CHECK=1
 for a in "$@"; do
     case "$a" in
         --yes)   GO=1 ;;
         --start) START=1 ;;
         --sw)    SW=1 ;;
+        --keep-route) KEEP=1 ;;
         --no-kit-check) KIT_CHECK=0 ;;
-        --help|-h) sed -n '2,34p' "$0" | sed 's/^#//; s/^ //'; exit 0 ;;
+        --help|-h) sed -n '2,35p' "$0" | sed 's/^#//; s/^ //'; exit 0 ;;
         *) echo "unknown option: $a" >&2; exit 2 ;;
     esac
 done
+# MZD Store runs one fixed command for every car. --keep-route: our wrapper in
+# bds means the software route is installed, so this update keeps it; any other
+# car gets the board route, as without the flag. A board install on top of the
+# software route (no --sw, no --keep-route) is still refused below.
+if [ "$KEEP" = 1 ] && [ "$SW" = 0 ] && grep -q "$WSIG" "$BDS" 2>/dev/null; then
+    SW=1
+    echo "the software route is installed: keeping it (--keep-route)"
+fi
 
 echo "=== tpms-install (dry-run=`[ $GO = 0 ] && echo yes || echo no`) ==="
 

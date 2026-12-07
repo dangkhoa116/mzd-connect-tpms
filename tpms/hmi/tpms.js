@@ -40,7 +40,7 @@
 
     // Equal to tpms/VERSION (build-kit.py refuses a kit where they differ);
     // shown in Settings > About and on the touch installer's dialog.
-    var TPMS_VERSION = "1.0.11";
+    var TPMS_VERSION = "1.0.12";
 
     // Set by the loader (tpms-loader.js) on the car; the defaults are the old
     // index.html layout.
