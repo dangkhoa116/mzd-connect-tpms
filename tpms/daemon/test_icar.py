@@ -78,4 +78,22 @@ with tempfile.TemporaryDirectory() as d:
         out.write('rr fr rl fl\n')
     j = read(['C ' + f], map_file=m)
     check('existing tyre rotation applies to ICAR', j['tyres']['rr']['p'] == 2.3 and j['tyres']['fl']['p'] is None)
+fc09 = 'fc09000100015c1e0000b7'
+for i in range(2,22,2):
+    j = read(['C '+fc09[:i], 'C '+fc09[i:]])
+    check('FC09 split %d BE16/145' % (i//2), j['tyres']['fl']['p']==2.4 and j['tyres']['fl']['temp']==30)
+j = read(['C '+fc09[:-2]+'b6'])
+check('bad FC09 checksum', not j['connected'])
+j = read(['C '+frame(status=4)])
+check('FC08 low battery is not a percentage', j['tyres']['fl']['low_batt'] and j['tyres']['fl']['batt'] is None)
+j = read(['C '+f+frame(status=3)])
+check('FC08 fault revokes the wheel', j['tyres']['fl']['fault'] and j['tyres']['fl']['invalid']
+      and not j['connected'] and j['tyres']['fl']['p'] is None)
+for status in (3,4):
+    raw = bytearray.fromhex(fc09)
+    raw[4],raw[7],raw[8]=status,0,24
+    raw[-1] ^= status ^ 30 ^ 24
+    j = read(['C '+f+raw.hex()])
+    check('FC09 exact status and no temperature fallback', j['connected'] and
+          j['tyres']['fl']['temp']==0 and j['tyres']['fl']['low_batt']==(status==4))
 print('%d ICAR checks passed' % checks)

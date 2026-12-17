@@ -81,7 +81,8 @@ class Car:
         body = ('#!/bin/sh\n'
                 'echo "pre=${LD_PRELOAD:-none} stop=${TPMS_V3_STOP:-none} '
                 'bts=${TPMS_V3_BTS:-none} runms=${TPMS_V3_RUNMS:-none} '
-                'rounds=${TPMS_V3_ROUNDS:-none} active=${TPMS_V3_ACTIVE_SCAN:-none} args=$*" >> "@T@/started.txt"\n')
+                'rounds=${TPMS_V3_ROUNDS:-none} active=${TPMS_V3_ACTIVE_SCAN:-none} args=$*" >> "@T@/started.txt"\n'
+                'echo "${TPMS_V3_PIN:-none} ${TPMS_V3_DISCOVERY:-0}" > "@T@/ble.txt"\n')
         if pulse:
             # a healthy bds with the library inside: the pulse keeps changing
             body += ('i=0; while [ $i -lt %d ]; do i=`expr $i + 1`; '
@@ -464,6 +465,40 @@ def main():
     check('active scan explicit opt-in keeps connected receiver route',
           'active=1' in c.started() and 'stop=all' in c.started(), c.started())
 
+    for selection, pin, stop in [
+            (b'gatt public aabbccdd12ab icar\n', '0iaabbccdd12ab', 'all'),
+            (b'gatt static caffccdd12ab tw50\n', '1vcaffccdd12ab', 'all'),
+            (b'gatt static 40ffccdd12ab tw50\n', 'none', 'scan'),
+            (b'gatt public 0 thaco\n', 'none', 'scan'),
+            (b'gatt public aabbccdd12ab icar extra\n', 'none', 'scan')]:
+        c = Car()
+        c.write('data_persist/tpms/route', b'sw\n')
+        c.write('data_persist/tpms/sensors', selection)
+        c.run()
+        check('manual boot filter %r' % selection, c.read('ble.txt') == (pin+' 0\n').encode()
+              and ('stop='+stop) in c.started(), c.started())
+    c = Car()
+    c.write('data_persist/tpms/route', b'sw\n')
+    c.write('data_persist/tpms/scan-next', b'1\n')
+    c.write('data_persist/tpms/sensors', b'gatt public aabbccdd12ab icar\n')
+    c.run()
+    check('single-use discovery overrides, preserves target',
+          c.read('ble.txt') == b'none 1\n' and c.read('data_persist/tpms/scan-next') is None
+          and c.read('tmp/tpms/ble-boot') == b'discovery\n'
+          and c.read('data_persist/tpms/sensors') == b'gatt public aabbccdd12ab icar\n'
+          and 'stop=scan' in c.started() and 'active=1' in c.started())
+    c.run()
+    check('second bds start removes BLE boot metadata', c.read('tmp/tpms/ble-boot') is None)
+    c.reboot()
+    c.run()
+    check('without a new choice the previous pin returns on reboot',
+          c.read('ble.txt') == b'0iaabbccdd12ab 0\n')
+    c = Car()
+    c.write('data_persist/tpms/route', b'board\n')
+    c.write('data_persist/tpms/scan-next', b'1\n')
+    c.run()
+    check('board never consumes discovery or exposes a BLE boot',
+          c.read('data_persist/tpms/scan-next') == b'1\n' and c.read('tmp/tpms/ble-boot') is None)
     # ------------------------------------------------------------ last resorts
     c = Car()
     c.rm("jci/bds/bds.real")

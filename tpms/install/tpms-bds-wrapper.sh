@@ -72,7 +72,7 @@ WD3=${TPMS_WD3:-40}                  # watchdog: the pulse must change this ofte
 
 mkdir -p "$D" 2>/dev/null
 mkdir -p /tmp/tpms 2>/dev/null
-rm -f /tmp/tpms/radio-mode 2>/dev/null
+rm -f /tmp/tpms/radio-mode /tmp/tpms/ble-boot /tmp/tpms/ble-list /tmp/tpms/ble-error 2>/dev/null
 # The library opens this O_WRONLY|O_NONBLOCK and drops frames while nobody is
 # reading, which is correct - but it never creates it. Make it here, before
 # bds starts, so it is ready the moment the daemon comes up twenty seconds
@@ -268,15 +268,51 @@ TPMS_V3_ACTIVE_SCAN=0
 # A selected advertising receiver must not lose all scanning to an unrelated
 # connectable THACO/ICAR nearby. Selection is read at bds start, never sourced.
 SELECTION=`cat "$D/sensors" 2>/dev/null`
+unset TPMS_V3_PIN TPMS_V3_DISCOVERY
+BOOT=auto
 case "$SELECTION" in
+    gatt*|[[:space:]]*gatt*)
+        # Invalid pin must never cause a connection to some other receiver.
+        BOOT=invalid
+        TPMS_V3_STOP=scan
+        IFS=' ' read -r TAG TYPE ADDR PROFILE REST < "$D/sensors"
+        case "$TYPE" in public) T=0 ;; static) T=1 ;; *) T= ;; esac
+        case "$PROFILE" in auto) P=a ;; thaco) P=t ;; icar) P=i ;; tw50) P=v ;; *) P= ;; esac
+        case "$ADDR" in *[!0-9a-f]*) T= ;; esac
+        case "$T$ADDR" in 1[!cdef]*) T= ;; esac
+        if [ -n "$T" ] && [ -n "$P" ] && [ "${#ADDR}" = 12 ] &&
+           [ "$SELECTION" = "gatt $TYPE $ADDR $PROFILE" ]; then
+            TPMS_V3_PIN=$T$P$ADDR
+            export TPMS_V3_PIN
+            TPMS_V3_STOP=all
+            BOOT=$SELECTION
+        fi ;;
     '70mai '????????????)
         ID=${SELECTION#70mai }
         case "$ID" in
             *[!0-9a-fA-F]*) ;;
-            *) TPMS_V3_STOP=scan; TPMS_V3_ACTIVE_SCAN=1
+            *) BOOT=70mai; TPMS_V3_STOP=scan; TPMS_V3_ACTIVE_SCAN=1
                note "70mai selection: scan responses enabled, no receiver GATT connection" ;;
         esac ;;
 esac
+# Only a software-route boot may consume the single-use discovery request.
+# A failed removal must never turn discovery into a persistent mode.
+if [ "`cat "$D/route" 2>/dev/null`" = sw ]; then
+    if [ -f "$D/scan-next" ]; then
+        if [ "`cat "$D/scan-next" 2>/dev/null`" = 1 ] && rm -f "$D/scan-next"; then
+            BOOT=discovery
+            unset TPMS_V3_PIN
+            TPMS_V3_DISCOVERY=1
+            export TPMS_V3_DISCOVERY
+            TPMS_V3_STOP=scan
+            TPMS_V3_ACTIVE_SCAN=1
+        else
+            : > /tmp/tpms/ble-error
+            note "could not consume BLE scan request"
+        fi
+    fi
+    (umask 077; printf '%s\n' "$BOOT" > /tmp/tpms/ble-boot)
+fi
 # Explicit opt-in for sensors whose payload is in a scan response. Defaults
 # remain passive for existing THACO/ICAR installations.
 [ "`cat "$D/active-scan" 2>/dev/null`" = 1 ] && TPMS_V3_ACTIVE_SCAN=1

@@ -23,6 +23,10 @@ Lines (see ../v3/v3.c):
   A <addr> <rssi> <hex ad>     the advertising data of a TPMS sensor that
                                broadcasts its own readings (no box)
   B <addr> <rssi> <hex ad>     candidate 70mai receiver advertising (four wheels)
+  D <round> <type> <addr> <event> <rssi> <hint> <ad>  one-boot discovery
+  J <active|passive> <rounds>  scan status
+  K <epoch> <F|C|V> <hex>     pinned connection only
+  K <epoch> <phase> H ...     pinned heartbeat and connection state
 
 Plain Lua 5.1 (the CMU's /usr/bin/lua): no C modules, no bit library.
 
@@ -342,12 +346,66 @@ end
 
 -- the learned sensors are read with the cfg (see "sensors" below)
 local LEARN, read_sensors = nil, nil
+
+-- Only the software wrapper writes ble-boot. The immutable boot target
+-- and the desired selection can differ even if both radio modes are "all".
+local function first(path)
+    local f = io.open(path, "r")
+    if not f then return nil end
+    local line = f:read("*l")
+    f:close()
+    return line or ""
+end
+local run = opt.radio:match("^(.*)/") or "."
+local persist = opt.sensors:match("^(.*)/") or "."
+local function as_pin(s)
+    local typ, addr, profile = (s or ""):match("^gatt (%a+) (%x+) (%w+)$")
+    if addr and #addr == 12 and (typ == "public" or (typ == "static" and addr:match("^[c-f]")))
+        and (profile == "auto" or profile == "icar" or profile == "thaco" or profile == "tw50") then
+        return { suffix = addr:sub(-4), profile = profile }
+    end
+end
+local boot = first(run .. "/ble-boot")
+local pin = as_pin(boot)
+local discovery = boot == "discovery"
+local ble = { epoch = -1, phase = "waiting", rows = {}, serial = 0, rounds = 0,
+              accepted = 0, rejected = 0 }
+-- Count complete measurement records in this generation. Keep only totals,
+-- never names, addresses, partial fragments or payloads in diagnostics.
+local function measured(ok)
+    if not pin then return end
+    if ok then ble.accepted=ble.accepted+1 else ble.rejected=ble.rejected+1 end
+end
+local function ble_refresh()
+    if not boot then
+        boot=first(run.."/ble-boot")
+        if not boot then return end
+        pin,discovery=as_pin(boot),boot=="discovery"
+    end
+    local sel = first(opt.sensors) or ""
+    ble.saved = as_pin(sel)
+    local schedule=first(persist .. "/scan-next")
+    ble.next = schedule=="1"
+    ble.bad = first(run .. "/ble-error") ~= nil or (schedule~=nil and not ble.next)
+    ble.desired = ble.saved and "gatt" or sel:match("^%s*gatt") and "invalid" or
+                  LEARN and (LEARN.receiver and "70mai" or "sensors") or "auto"
+    ble.pending = ble.next or discovery or ble.desired=="invalid" or (pin and boot ~= sel) or
+                  (not pin and ble.saved ~= nil) or boot == "invalid"
+    -- Keep the live source distinct from any pending selection. Do not
+    -- publish old wheels under a newly saved address.
+    ble.hold = discovery or boot == "invalid" or ble.desired == "invalid" or
+               (pin and boot ~= sel) or (not pin and ble.saved ~= nil)
+    -- Keep saved wheel assignments available for editing during discovery,
+    -- even though no values from those wheels are presented as live.
+    if pin or ble.hold then LAST = nil end
+end
 local function refresh_cfg()
     local now = os.time()
     if cfg_read_at == nil or now - cfg_read_at >= 3 then
         CFG = read_cfg()
         LAST = read_last()
         LEARN = read_sensors()
+        ble_refresh()
         -- Display correction only; never a write to a sensor. Invalid config
         -- falls back to the documented sea-level approximation.
         CFG.brpsi = 14.5
@@ -459,7 +517,7 @@ local function icar_feed(bytes)
     for _, v in ipairs(bytes) do b[#b + 1] = v end
     while #b >= 2 do
         local n = b[2]
-        if b[1] ~= 0xFC or not (n == 2 or n == 4 or n == 7 or n == 8) then
+        if b[1] ~= 0xFC or not (n == 2 or n == 4 or n == 7 or n == 8 or n == 9) then
             table.remove(b, 1)
         elseif #b < n + 2 then
             break
@@ -467,22 +525,31 @@ local function icar_feed(bytes)
             local sum = 0
             for i = 1, n + 1 do sum = xor8(sum, b[i]) end
             if sum ~= b[n + 2] then
+                if n==8 or n==9 then measured(false) end
                 table.remove(b, 1) -- resynchronise after noise/corruption
             else
-                if n == 8 and b[4] >= 1 and b[4] <= 4 then
+                if (n == 8 or n == 9) and b[4] >= 1 and b[4] <= 4 then
                     local k = TYRES[b[4]]
                     local p, t = b[6] / 10, b[7] ~= 0 and b[7] or b[8]
+                    -- vn.icar.tpms 1.01.14 and 1.03.x: FC09 uses BE16/145 bar.
+                    if n == 9 then p, t = (b[6] * 256 + b[7]) / 145, b[8] end
+                    local fault = n == 8 and b[5] == 3 -- FC08 only, 1.03.x
                     -- Passenger-car display guard, not a protocol sentinel.
                     -- APK's zero-temperature fallback is retained explicitly.
-                    if p <= 6.5 and t <= 125 then
-                        S.tyres[k] = { p = p, temp = t, alarm = false }
+                    local usable = not fault and p <= 6.5 and t <= 125
+                    measured(usable)
+                    if usable then
+                        S.tyres[k] = { p = p, temp = t, alarm = false, low_batt = b[5] == 4 }
                         ICAR.seen[k], ICAR.last = uptime(), uptime()
                         S.have_frame, S.age, valid = true, 0, true
                     else
-                        S.tyres[k] = { alarm = false, invalid = true }
+                        S.tyres[k] = { alarm = false, invalid = true, fault = fault or nil }
+                        ICAR.seen[k], ICAR.last = nil, nil
+                        for _, at in pairs(ICAR.seen) do ICAR.last = math.max(ICAR.last or at, at) end
                         changed = true -- publish invalidation without refreshing last-valid time
                     end
                 end
+                if (n==8 or n==9) and (b[4]<1 or b[4]>4) then measured(false) end
                 for _ = 1, n + 2 do table.remove(b, 1) end
             end
         end
@@ -497,11 +564,13 @@ end
 local function tw50_feed(b)
     if not TW50.active then box_profile("tw50") end
     if #b < 11 or b[1] ~= 0x80 or b[2] < 0x81 or b[2] > 0x84 or b[6] == 0 then
+        if b[1]==0x80 then measured(false) end
         return false
     end
     local k = TYRES[b[2] - 0x80]
     local p, t = (b[3] + b[4] * 256) / 100, b[5] >= 128 and b[5] - 256 or b[5]
     -- display guard, as TP630's: the byte is signed, so -128 is possible
+    measured(p <= 6.5 and t >= -40 and t <= 125)
     if p > 6.5 or t < -40 or t > 125 then
         S.tyres[k] = { alarm = false, invalid = true }
         return true
@@ -676,6 +745,7 @@ local function sensor_line(rest)
     end
     if not e then
         -- the library thought it a sensor, no decoder knows it: keep it
+        if discovery or pin then return false end
         if not opt.once then append(UNKNOWN, 64 * 1024, string.format("%.1f %s %s %s", uptime(), id, rssi, hex)) end
         e = { brand = "?" }
     end
@@ -755,6 +825,110 @@ local function receivers_json(now)
     return ',"receivers":[' .. table.concat(out, ",") .. "]"
 end
 
+-- Discovery rows are private to the loopback handler. Never put the
+-- advertiser list, full address or raw AD bytes into the regular feed.
+local function scan_ad(rest)
+    local round, typ, addr, event, rssi, hint, hex =
+        rest:match("^(%d+) ([01]) (%x+) ([0-4]) (%-?%d+) ([ABT%-]) (%x*)$")
+    if not round or #addr ~= 12 or #hex > 62 or #hex%2 ~= 0 then return end
+    rssi = tonumber(rssi)
+    if rssi < -127 or rssi > 127 then return end
+    local now, key = uptime(), typ .. addr
+    local ad = hex:gsub("..", function(v) return string.char(tonumber(v,16)) end)
+    local i, name, full, services = 1, nil, false, {}
+    while i <= #ad do
+        local n, k = ad:byte(i,i+1)
+        if n == 0 then break end
+        if i+n > #ad then return end
+        local v = ad:sub(i+2,i+n)
+        if k == 9 or (k == 8 and not full) then
+            -- Device names sometimes embed a full address (including separators).
+            local clean = v:gsub("[^%w ._+%-]", ".")
+            if clean:lower():gsub("[^%x]", ""):find(addr,1,true) then clean = "" end
+            name, full = clean:sub(1,24), k == 9
+        elseif k >= 2 and k <= 7 then
+            local width = k < 4 and 2 or k < 6 and 4 or 16
+            if #v%width ~= 0 then return end
+            for j=1,#v,width do
+                local uuid = v:sub(j,j+width-1):reverse():gsub(".",function(b) return string.format("%02X",b:byte()) end)
+                services[uuid] = true
+            end
+        end
+        i=i+n+1
+    end
+    local e = ble.rows[key]
+    if not e or now-e.at > 90 then
+        local count, oldest = 0, nil
+        for k,x in pairs(ble.rows) do
+            count=count+1
+            if not oldest or x.at < ble.rows[oldest].at then oldest=k end
+        end
+        if not e and count >= 32 then
+            if now-ble.rows[oldest].at <= 45 then return end
+            ble.rows[oldest]=nil
+        end
+        ble.serial=ble.serial+1
+        e={ id=ble.serial, addr=addr, typ=typ, hint="-" }
+        ble.rows[key]=e
+    end
+    if e.round ~= round then
+        e.round,e.uuids,e.full,e.name,e.conn = round,{},false,nil,nil
+    end
+    e.at,e.rssi=now,rssi
+    if event=="0" or event=="1" then e.conn=now end
+    if name and (full or not e.full) then e.name,e.full=name,full end
+    if hint=="B" or (e.hint~="B" and hint~="-") then e.hint=hint end
+    -- Bound even rotating lists from a single advertiser in the same round.
+    local total = 0
+    for _ in pairs(e.uuids) do total=total+1 end
+    for uuid in pairs(services) do
+        if total<28 and not e.uuids[uuid] then e.uuids[uuid],total=true,total+1 end
+    end
+end
+
+local function scan_snapshot(now)
+    if not discovery or (ble.written and now-ble.written < 1) then return end
+    ble.written=now
+    if not ble.session then
+        local uuid=first("/proc/sys/kernel/random/uuid")
+        if not uuid then return end
+        ble.session=uuid:gsub("-","")
+    end
+    local path=run.."/ble-list"
+    local f=io.open(path..".tmp","w")
+    if not f then return end
+    f:write(ble.session,"\n")
+    for k,e in pairs(ble.rows) do
+        if now-e.at>90 then ble.rows[k]=nil
+        else
+            local ids={}
+            for id in pairs(e.uuids) do ids[#ids+1]=id end
+            table.sort(ids)
+            local kind=e.hint
+            if NEAR[e.addr] and NEAR[e.addr].brand~="?" then kind="S" end
+            f:write(string.format("%d %s %s %.2f %.2f %d %s %s %s\n", e.id,e.typ,e.addr,e.at,
+                e.conn or -1,e.rssi,kind,table.concat(ids,","),e.name or ""))
+        end
+    end
+    if f:close() then os.rename(path..".tmp",path) end
+end
+
+local function ble_json(now, count, connected)
+    if not boot then return "" end
+    scan_snapshot(now)
+    local active = pin and "gatt" or (boot=="auto" and LEARN and not LEARN.receiver and "sensors") or boot
+    if active~="auto" and active~="discovery" and active~="gatt" and active~="sensors" and active~="70mai" then active="unknown" end
+    local state = ble.bad and "error" or (boot=="invalid" or ble.desired=="invalid") and "invalid" or
+        (ble.phase=="ambiguous" or ble.phase=="service" or ble.phase=="profile" or
+         ble.phase=="descriptor" or ble.phase=="range" or ble.phase=="discovery" or ble.phase=="error") and ble.phase or
+        S.bridge=="absent" and "offline" or discovery and "scanning" or
+        connected and count>0 and "live" or ble.phase
+    local saved = ble.saved and string.format('{"suffix":"%s","profile":"%s"}',ble.saved.suffix,ble.saved.profile) or "null"
+    return string.format(',"ble":{"active":"%s","desired":"%s","scan_next":%s,"saved":%s,"state":"%s","valid_wheels":%d,"scan":"%s","rounds":%d,"hold":%s,"wait":%d,"accepted":%d,"rejected":%d}',
+        active,ble.desired,bool(ble.next),saved,state,connected and count or 0,ble.scan or "unknown",ble.rounds,
+        bool(ble.hold or false),ble.wait and math.floor(now-ble.wait) or 0,ble.accepted,ble.rejected)
+end
+
 local function to_json()
     refresh_map()
     refresh_cfg()
@@ -774,7 +948,7 @@ local function to_json()
         tyres = {}
         for _, k in ipairs(TYRES) do
             local a = box.seen[k] and math.max(0, now - box.seen[k]) or nil
-            tyres[k] = S.tyres[k].invalid and { alarm = false, invalid = true }
+            tyres[k] = S.tyres[k].invalid and S.tyres[k]
                 or (a and a <= SENSOR_LIVE and S.tyres[k] or { alarm = false, stale = a ~= nil, age = a })
         end
         age = box.last and math.max(0, now - box.last) or nil
@@ -819,9 +993,17 @@ local function to_json()
         end
         extra = ',"src":"sensors","learned":{' .. table.concat(lj, ",") .. "}"
     end
-    local parts = {}
+    if ble.hold then
+        connected,age,tyres,limits=false,nil,{},SENSOR_LIMITS
+        if LEARN then
+            extra=extra:gsub(',"src":"%w+"',''):gsub(',"experimental":true','')
+        else extra="" end
+        for _,k in ipairs(TYRES) do tyres[k]={} end
+    end
+    local parts, count = {}, 0
     for _, k in ipairs(TYRES) do
         local t = tyres[MAP[k]]
+        if t.p ~= nil and not t.invalid and not t.stale then count=count+1 end
         local meta = ""
         for _, name in ipairs({ "estimated", "invalid", "stale", "leak", "fault" }) do
             if t[name] ~= nil then meta = meta .. ',"' .. name .. '":' .. bool(t[name]) end
@@ -838,7 +1020,9 @@ local function to_json()
     if rf then rf:close() end
     if radio ~= "scan" and radio ~= "all" then radio = "unknown" end
     local desired = LEARN and LEARN.receiver and "scan" or "all"
-    local pending = radio ~= "unknown" and radio ~= desired
+    local pending = ble.pending or (radio ~= "unknown" and radio ~= desired)
+    if pin and (not age or count==0 or (not box and age>30)) then connected=false end
+    extra=extra..ble_json(now,count,connected)
     extra = extra .. ',"radio_mode":"' .. radio .. '","pending_restart":' .. bool(pending)
     return string.format(
         '{"connected":%s,"age":%s,"tyres":{%s},"limits":{"low":%s,"high":%s,"temp":%s},"cfg":%s,"bridge":"%s","rssi":%s,"map":"%s %s %s %s","seq":%d%s%s%s%s}',
@@ -873,27 +1057,75 @@ local function write_json()
 end
 
 -- ------------------------------------------------------------------ lines
+local protocol={F="thaco", C="icar", V="tw50"}
 local function process_line(line)
     refresh_cfg() -- selection must be known before inserting/evicting a device
     line = line:gsub("[\r\n]+$", "")
     local tag, rest = line:match("^(%u) (.*)$")
+    if not boot and (tag=="D" or tag=="J" or tag=="K") then ble_refresh() end
+    if tag=="D" and discovery then scan_ad(rest); return false end
+    if tag=="J" and discovery then
+        local mode,rounds=rest:match("^(%a+) (%d+)$")
+        if mode=="active" or mode=="passive" then ble.scan,ble.rounds=mode,tonumber(rounds) end
+        return false
+    end
+    if tag=="K" and pin then
+        local epoch,payload=rest:match("^(%d+) (.+)$")
+        epoch=tonumber(epoch)
+        if not epoch or epoch<ble.epoch then return false end
+        local phase,hb=payload:match("^(%w+) H (%a+ %-?%d+ %-?%d+)$")
+        local kind,hex=payload:match("^([FCV]) (%x+)$")
+        if not phase and (not kind or #hex%2~=0 or (kind=="F" and #hex~=18)) then return false end
+        local profile=protocol[kind]
+        if phase=="icar" or phase=="thaco" or phase=="tw50" then profile=phase end
+        if profile and pin.profile~="auto" and pin.profile~=profile then return false end
+        if epoch~=ble.epoch then
+            box_profile("thaco")
+            ble.epoch,ble.wait,S.bridge=epoch,nil,"connect"
+            ble.protocol,ble.phase=nil,"gatt"
+            ble.accepted,ble.rejected=0,0
+        end
+        if profile then
+            if ble.protocol and ble.protocol~=profile then return false end
+            ble.protocol=profile
+        end
+        if phase then
+            tag,rest="H",hb
+            ble.phase=phase
+            if phase=="icar" or phase=="thaco" or phase=="tw50" then
+                ble.wait=ble.wait or uptime()
+                ble.phase="waiting"
+            else
+                box_profile("thaco")
+                ble.wait=nil
+            end
+        else
+            tag,rest=kind,hex
+        end
+    elseif pin then return false
+    elseif discovery and tag~="H" and tag~="A" and tag~="B" then return false end
     if tag == "F" then
         if ICAR.active or TW50.active then box_profile("thaco") end
         -- only a reading makes the data new: a notification nothing could be
         -- decoded from, a status, battery or limits frame, or the no-sensor
         -- 77 88 00 00 00 00, leaves the age alone (REVIEW-1.0.9)
-        for _, k in ipairs(feed(hex_bytes(rest))) do
-            if k == "pressure" or k == "temperature" then S.age, S.valid_at = 0, uptime() end
+        local records = feed(hex_bytes(rest))
+        if pin and #records==0 then measured(false) end
+        for _, k in ipairs(records) do
+            if k == "pressure" or k == "temperature" then
+                measured(true)
+                S.age, S.valid_at = 0, uptime()
+            end
         end
-        if not opt.once then append(FRAMES, FRAMES_MAX, string.format("%.1f %s", uptime(), rest)) end
+        if not opt.once and not pin then append(FRAMES, FRAMES_MAX, string.format("%.1f %s", uptime(), rest)) end
         return true
     elseif tag == "C" then
         local valid = icar_feed(hex_bytes(rest))
-        if not opt.once then append(FRAMES, FRAMES_MAX, string.format("%.1f C %s", uptime(), rest)) end
+        if not opt.once and not pin then append(FRAMES, FRAMES_MAX, string.format("%.1f C %s", uptime(), rest)) end
         return valid
     elseif tag == "V" then
         local valid = tw50_feed(hex_bytes(rest))
-        if not opt.once then append(FRAMES, FRAMES_MAX, string.format("%.1f V %s", uptime(), rest)) end
+        if not opt.once and not pin then append(FRAMES, FRAMES_MAX, string.format("%.1f V %s", uptime(), rest)) end
         return valid
     elseif tag == "H" then
         local st, age, rssi = rest:match("^(%a+) (%-?%d+) (%-?%d+)")
@@ -948,7 +1180,7 @@ while true do
     if not exists(opt.dev) then
         if S.bridge ~= "absent" then log("bridge gone") end
         S.bridge, S.rssi = "absent", nil
-        ICAR.buf = {}
+        if pin then box_profile("thaco") else ICAR.buf = {} end
         write_json()
         os.execute("sleep 3")
     else
@@ -960,6 +1192,9 @@ while true do
         end
         -- Opening a FIFO for reading waits for the writer, which is what we
         -- want: the loop below then blocks on it like a serial port.
+        -- Publish the boot mode before a blocking open. Even a controller
+        -- that never starts scanning must leave Settings usable.
+        if boot and not is_tty(opt.dev) then write_json() end
         local f = io.open(opt.dev, "r")
         if not f then
             log("cannot open " .. opt.dev)
@@ -973,7 +1208,7 @@ while true do
             f:close()
             log("bridge closed")
             S.bridge, S.rssi = "absent", nil
-            ICAR.buf = {}
+            if pin then box_profile("thaco") else ICAR.buf = {} end
             write_json()
             os.execute("sleep 2")
         end

@@ -47,7 +47,7 @@ def main():
         put("data/integration/developer_mode_GuiConfig.js", "// both loaders\n")
         put("data/meminfo.out", "old reset: free 22000\n")
         put("tmp/smevents.txt", "Opera stopped!\n")
-        put("tmp/tpms/v3.log", "# alive state 5\npeer aa:bb:cc:dd:ee:ff\nlink key secret-key\n")
+        put("tmp/tpms/v3.log", "# alive state 5\npeer aa:bb:cc:dd:ee:ff\npeer aabbccddeeff\nD MATCH name=private-ble ad=000000\nlink key secret-key\n")
         put("tmp/tpms/data.json", '{"connected":true,"tyres":{"fl":{"p":2.5}}}\n')
         put("data_persist/tpms/log/mem.log.prev", "99 free 22000 opera 180000\n")
         put("tmp/speedmap/drive.log", "distance 12 speed 55\n")
@@ -171,7 +171,7 @@ exit 0
         assert "VIP Rebooted" in alltext and "Memory utilization" in alltext
         assert '"seq":5' in (out / "speedmap/live-data.json").read_text()
         for secret in ("secret-key", "secret-phone", "secret-wifi", "secret-serial", "never-collect",
-                       "aa:bb:cc:dd:ee:ff", "10.987654", "106.987654"):
+                       "aa:bb:cc:dd:ee:ff", "aabbccddeeff", "private-ble", "10.987654", "106.987654"):
             assert secret not in alltext, secret
         assert "TAIL-END" in (out / "tpms/live-boot.log").read_text()
         assert (out / "tpms/live-boot.log").stat().st_size <= 524288

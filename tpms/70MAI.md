@@ -105,7 +105,10 @@ Synthetic and C3 checks do not tick these boxes.70mai remains experimental.
 
 Select under Settings > TPMS devices > Receivers · 4 wheels.
 Individual sensors have their own category under TPMS devices. The selection replaces
-any individual sensor learning; choose Use THACO receiver to clear it. The
+any individual sensor learning. Choose **Automatic connection** on the software
+route to clear it. **Scan BLE devices** schedules a single discovery boot
+if another receiver has already taken the connection. A recognized 70mai
+candidate leads back to the advertising receiver list for selection. The
 selected receiver remains listed if it is asleep, so it can be deselected.
 No GATT connection to the 70mai receiver is attempted. If a THACO box is
 connected, existing behavior stops scans; concurrent reception is not added.

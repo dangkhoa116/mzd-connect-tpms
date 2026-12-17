@@ -72,18 +72,32 @@ no capture yet:
 with its brand, the last four digits of its id and its pressure. Tap one and
 choose its wheel. The choice is saved in `/data_persist/tpms/sensors`, and
 from then on the tyre screen, the widget and the notifications use those
-sensors instead of the box. **Use THACO receiver** goes back to the box.
+sensors instead of the box. **Automatic connection** returns to the default receiver search on the software route.
 
 A sensor the library let through but no decoder knows shows up greyed as
 "Unknown brand". Its raw data is kept in `/tmp/tpms/unknown-tpms.log`, so
 its format can be added from a real capture.
 
-Limits: the car only scans while no box is connected, so a car with a THACO
-box never hears sensors. The scan runs 15 ms in every 320 ms, so a sensor is
+A GATT connection stops scanning. The single-use scan below keeps the radio available for discovery. The scan runs 15 ms in every 320 ms, so a sensor is
 heard at most about once per scan window. None of this has been tried on the
 car yet.
 
-### ICAR receivers (experimental, 0.9.15 multi-brand)
+### Select one BLE receiver (experimental branch)
+
+On the native Mazda settings screen with the software route, open
+**TPMS devices → Receivers · 4 wheels → Scan BLE devices** while parked.
+Confirm and restart the car. For this one start tyre readings are suspended.
+Compare names and address suffixes with the vendor app. Choose a connectable
+public or static receiver, select its profile, confirm and restart again.
+Without a new selection the previous source returns on the next start.
+
+**Saved receiver** changes the profile or forgets the device. **Detect profile**
+keeps the address pinned and requires a unique GATT match. **Automatic connection**
+clears the selection, including any 70mai or individual wheel assignments.
+Use automatic mode and cancel any scan before downgrading. Older versions
+do not enforce the address filter. See the [selection spec and test limits](tpms/SPEC-BLE-RECEIVER-SELECTION.md).
+
+### ICAR receivers (experimental)
 
 Local review revision: [hardware checklist and ICAR display guard](tpms/ICAR.md)
 and [70mai checklist/pending restart](tpms/70MAI.md) remain unverified on real
@@ -99,12 +113,11 @@ actual BLE path; it does not establish compatibility with a real ICAR/70mai box.
 
 The connected receiver path now supports the ICAR APK's FFE4 notification /
 FC-XOR protocol, with four-wheel pressure and temperature, existing display
-rotation and alerts. Select **Use THACO / ICAR / TW50 receiver** to clear any 70mai
-or individual-sensor selection. Discovery keeps THACO FFE1 precedence (an
-FFE1 that cannot notify is not THACO's, 1.0.9); ICAR
-only enables notifications and does not send pairing/configuration commands.
-This was built from ICAR BT TPMS 4.04.01 and **synthetic tests**, without a
-receiver capture or vehicle trial. J31 compatibility remains unconfirmed.
+rotation and alerts. Default automatic discovery retains THACO FFE1 precedence.
+A manually selected ICAR can omit FFE0 in advertising but must expose an FFE0
+service with FFE4 notify and a valid CCCD. The app sends no pairing or setup
+commands to ICAR. FC08 and FC09 were checked against APK code and **synthetic
+frames**. J31 and C340 still need real receiver captures and vehicle trials.
 See [ICAR format, selection and trial limitations](tpms/ICAR.md).
 
 ### VIETMAP TW50 receiver (experimental, 1.0.9)
@@ -404,8 +417,15 @@ bộ thu. Hiện có bộ giải mã TP630 (ZEEPIN), BR và VIETMAP BT10 (thử 
 app VIETMAP Live, chưa có capture thật); áp suất BR là **ước lượng**, có dấu `~`.
 Vào **Cài đặt → Thiết bị TPMS** để
 xem các cảm biến xe đang nghe thấy, rồi chạm vào từng cái để chọn bánh.
-**Dùng bộ thu THACO** để quay lại dùng bộ thu. Xe chỉ dò cảm biến khi không nối với
-bộ thu THACO.
+Chọn **Tự động kết nối** để xóa lựa chọn và quay lại dò bộ thu.
+
+**Quét và chọn bộ thu BLE** (nhánh thử nghiệm, Bluetooth tích hợp của xe).
+Khi xe đỗ, vào **Cài đặt → Thiết bị TPMS → Bộ thu · 4 bánh → Quét thiết bị BLE**.
+Xác nhận rồi khởi động lại xe. Trong phiên này xe chỉ quét, tạm ngừng hiển thị số đo.
+Đối chiếu đuôi địa chỉ với app hãng, chọn bộ và giao thức, xác nhận rồi khởi động
+lại lần nữa. Nếu không lưu bộ mới, lần sau xe dùng lại cấu hình trước đó.
+Mục **Bộ đã lưu** cho đổi giao thức hoặc quên bộ. ICAR C340 vẫn cần thử phần cứng thật.
+Xem [đặc tả và giới hạn](tpms/SPEC-BLE-RECEIVER-SELECTION.md).
 
 **Bộ thu VIETMAP TW50** (thử nghiệm, 1.0.9): xe tự nối vào bộ thu tên
 `Vietmap TPMS`, chỉ bật notify, không ghi lệnh hay cài đặt gì. Bộ thu thường

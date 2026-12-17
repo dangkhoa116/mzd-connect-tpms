@@ -1367,7 +1367,9 @@ static void chain_run(const char *so, const char *child_exe, const char *logf,
                       const char *kind, const char *what,
                       const unsigned char *theirs, unsigned theirs_len, int box)
 {
-    int icar = box == 1, tw50 = box == 2;
+    int pin = box == 3, icar = box == 1 || box == 3, tw50 = box == 2;
+    int pinned_fd = -1;
+    char pinned_fifo[350];
     unsigned val = tw50 ? 0x0014 : BOX_VAL, cccd = tw50 ? 0x0015 : BOX_CCCD;
     int saw_other_write = 0;
     unsigned char tx[4096], pkt[128];
@@ -1383,6 +1385,14 @@ static void chain_run(const char *so, const char *child_exe, const char *logf,
 
     expect_len = 0;
     adv_name = tw50 ? "Vietmap TPMS" : "CX5-TEST";
+    if (pin) {
+        snprintf(pinned_fifo, sizeof pinned_fifo, "%s.fifo", logf);
+        unlink(pinned_fifo);
+        if (mkfifo(pinned_fifo,0600) ||
+            (pinned_fd=open(pinned_fifo,O_RDWR|O_NONBLOCK|O_CLOEXEC))<0) {
+            ck(0,"pinned FIFO setup"); return;
+        }
+    }
     unlink(logf);
     snprintf(outfile, sizeof outfile, "/tmp/v3-bds-received-%s.bin", kind);
     if (openpty(&mfd, &sfd, sname, NULL, NULL) != 0) { ck(0, "chain: no pty"); return; }
@@ -1408,6 +1418,10 @@ static void chain_run(const char *so, const char *child_exe, const char *logf,
         setenv("TPMS_V3_STOP", "all", 1);
         setenv("TPMS_V3_VSLE", "1", 1);   /* exercise the whole chain */
         setenv("TPMS_V3_TAG", "integration", 1);
+        if (pin) {
+            setenv("TPMS_V3_PIN", "0ib5b4b3b2b1b0", 1);
+            setenv("TPMS_FIFO", pinned_fifo, 1);
+        }
         execl(child_exe, child_exe, kind, outfile, (char *)NULL);
         perror("execl");
         _exit(2);
@@ -1449,6 +1463,9 @@ static void chain_run(const char *so, const char *child_exe, const char *logf,
                 unsigned plen = tx[3], clen;
                 unsigned char pay[8];
                 memcpy(pay, tx + 4, plen > 8 ? 8 : plen);
+                if (op==0x200D && pin)
+                    ck(plen==25 && !tx[9] && !memcmp(tx+10,"\xb0\xb1\xb2\xb3\xb4\xb5",6),
+                       "only the saved address and type reach Create Connection");
                 memmove(tx, tx + 4 + plen, tx_len - 4 - plen);
                 tx_len -= 4 + plen;
 
@@ -1523,6 +1540,15 @@ static void chain_run(const char *so, const char *child_exe, const char *logf,
                     chip_send(pkt, clen, mine ? 0 : 1);
                     if (op == 0x200C && plen >= 1 && pay[0] == 0x01) {
                         unsigned a = adv_build(pkt);  /* the box is nearby */
+                        if (pin) {
+                            pkt[7]++; pkt[a-1]=0xe0; /* a stronger THACO first */
+                            chip_send(pkt,a,0);
+                            a=adv_build(pkt);
+                            pkt[2]-=4; pkt[13]-=4;
+                            memmove(pkt+17,pkt+21,a-21); /* target omits FFE0 */
+                            a-=4;
+                            memcpy(pkt+19,"OTHERBOX",8);
+                        }
                         chip_send(pkt, a, 0);
                     }
                 }
@@ -1536,7 +1562,12 @@ static void chain_run(const char *so, const char *child_exe, const char *logf,
                 unsigned char r[32];
                 if (tx_len < 5 + dlen) break;
                 if (alen >= 1) {
-                    if (a[0] == 0x08 && tw50) {     /* FFE1, then FFE2 */
+                    if (pin && a[0]==0x10 && alen==7) {
+                        static const unsigned char service[]={0x11,6,0x0f,0,0x12,0,0xe0,0xff};
+                        static const unsigned char done[]={1,0x10,0x13,0,0x0a};
+                        if (a[1]==1) box_att(service,sizeof service);
+                        else box_att(done,sizeof done);
+                    } else if (a[0] == 0x08 && tw50) {     /* FFE1, then FFE2 */
                         unsigned from = alen >= 3 ? (unsigned)(a[1] | (a[2] << 8)) : 0;
                         r[0] = 0x09; r[1] = 0x07;
                         if (from <= 0x10) {
@@ -1690,10 +1721,18 @@ static void chain_run(const char *so, const char *child_exe, const char *logf,
                 strstr(line, "BROKEN")) bad = 1;
         }
         if (f) fclose(f);
-        ck(match == 1, "the box was recognised by name and service");
+        if (pin) {
+            char buf[2048];
+            ssize_t n=read(pinned_fd,buf,sizeof buf-1);
+            buf[n>0 ? n : 0]=0;
+            ck(strstr(buf,"K 1 icar H up") && strstr(buf,"K 1 C fc08000100171e")
+               && strstr(buf,"K 1 C fc080004001a1e"), "pinned ICAR live epoch and wheel events on FIFO");
+            ck(!frames && !match && !saw_other_write, "no pinned payload or BLE name logged, no extra write");
+            close(pinned_fd); unlink(pinned_fifo);
+        } else ck(match == 1, "the box was recognised by name and service");
         if (tw50) ck(tw50_val == 1, "TW50: FFE2 picked, not its write-only FFE1");
         ck(res == 1, "the log reports tyre data was read");
-        ck(frames >= 2, "the notifications were decoded as frames");
+        if (!pin) ck(frames >= 2, "the notifications were decoded as frames");
         ck(rew == 1, "the shared credit event was rewritten, not swallowed");
         ck(inv == 1, "the log confirms the byte invariant");
         ck(bad == 0, "nothing aborted and no filter stopped");
@@ -2311,6 +2350,9 @@ int main(int argc, char **argv)
     }
     {
         char vlog[300];
+        snprintf(vlog, sizeof vlog, "%s.pin", logf);
+        chain_run(so, child_exe, vlog, "jci", "pinned ICAR without advertised FFE0",
+                  theirs, theirs_len, 3);
         snprintf(vlog, sizeof vlog, "%s.tw50", logf);
         chain_run(so, child_exe, vlog, "jci", "VIETMAP TW50 synthetic receiver",
                   theirs, theirs_len, 2);

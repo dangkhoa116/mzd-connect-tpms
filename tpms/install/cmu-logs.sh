@@ -38,7 +38,9 @@ redact() {
         -e 'latitude' -e 'longitude' \
         -e 'ssid=' -e ' BD_ADDR' -e ' BDS\[' -e ' BCA\[' -e 'BTHF' -e 'BTMUSIC' |
     sed -e 's/[0-9A-Fa-f][0-9A-Fa-f]\(:[0-9A-Fa-f][0-9A-Fa-f]\)\{5\}/[MAC]/g' \
-        -e 's/[0-9A-Fa-f]\{32\}/[HEX]/g'
+        -e 's/[0-9A-Fa-f]\{32\}/[HEX]/g' \
+        -e 's/\(^\|[^0-9A-Fa-f]\)[0-9A-Fa-f]\{12\}\([^0-9A-Fa-f]\|$\)/\1[MAC]\2/g' \
+        -e 's/ name=.*$/ [ADV]/' -e 's/ ad=.*$/ [ADV]/'
 }
 note() { printf '%s\n' "$*" >> "$MAN" || FAILED=1; }
 save() { # source, relative destination; only known text files

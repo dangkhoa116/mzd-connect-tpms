@@ -33,6 +33,9 @@ the loopback interface:
   GET /receiver?id=a1b2c3d4e5f6
                           select an experimental 70mai receiver instead of
                           individual sensors; /learn?clear=1 returns to THACO.
+  GET /ble/list           current revision and temporary discovery rows
+  POST /ble/scan-next, /ble/select, /ble/profile, /ble/forget, /ble/source
+                          software route, guarded by rev and a source lock
   GET /ws (Upgrade: websocket)
                           data.json pushed as a text frame whenever its seq
                           changes, on one connection that stays open: no new
@@ -98,9 +101,10 @@ local function write_file(path, content)
         f = io.open(tmp, "w")
         if not f then return false end
     end
-    f:write(content)
-    f:close()
+    local wrote = f:write(content)
+    if not f:close() or not wrote then os.remove(tmp); return false end
     if not os.rename(tmp, path) then
+        if package.config:sub(1,1) ~= "\\" then os.remove(tmp); return false end
         os.remove(path)   -- Windows (tests) won't rename over a file; Linux does
         if not os.rename(tmp, path) then return false end
     end
@@ -509,6 +513,144 @@ local function ws_serve(key)
     io.flush()
 end
 
+-- The BLE API is separate from the legacy GET/image commands. A list
+-- row is an ephemeral capability within this daemon session, never a MAC
+-- supplied by the browser. Only the wrapper can activate a link on boot.
+local run = opt.data:match("^(.*)/") or "."
+local persist = opt.sensors:match("^(.*)/") or "."
+local nextfile = persist.."/scan-next"
+local function first(path)
+    local f=io.open(path,"r")
+    if not f then return nil end
+    local s=f:read("*l")
+    f:close()
+    return s or ""
+end
+local function boot_state()
+    return first(run.."/ble-boot")
+end
+local function protected()
+    return first(nextfile) or boot_state()=="discovery" or
+           (boot_state() or ""):match("^gatt") or (first(opt.sensors) or ""):match("^%s*gatt")
+end
+
+-- Only real instances on the software route use the cross-process lock.
+local function source_change(fn)
+    if not boot_state() then return fn() end
+    local lock=run.."/ble.lock"
+    if not lock:match("^[%w/._%-]+$") or os.execute("mkdir "..lock.." 2>/dev/null")~=0 then
+        return 409,"busy"
+    end
+    local ok,a,b,c=pcall(fn)
+    os.execute("rmdir "..lock)
+    if not ok then return 500,"cannot save" end
+    return a,b,c
+end
+local function revision()
+    local bootid=first("/proc/sys/kernel/random/boot_id")
+    if not bootid then return nil end
+    local hash=sha1(table.concat({bootid,boot_state() or "",first(opt.sensors) or "",
+        first(nextfile) or "-"},"\n"))
+    return (hash:gsub(".",function(b) return string.format("%02x",b:byte()) end))
+end
+
+local function scan_list(pick)
+    local rows,selected,session={},nil,""
+    local f=boot_state()=="discovery" and io.open(run.."/ble-list","r")
+    if not f then return session,rows end
+    local now=tonumber((first("/proc/uptime") or ""):match("^[%d.]+"))
+    local token=f:read("*l") or ""
+    if not now or #token~=32 or not token:match("^%x+$") then f:close(); return session,rows end
+    session=token
+    for i=1,32 do
+        local line=f:read("*l")
+        if not line then break end
+        local id,typ,addr,at,conn,rssi,hint,uuids,name=line:match(
+            "^(%d+) ([01]) (%x+) ([%d.]+) (%-?[%d.]+) (%-?%d+) ([ABST%-]) ([%x,]*) ([%w ._+%-]*)$")
+        at,conn=tonumber(at),tonumber(conn)
+        if id and #addr==12 and at and conn and now>=at and now-at<=90 then
+            local stable=typ=="0" or addr:match("^[c-f]")
+            local can=conn>=0 and now>=conn and now-conn<=45
+            local save=can and stable and hint~="B" and hint~="S"
+            local kind=typ=="0" and "public" or stable and "static" or "private"
+            if pick==id and save then selected=kind.." "..addr end
+            rows[#rows+1]=string.format(
+                '{"id":"%s","name":"%s","suffix":"%s","type":"%s","rssi":%d,"age":%d,"hint":"%s","services":"%s","connectable":%s,"save":%s}',
+                id,name,addr:sub(-4),kind,tonumber(rssi),math.floor(now-at),hint,uuids,tostring(can),tostring(not not save))
+        end
+    end
+    f:close()
+    return session,rows,selected
+end
+
+local profiles={auto=true,thaco=true,icar=true,tw50=true}
+local function ble_post(path,body)
+    if not boot_state() then return 409,"radio unavailable" end
+    local rev,q=body:match("^rev=(%x+)&(.+)$")
+    if not rev or rev~=revision() then return 409,"changed" end
+    local old=first(opt.sensors) or ""
+    local line
+    if path=="scan-next" then
+        if q=="enable=1" and boot_state()~="discovery" then
+            if not write_file(nextfile,"1\n") then return 500,"cannot schedule" end
+        elseif q=="enable=0" then
+            if first(nextfile) and not os.remove(nextfile) then return 500,"cannot cancel" end
+            os.remove(run.."/ble-error")
+        else return 400,"bad schedule" end
+    elseif first(nextfile) then return 409,"cancel scan first"
+    elseif path=="select" then
+        local sess,id,profile=q:match("^session=(%x+)&id=(%d+)&profile=(%w+)$")
+        if not profiles[profile] then return 400,"bad profile" end
+        local session,_,target=scan_list(id)
+        if not target or sess~=session then return 409,"expired" end
+        line="gatt "..target.." "..profile
+    elseif path=="profile" then
+        local profile=q:match("^profile=(%w+)$")
+        local prefix=old:match("^(gatt %a+ %x+ )%w+$")
+        if not prefix or not profiles[profile] then return 400,"bad profile" end
+        line=prefix..profile
+    elseif path=="forget" and q=="confirm=1" then
+        line="fl - fr - rl - rr -"
+    elseif path=="source" then
+        local id=q:match("^receiver=(%x+)$")
+        if id and #id==12 then line="70mai "..id:lower()
+        elseif q:match("^w=%a+&id=[%x%-]+$") then
+            local status
+            status,line=handle_learn(q)
+            if status~=200 then return status,line end
+        else return 400,"bad source" end
+    else return 400,"bad operation" end
+    if line then
+        if not (path=="source" and q:match("^w=")) and not write_file(opt.sensors,line.."\n") then
+            return 500,"cannot save"
+        end
+        if first(opt.sensors)~=line then return 500,"not saved" end
+        -- The old "last" cache has no source identifier. Keep it out of
+        -- the next boot even when returning from GATT to automatic mode.
+        if old~=line and opt.last==persist.."/last" then os.remove(opt.last) end
+    end
+    return 200,'{"rev":"'..revision()..'","scan_next":'..tostring(first(nextfile)=="1")..'}',"application/json"
+end
+
+local function ble_api(line,hdr)
+    if hdr.host~="127.0.0.1:8766" or
+       (hdr.origin and hdr.origin~="null" and hdr.origin~="file://" and
+        hdr.origin~="http://127.0.0.1:8800") then return 400,"invalid origin" end
+    if line:match("^GET /ble/list HTTP/1%.[01]$") then
+        local rev=revision()
+        if not boot_state() or not rev then return 409,"radio unavailable" end
+        local session,rows=scan_list()
+        return 200,'{"rev":"'..rev..'","session":"'..session..'","rows":['..table.concat(rows,",")..']}',
+            "application/json"
+    end
+    local path=line:match("^POST /ble/([%a%-]+) HTTP/1%.[01]$")
+    local n=tonumber((hdr["content-length"] or ""):match("^%d+$"))
+    if not path or not n or n>192 or n<1 or hdr["transfer-encoding"] then return 400,"bad request" end
+    local body=io.read(n)
+    if not body or #body~=n then return 400,"short request" end
+    return source_change(function() return ble_post(path,body) end)
+end
+
 -- One request line -> status code, body and (optionally) its content type.
 local function handle(line)
     local path = line and line:match("^GET (%S+)")
@@ -524,14 +666,22 @@ local function handle(line)
         return 200, "TPMS_FEED(" .. d:gsub("%s+$", "") .. ");\n", "application/javascript"
     end
     if base == "/log" then return hmi_log(query) end
-    if base == "/last" then return handle_last(query) end
-    if base == "/learn" then return handle_learn(query) end
-    if base == "/receiver" then
+    if base == "/last" then
+        local boot=boot_state()
+        if boot and (boot=="discovery" or boot=="invalid" or boot:match("^gatt") or
+                (first(opt.sensors) or ""):match("^%s*gatt")) then return 409,"source changed" end
+        return handle_last(query)
+    end
+    if base == "/learn" or base == "/receiver" then
+        return source_change(function()
+        if protected() then return 409,"use BLE settings" end
+        if base == "/learn" then return handle_learn(query) end
         local id = query:match("^id=(%x+)$")
         if not id or #id ~= 12 then return 400, "bad receiver id" end
         local line = "70mai " .. id:lower()
         if not write_file(opt.sensors, line .. "\n") then return 500, "cannot save" end
         return 200, line
+        end)
     end
     local cfgq = path:match("^/cfg%?(.*)$")
     if cfgq then return handle_cfg(cfgq) end
@@ -594,7 +744,12 @@ if not opt.request and line then
     end
 end
 local code, body, ctype
-if line and line:match("^GET /ws[%?% ]") then
+local cors="Access-Control-Allow-Origin: *\r\n"
+if line and line:match("^%u+ /ble/") then
+    code,body,ctype=ble_api(line,hdr)
+    cors=(hdr.origin=="null" or hdr.origin=="file://" or hdr.origin=="http://127.0.0.1:8800")
+        and ("Access-Control-Allow-Origin: "..hdr.origin.."\r\n") or ""
+elseif line and line:match("^GET /ws[%?% ]") then
     -- Only 127.0.0.1 can reach us, so a key and the upgrade are all it takes
     -- (no Origin or subprotocol check, as the overlay's).
     local key = hdr["sec-websocket-key"]
@@ -606,10 +761,10 @@ if line and line:match("^GET /ws[%?% ]") then
 else
     code, body, ctype = handle(line)
 end
-local reason = ({ [200] = "OK", [400] = "Bad Request", [500] = "Internal Server Error" })[code]
+local reason = ({ [200] = "OK", [400] = "Bad Request", [409] = "Conflict", [500] = "Internal Server Error" })[code]
 io.write("HTTP/1.0 ", code, " ", reason, "\r\n",
     "Content-Type: ", ctype or "text/plain", "\r\n",
-    "Access-Control-Allow-Origin: *\r\n",
+    cors,
     "Cache-Control: no-store\r\n",
     "Content-Length: ", #body, "\r\n\r\n", body)
 io.flush()

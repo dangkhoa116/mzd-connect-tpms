@@ -1,4 +1,4 @@
-# ICAR BLE receiver — experimental, 0.9.15 multi-brand
+# ICAR BLE receiver — experimental, multi-brand
 
 Additional static cross-check: user-supplied iOS ICAR TPMS 1.1,
 `com.icarvietnam.icartpms`, IPA SHA256
@@ -22,20 +22,20 @@ model remains to be confirmed; its RF 433.92 MHz valves require their receiver.
 
 ## Connection and source selection
 
-Use the existing software BLE installation. Settings → TPMS devices →
-Receivers → **Use THACO / ICAR receiver** clears any previously selected
-70mai receiver or individual sensors. This selects the connected receiver
-source; the radio still follows the existing first-candidate scan behavior.
-Do not assign ICAR as four individual BLE sensors.
+On the software route, open **Settings → TPMS devices → Receivers · 4 wheels**.
+**Automatic connection** keeps first-candidate discovery by service FFE0 or
+known receiver names. A THACO FFE1 with notify takes precedence over FFE4.
+No ICAR model name is assumed.
 
-The existing scan recognizes connectable advertisements containing service
-FFE0 (or the existing THACO name signatures). No guessed ICAR/J31 name filter
-has been added. A receiver that omits FFE0 from advertisements will need a
-capture and discovery adjustment. If several receivers are nearby, selection
-of a particular ICAR MAC is not implemented.
+**Scan BLE devices** schedules a single scan-only start. After restarting,
+select the receiver by name and suffix, choose **ICAR**, confirm and restart.
+This replaces the previous source. Only the selected address and address
+type can connect, even when a stronger FFE0 device advertises first.
+The selected receiver may omit FFE0 from advertisements. Its primary GATT
+service must still be FFE0, with FFE4 notify. **Detect profile** declines
+ambiguous receivers. **Saved receiver** lets you change the profile without
+another scan. See [manual selection](SPEC-BLE-RECEIVER-SELECTION.md).
 
-During ATT characteristic discovery, FFE1 keeps the existing THACO behavior.
-Only if discovery ends without FFE1 does a notify-capable FFE4 select ICAR.
 Descriptor discovery stays below the next characteristic declaration and
 paginates to find the real 2902 CCCD. Missing CCCD aborts without guessing a
 write handle. After acknowledgement of CCCD=0100, the ICAR profile receives
@@ -61,7 +61,9 @@ FIFO `I profile icar` clears data from the previous connection/profile.
 `C <hex>` carries ICAR notification bytes separately from THACO `F` lines.
 The Lua 5.1 parser buffers fragments, consumes coalesced frames, validates
 length and XOR, and resynchronizes after noise. It accepts APK lengths
-02/04/07/08; only a valid FC08 wheel record updates tyre readings.
+02/04/07/08/09. Only valid FC08 and FC09 wheel records refresh readings.
+A pinned connection carries the generation in each line, e.g. `K 1 C <hex>`.
+A new generation discards pending bytes, readings and warnings.
 
 Frame: byte 0=FC; byte 1=N; total N+2 bytes; XOR bytes 0..N = byte N+1.
 FC08 offsets (zero based):
@@ -72,7 +74,17 @@ FC08 offsets (zero based):
 | 5 | pressure / 10.0 bar |
 | 6 | unsigned temperature if nonzero |
 | 7 | fallback temperature if byte 6 is zero |
-| 2, 4, 8 | not interpreted; battery/alarm remain unknown |
+| 4 | exact 04 means low battery, exact 03 invalidates this FC08 wheel |
+| 2, 8 | ignored |
+
+In Android `vn.icar.tpms` 1.01.14, `m8.a.C` at 0x2a2–0x2fe and
+the 1.03.05/1.03.07 parser, FC09 uses **11 bytes**, wheel at 3, status at 4,
+pressure as unsigned big-endian bytes 5–6 divided by 145 bar, unsigned
+temperature at 7 including zero, XOR of bytes 0–9 at 10. The synthetic
+`FC 09 00 01 00 01 5C 1E 00 00 B7` yields FL 2.4 bar and 30 °C.
+Both layouts use exact status 04 for low battery without a percentage.
+Only the 1.03.x apps map FC08 status 03 to a sensor fault. No such mapping
+is applied to FC09. Neither layout has been confirmed on a C340.
 
 Synthetic example: `FC 08 00 01 00 17 1E 00 00 FC` → FL 2.3 bar, 30 C.
 This is **not a capture**. Negative-temperature encoding and missing-sensor
@@ -92,9 +104,9 @@ A passenger-car **display guard**, not a protocol definition, accepts pressure
 invalid/null without refreshing its timestamp. No signed encoding is guessed.
 Tests cover255, boundaries, zero and the APK fallback.
 
-Connected THACO/ICAR still uses the first matching candidate, without MAC
-pinning. Receivers Settings now states that limit. Two nearby receivers
-require particular care; discovery success does not prove the right one won.
+Only automatic mode takes the first matching receiver. An address filter
+cannot authenticate a device. Verify all four wheels against the vendor app
+before relying on the selected source.
 
 ### Hardware acceptance checklist — not performed
 

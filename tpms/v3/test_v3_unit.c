@@ -89,6 +89,8 @@ static int never_writable(struct pollfd *fds, nfds_t n, int ms)
 
 static void rig_reset(void)
 {
+    pinned=discovery=named_thaco=link_epoch=svc_from=svc_end=0;
+    pin_error=NULL;
     rx_len = rx_need = 0;
     tx_len = tx_need = 0;
     tx_lost = 0;
@@ -2754,6 +2756,75 @@ static void test_uuid_encodings_and_active_scan(void)
     ck(st==S_DONE, "scan diagnostic still stops after finding a box");
 }
 
+static void test_pin(void)
+{
+    unsigned char ad[]={0,0,0xab,0x12,0xdd,0xcc,0xbb,0xaa,3,2,1,6,0xd6};
+    unsigned char svc[]={17,6,1,0,5,0,0,0x18,6,0,24,0,0xe0,0xff};
+    unsigned char end[]={1,16,25,0,10};
+    unsigned char chars[]={9,7,7,0,20,8,0,0xe1,0xff,10,0,16,11,0,0xe4,0xff};
+    unsigned char next[]={9,7,15,0,8,16,0,0xe9,0xff};
+    unsigned char desc[]={5,1,13,0,2,0x29};
+    unsigned char ack[]={19};
+    unsigned char note[]={27,11,0,0xfc,8};
+    char out[1024];
+    int i;
+    rig_reset(); discovery=1;
+    log_report(ad,sizeof ad); log_report(ad,sizeof ad);
+    fifo_read(out,sizeof out);
+    ck(!strcmp(out,"D 1 0 aabbccdd12ab 0 -42 - 020106\n") && !box_found,
+       "manual discovery includes unnamed devices once without auto-connect");
+    rig_reset();
+    ck(!pin_parse("1iaabbccdd12ab") && !pin_parse("0iaabbccdd12a")
+       && !pin_parse("0waabbccdd12ab") && pin_parse("1icaabbccdddee"),"pin parser");
+    pinned=pin_parse("0iaabbccdd12ab");
+    ad[2]++; log_report(ad,sizeof ad); ad[2]--;
+    ad[1]=1; log_report(ad,sizeof ad); ad[1]=0;
+    ad[0]=4; log_report(ad,sizeof ad);
+    ck(!box_found,"wrong address/type or only a scan response never wins");
+    ad[0]=0; log_report(ad,sizeof ad);
+    ck(box_found && pin_match(box_addr,box_addr_type),"selected device without advertised service");
+    relink(); ck(box_found && direct_try,"direct retry remains pinned");
+    direct_failed=1; relink(); ad[2]++; log_report(ad,sizeof ad);
+    ck(!box_found,"no fallback after failed direct retry");
+    for (i=0;i<7;i++) {
+        rig_reset(); pinned=pin_parse("0iaabbccdd12ab");
+        if (i==1) want_profile='a';
+        if (i==4) want_profile='v';
+        our_handle=0x41; st=S_WAITATT; att_step=A_SERVICES;
+        svc[12]=i==5 ? 0xe1 : 0xe0;
+        att_in(svc,sizeof svc); att_in(end,sizeof end);
+        if (i==5) { ck(st==S_FAIL && !ffe1_val,"missing primary FFE0"); continue; }
+        ck(att_step==A_CHARS && att_scan_from==7 && svc_end==24,"service range discovered");
+        chars[11]=i==3 ? 32 : 16;
+        chars[14]=i==4 ? 0xe2 : 0xe4;
+        att_in(chars,sizeof chars);
+        att_in(next,sizeof next);
+        { unsigned char done[]={1,8,17,0,10}; att_in(done,sizeof done); }
+        if (i==1 || i==3) { ck(st==S_FAIL && !ffe1_cccd,"ambiguous or indicate-only rejected"); continue; }
+        ck(att_step==A_DESC && desc_from==12 && desc_end==14,"bounded descriptor range");
+        desc[2]=i==2 ? 17 : 13;
+        att_in(desc,sizeof desc);
+        if (i==2) { ck(st==S_FAIL && !ffe1_cccd,"adjacent CCCD refused"); continue; }
+        ck(att_step==A_DESC && desc_from==14,"pin checks remaining descriptor pages");
+        if (i==6) {
+            unsigned char duplicate[]={5,1,14,0,2,0x29};
+            att_in(duplicate,sizeof duplicate);
+            ck(st==S_FAIL && att_step!=A_CCCD,"duplicate CCCD on a later page rejected");
+            continue;
+        }
+        { unsigned char done[]={1,4,14,0,10}; att_in(done,sizeof done); }
+        ck(att_step==A_CCCD && ffe1_cccd==13,"pin uses discovered CCCD");
+        att_in(ack,sizeof ack); att_step=A_START; att_advance();
+        att_in(note,sizeof note); fifo_read(out,sizeof out);
+        ck(st==S_RUN && strstr(out,i==4 ? "K 0 V fc08" : "K 0 C fc08"),"pinned frame tagged with epoch");
+    }
+    rig_reset(); pinned=pin_parse("0iaabbccdd12ab"); stay=1;
+    st=S_FAIL; pin_error="service"; link_epoch=2;
+    inj_tick(); fifo_read(out,sizeof out);
+    ck(strstr(out,"K 2 service H absent")!=NULL,"late reader sees pinned terminal reason");
+    rig_reset();
+}
+
 int main(void)
 {
     /* these belong to the preload path, which the hooks drive; name them so
@@ -2824,6 +2895,7 @@ int main(void)
     test_ffe1_role_and_tw50_att();
     test_not_our_box_is_skipped();
     test_uuid_encodings_and_active_scan();
+    test_pin();
 
     printf("%d checks, %d failures\n", checks, fails);
     printf(fails ? "RESULT: FAIL\n" : "RESULT: PASS\n");

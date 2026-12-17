@@ -736,7 +736,7 @@ static int our_handle = -1;
 static int conn_made;                /* we have had a connection this boot */
 
 /* ATT discovery */
-enum { A_CHARS = 0, A_DESC, A_CCCD, A_PAUSE, A_START, A_DONE };
+enum { A_CHARS = 0, A_DESC, A_CCCD, A_PAUSE, A_START, A_DONE, A_SERVICES };
 static int att_step;
 static uint16_t att_scan_from = 0x0001;
 static uint16_t ffe1_val, ffe1_cccd;
@@ -747,6 +747,43 @@ static int icar_profile;
 /* VIETMAP TW50 (../TW50.md): picked by its name only. Its notifications
  * come on FFE2; FFE1 is its command input, so nothing is written there. */
 static int box_vm, tw50_profile;
+
+/* Optional, one boot at a time. No hooks read persistent files. */
+static int discovery, pinned, named_thaco;
+static unsigned char target[6], target_type;
+static char want_profile; /* a=identify, i=ICAR, t=THACO, v=TW50 */
+static unsigned link_epoch;
+static const char *pin_error;
+static uint16_t svc_from, svc_end, desc_from, desc_end;
+static struct stream_candidate { uint16_t val, end; int duplicate; } streams[3];
+static int has_writer;
+
+static int pin_parse(const char *v)
+{
+    unsigned i;
+    if (!v || (v[0] != '0' && v[0] != '1')) return 0;
+    if (v[1]!='a' && v[1]!='i' && v[1]!='t' && v[1]!='v') return 0;
+    target_type = (unsigned char)(v[0]-'0');
+    want_profile = v[1];
+    for (i=0; i<12; i++) {
+        char c = v[i+2];
+        unsigned d;
+        if (c>='0' && c<='9') d = c-'0';
+        else if (c>='a' && c<='f') d = c-'a'+10;
+        else return 0;
+        if (i&1) target[5-i/2] |= (unsigned char)d;
+        else target[5-i/2] = (unsigned char)(d<<4);
+    }
+    return !v[14] && (!target_type || (target[5]&0xc0)==0xc0);
+}
+
+static int pin_match(const unsigned char *a, unsigned type)
+{
+    unsigned i;
+    if (type != target_type) return 0;
+    for (i=0;i<6;i++) if (a[i]!=target[i]) return 0;
+    return 1;
+}
 #define TW50_STALL_MS 300000UL       /* sensors report rarely when parked */
 /* Accept the Bluetooth base UUID in either ATT encoding. Never match a
  * vendor UUID merely because two of its bytes happen to contain FFE*. */
@@ -916,12 +953,23 @@ static void fifo_line(const char *s, unsigned n)
     }
 }
 
+/* Each pinned frame carries its own generation, including after FIFO loss. */
+static unsigned link_prefix(char *buf, unsigned cap)
+{
+    unsigned o;
+    if (!pinned) return 0;
+    buf[0]='K'; buf[1]=' ';
+    o=put_u(buf,2,cap,link_epoch);
+    buf[o++]=' ';
+    return o;
+}
+
 /* "F <hex>\n" - exactly what the ESP32 bridge sends, so tpmsd.lua needs no
  * change beyond accepting a fifo instead of a serial port */
 static void emit_frame(const unsigned char *p, unsigned n)
 {
     char buf[160];
-    unsigned o = 0, i;
+    unsigned o = link_prefix(buf, sizeof buf), i;
     buf[o++] = icar_profile ? 'C' : (tw50_profile ? 'V' : 'F'); buf[o++] = ' ';
     for (i = 0; i < n && o + 3 < sizeof buf; i++)
         o = put_hex8(buf, o, sizeof buf, p[i]);
@@ -938,7 +986,7 @@ static void emit_frame(const unsigned char *p, unsigned n)
         for (i = 0; i < 9; i++) if (l[i] != p[i]) { same = 0; l[i] = p[i]; }
         if (same) return;
     }
-    emit_pkt("N", p, n);                  /* and into our own log */
+    if (!pinned) emit_pkt("N", p, n); /* no raw data from a manually chosen peer */
 }
 
 static void emit_hb(const char *state)
@@ -948,6 +996,20 @@ static void emit_hb(const char *state)
     uint64_t now = now_ms();
     long age = last_frame_ms ? (long)(now - last_frame_ms) : -1;
 
+    if (discovery) {
+        o=put_str(buf,0,sizeof buf, active_scan ? "J active " : "J passive ");
+        o=put_u(buf,o,sizeof buf,(unsigned)inj_round);
+        buf[o++]='\n';
+        fifo_line(buf,o);
+    }
+    o=link_prefix(buf,sizeof buf);
+    if (pinned) {
+        const char *phase = pin_error ? pin_error :
+            ((st==S_FAIL || st==S_DONE) ? "error" : our_handle<0 ? "search" :
+             att_step!=A_DONE ? "gatt" : icar_profile ? "icar" : tw50_profile ? "tw50" : "thaco");
+        o=put_str(buf,o,sizeof buf,phase);
+        buf[o++]=' ';
+    }
     buf[o++] = 'H'; buf[o++] = ' ';
     o = put_str(buf, o, sizeof buf, state);
     buf[o++] = ' ';
@@ -1181,6 +1243,40 @@ static int skipped(const unsigned char *addr)
     return 0;
 }
 
+/* Bound the extra FIFO traffic even in crowded car parks. Coalesce
+ * repeats for one second, separately for advertising and scan responses. */
+static void discover_ad(const unsigned char *r, unsigned n, signed char rssi, char kind)
+{
+    static struct { unsigned char addr[6], type, event; } seen_ad[48];
+    static unsigned count;
+    static uint64_t until;
+    uint64_t now = now_ms();
+    char b[128];
+    unsigned i,j,o;
+    if (n>31 || r[0]>4 || r[1]>1) return;
+    if (now>=until) { count=0; until=now+1000; }
+    if (count>=48) return;
+    for (i=0;i<count;i++) {
+        if (seen_ad[i].type!=r[1] || seen_ad[i].event!=r[0]) continue;
+        for (j=0;j<6 && seen_ad[i].addr[j]==r[j+2];j++) {}
+        if (j==6) return;
+    }
+    seen_ad[count].type=r[1]; seen_ad[count].event=r[0];
+    for (j=0;j<6;j++) seen_ad[count].addr[j]=r[j+2];
+    count++;
+    b[0]='D'; b[1]=' ';
+    o=put_u(b,2,sizeof b,(unsigned)inj_round+1);
+    b[o++]=' '; b[o++]=(char)('0'+r[1]); b[o++]=' ';
+    for (j=0;j<6;j++) o=put_hex8(b,o,sizeof b,r[7-j]);
+    b[o++]=' '; b[o++]=(char)('0'+r[0]); b[o++]=' ';
+    if (rssi<0) b[o++]='-';
+    o=put_u(b,o,sizeof b,(unsigned long)(rssi<0 ? -rssi : rssi));
+    b[o++]=' '; b[o++]=kind; b[o++]=' ';
+    for (j=0;j<n;j++) o=put_hex8(b,o,sizeof b,r[9+j]);
+    b[o++]='\n';
+    fifo_line(b,o);
+}
+
 static void log_report(const unsigned char *r, unsigned n)
 {
     const unsigned char *addr, *name, *data;
@@ -1208,8 +1304,20 @@ static void log_report(const unsigned char *r, unsigned n)
     tpms = !match && tpms_like(data, dlen);
     n_reports++;
     seen_add(h);
-    if (tpms) emit_adv('A', addr, rssi, data, dlen);
-    else if (!match && mai_like(data, dlen, addr)) emit_adv('B', addr, rssi, data, dlen);
+    if (!pinned) {
+        if (tpms) emit_adv('A', addr, rssi, data, dlen);
+        else if (!match && mai_like(data, dlen, addr)) emit_adv('B', addr, rssi, data, dlen);
+    }
+
+    if (discovery) {
+        discover_ad(r,dlen,rssi, tpms ? 'A' : mai_like(data,dlen,addr) ? 'B' : match ? 'T' : '-');
+        return;
+    }
+    if (pinned) {
+        match = pin_match(addr,r[1]);
+        if (match && !box_found && r[0]<=1)
+            named_thaco = name && (ci_contains(name,nlen,"cx5-") || ci_contains(name,nlen,"ttc"));
+    }
 
     /* remember the first connectable match: that is what D connects to.
      * The address stays in memory and is never written to the log. */
@@ -1235,7 +1343,7 @@ static void log_report(const unsigned char *r, unsigned n)
     o = put_u(buf, o, sizeof buf, dlen);
     if (ffe0) o = put_str(buf, o, sizeof buf, " ffe0");
     if (tpms) o = put_str(buf, o, sizeof buf, " tpms");
-    if (match) {
+    if (match && !pinned) {
         o = put_str(buf, o, sizeof buf, " oui=");
         for (i = 0; i < 3; i++) {                /* vendor part only */
             if (i) buf[o++] = ':';
@@ -1290,7 +1398,8 @@ static int att_read_by_type(uint16_t from)
     p[0] = 0x08;                                 /* Read By Type Request */
     p[1] = (unsigned char)(from & 0xff);
     p[2] = (unsigned char)(from >> 8);
-    p[3] = 0xff; p[4] = 0xff;
+    p[3] = pinned ? (unsigned char)svc_end : 0xff;
+    p[4] = pinned ? (unsigned char)(svc_end>>8) : 0xff;
     p[5] = 0x03; p[6] = 0x28;                    /* 0x2803 characteristic */
     return att_send(p, sizeof p);
 }
@@ -1345,19 +1454,126 @@ static int att_select_icar(void)
     return 1;
 }
 
+/* A manually selected address need not advertise FFE0. Verify the
+ * primary service and ALL its declarations before choosing a stream.
+ * The original first-match ATT path below remains exclusive to auto. */
+static uint16_t le_word(const unsigned char *p)
+{
+    return (uint16_t)(p[0] | (p[1]<<8));
+}
+
+static void pin_fail(const char *why)
+{
+    pin_error=why;
+    inj_abort(why);
+}
+
+static void pin_next_stage(void)
+{
+    unsigned i, matches=0, found=0;
+    if (att_step==A_SERVICES) {
+        if (!svc_from || svc_from>=svc_end) { pin_fail("service"); return; }
+        for (i=0;i<3;i++) {
+            streams[i].val=streams[i].end=0;
+            streams[i].duplicate=0;
+        }
+        has_writer=0;
+        att_scan_from=(uint16_t)(svc_from+1);
+        att_step=A_CHARS;
+    } else if (att_step==A_CHARS) {
+        for (i=0;i<3;i++) {
+            if (!streams[i].val || (i==2 && !has_writer)) continue;
+            if (want_profile!='a' && want_profile!="itv"[i]) continue;
+            matches+=streams[i].duplicate ? 2 : 1;
+            found=i;
+        }
+        if (matches!=1) { pin_fail(matches ? "ambiguous" : "profile"); return; }
+        icar_profile=found==0;
+        tw50_profile=found==2;
+        ffe1_val=streams[found].val;
+        desc_end=streams[found].end ? streams[found].end : svc_end;
+        if (desc_end<=ffe1_val) { pin_fail("descriptor"); return; }
+        desc_from=(uint16_t)(ffe1_val+1);
+        att_step=A_DESC;
+    } else if (att_step==A_DESC && ffe1_cccd) {
+        att_step=A_CCCD;
+    } else { pin_fail("descriptor"); return; }
+    att_advance();
+}
+
+static void pin_att(const unsigned char *p, unsigned n)
+{
+    unsigned len,i,j,prev=0,limit;
+    int service=att_step==A_SERVICES, desc=att_step==A_DESC;
+    if (n==5 && p[0]==1 && p[4]==10 && p[1]==(service ? 0x10 : desc ? 4 : 8)) {
+        pin_next_stage(); return;
+    }
+    if (n<2 || p[0]!=(service ? 0x11 : desc ? 5 : 9)) {
+        pin_fail("discovery"); return;
+    }
+    len=desc ? (p[1]==1 ? 4 : p[1]==2 ? 18 : 0) : p[1];
+    if ((!desc && len!=(service ? 6U : 7U) && len!=(service ? 20U : 21U)) ||
+        !len || n==2 || (n-2)%len) { pin_fail("discovery"); return; }
+    limit=service ? 65535 : desc ? desc_end : svc_end;
+    for (i=2;i<n;i+=len) {
+        const unsigned char *e=p+i;
+        unsigned h=le_word(e);
+        if (h<(desc ? desc_from : att_scan_from) || h<=prev || h>limit) {
+            pin_fail("range"); return;
+        }
+        if (service) {
+            prev=le_word(e+2);
+            if (prev<h) { pin_fail("range"); return; }
+            if (uuid16_is(e+4,len-4,0xffe0)) {
+                if (svc_from) { pin_fail("ambiguous"); return; }
+                svc_from=(uint16_t)h;
+                svc_end=(uint16_t)prev;
+            }
+        } else if (desc) {
+            prev=h;
+            if (uuid16_is(e+2,len-2,0x2902)) {
+                if (ffe1_cccd) { pin_fail("ambiguous"); return; }
+                ffe1_cccd=(uint16_t)h;
+            }
+        } else {
+            unsigned v=le_word(e+3);
+            int f1=uuid16_is(e+5,len-5,0xffe1);
+            if (v!=h+1 || v>limit) { pin_fail("range"); return; }
+            prev=v;
+            for (j=0;j<3;j++)
+                if (streams[j].val && !streams[j].end) streams[j].end=(uint16_t)(h-1);
+            if (f1 && (e[2]&0x0c)) has_writer=1;
+            if (!(e[2]&0x10)) continue;
+            if (uuid16_is(e+5,len-5,0xffe4)) j=0;
+            else if (f1 && (e[2]&4)) j=1;
+            else if (uuid16_is(e+5,len-5,0xffe2)) j=2;
+            else continue;
+            if (streams[j].val) streams[j].duplicate=1;
+            streams[j].val=(uint16_t)v;
+        }
+    }
+    if (prev==limit) { pin_next_stage(); return; }
+    else if (desc) desc_from=(uint16_t)(prev+1);
+    else att_scan_from=(uint16_t)(prev+1);
+    att_advance();
+}
+
 static void att_in(const unsigned char *p, unsigned n)
 {
     if (!n) return;
     /* a notification is logged as its frame (emit_frame), once per change
      * in stay mode; the raw copy would be one line per frame for hours */
-    if (!(stay && p[0] == 0x1B)) emit_pkt("A att", p, n);
+    if (!pinned && !(stay && p[0] == 0x1B)) emit_pkt("A att", p, n);
 
     if (p[0] == 0x1B && n >= 4) {                /* Handle Value Notification */
         unsigned h = (unsigned)(p[1] | (p[2] << 8));
-        if (h == ffe1_val) emit_frame(p + 3, n - 3);
+        if (h == ffe1_val && (!pinned || (st==S_GAP && att_step==A_PAUSE) ||
+                (st==S_RUN && att_step==A_DONE && !stall_leave))) emit_frame(p + 3, n - 3);
         return;
     }
     if (st != S_WAITATT) return;
+    if (pinned && att_step!=A_CCCD) { pin_att(p,n); return; }
+    if (pinned && (n!=1 || p[0]!=0x13)) { pin_fail("descriptor"); return; }
 
     if (p[0] == 0x01 && n >= 5) {                /* Error Response */
         if (att_step == A_CHARS && p[4] == 0x0A) {
@@ -1474,8 +1690,16 @@ static void att_advance(void)
 {
     int ok = 0;
     switch (att_step) {
+    case A_SERVICES: {
+        unsigned char q[7]={0x10,0,0,0xff,0xff,0,0x28};
+        q[1]=(unsigned char)att_scan_from;
+        q[2]=(unsigned char)(att_scan_from>>8);
+        ok=att_send(q,sizeof q);
+        break;
+    }
     case A_CHARS: ok = att_read_by_type(att_scan_from); break;
     case A_DESC:
+        if (pinned) { ok=att_find_info(desc_from,desc_end); break; }
         if (icar_profile && (ffe1_val == 0xffff ||
             (icar_desc_end && icar_desc_end <= ffe1_val))) {
             inj_abort("ICAR has no descriptor range"); return;
@@ -1486,10 +1710,12 @@ static void att_advance(void)
         break;
     case A_CCCD: ok = att_write_cccd(); break;
     case A_START:
-        ok = (icar_profile || tw50_profile) ? 1 : att_write_ble();
+        ok = (icar_profile || tw50_profile || (pinned && !(want_profile=='t' && named_thaco)))
+             ? 1 : att_write_ble();
         if (ok) {
             emit_mark(icar_profile ? "ICAR notifications enabled (experimental)" :
                       tw50_profile ? "TW50 notifications enabled (experimental)" :
+                      pinned && !(want_profile=='t' && named_thaco) ? "THACO notifications only" :
                       "asked the box to start streaming");
             att_step = A_DONE;
             st = S_RUN;
@@ -1621,6 +1847,9 @@ static int send_connect(void)
 {
     unsigned char c[29];
     unsigned i;
+    if (discovery || (pinned && !pin_match(box_addr,box_addr_type))) {
+        inj_abort("selected receiver mismatch"); return 0;
+    }
     c[0] = 0x01; c[1] = 0x0d; c[2] = 0x20; c[3] = 0x19;
     c[4] = 0x60; c[5] = 0x00;            /* scan interval 60 ms */
     c[6] = 0x30; c[7] = 0x00;            /* scan window    30 ms */
@@ -2013,6 +2242,12 @@ static void conn_complete(const unsigned char *p, unsigned n)
         return;
     }
     our_handle = (int)((unsigned)(p[5] | (p[6] << 8)) & 0x0FFF);
+    if (pinned) {
+        if (n<15 || !pin_match(p+9,p[8])) { inj_abort("unexpected LE peer"); return; }
+        link_epoch++;
+        att_step=A_SERVICES;
+        last_frame_ms=0;
+    }
     conn_made = 1;
     conn_cancel_sent = conn_cancel_due = 0;
     direct_try = direct_failed = 0;
@@ -2023,7 +2258,8 @@ static void conn_complete(const unsigned char *p, unsigned n)
         st = S_SHADOW;
         return;
     }
-    att_step = A_CHARS;
+    att_step = pinned ? A_SERVICES : A_CHARS;
+    svc_from=svc_end=0;
     att_scan_from = 0x0001;
     ffe1_val = ffe1_cccd = icar_val = icar_desc_end = icar_desc_from = 0;
     icar_profile = tw50_profile = 0;
@@ -2203,6 +2439,10 @@ static void inj_tick(void)
         if (!ff05_said && ff05_seen) ff05_census(now);
         alive_tick(now);
         pulse_tick(now, 0);
+        /* A late reader still needs the terminal reason and the ability
+         * to change the next boot. No command or radio retry here. */
+        if (stay && (pinned || discovery) && now-last_hb_ms>=HB_MS)
+            emit_hb("absent");
         return;
     }
     if (filt_fail) { ff05_final("parser gave up"); inj_abort("parser gave up"); return; }
@@ -2270,7 +2510,7 @@ static void inj_tick(void)
         return;
     }
     if (st == S_RUN) {
-        if (now - last_hb_ms >= HB_MS) emit_hb(n_frames ? "up" : "connect");
+        if (now - last_hb_ms >= HB_MS) emit_hb((n_frames || pinned) ? "up" : "connect");
         if (stay && stall_leave) {
             /* the link closed while we were not looking for it */
             if (our_handle < 0) { relink(); return; }
@@ -2828,6 +3068,10 @@ static void bootstrap(void)
     vsle = (int)env_ul("TPMS_V3_VSLE", (unsigned long)vsle);
     step = first_step();
     read_stop();
+    discovery = env_ul("TPMS_V3_DISCOVERY",0)==1;
+    env=getenv("TPMS_V3_PIN");
+    pinned = !discovery && env && pin_parse(env);
+    if (discovery || (env && !pinned)) stop_after=1; /* malformed never becomes auto */
 
     if (!real_open || !real_close || !real_read || !real_write || !real_writev) {
         active = 0;
