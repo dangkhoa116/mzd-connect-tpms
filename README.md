@@ -86,10 +86,16 @@ car yet.
 
 On the native Mazda settings screen with the software route, open
 **TPMS devices → Receivers · 4 wheels → Scan BLE devices** while parked.
-Confirm and restart the car. For this one start tyre readings are suspended.
-Compare names and address suffixes with the vendor app. Choose a connectable
-public or static receiver, select its profile, confirm and restart again.
-Without a new selection the previous source returns on the next start.
+When **Scan now** is shown, confirm to pause tyre readings for up to two
+minutes. Compare names and address suffixes with the vendor app. Choose a
+connectable public or static receiver and confirm its profile. The radio
+switches in the running Bluetooth service. Check for valid wheel readings.
+**Stop scan**, Back from the list or the timeout restores the previous
+selection. Automatic mode can pick a different nearby receiver.
+For a broadcasting sensor, use **Individual sensors · 1 wheel** and assign
+each wheel. The radio keeps scanning after the first assignment.
+Without live radio confirmation, the fallback offers a scan on the next
+start. Follow the restart prompt if shown. This is experimental on the CMU.
 
 **Saved receiver** changes the profile or forgets the device. **Detect profile**
 keeps the address pinned and requires a unique GATT match. **Automatic connection**
@@ -100,7 +106,7 @@ do not enforce the address filter. See the [selection spec and test limits](tpms
 ### ICAR receivers (experimental)
 
 Local review revision: [hardware checklist and ICAR display guard](tpms/ICAR.md)
-and [70mai checklist/pending restart](tpms/70MAI.md) remain unverified on real
+and [70mai checklist](tpms/70MAI.md) remain unverified on real
 receivers/CMU. Synthetic tests are not hardware acceptance. BR pressures are
 explicitly **estimated**, marked `~`, with a configurable atmospheric offset;
 see [BR conversion and per-wheel freshness](tpms/BR.md). Stale individual
@@ -183,10 +189,9 @@ connects to, binds, configures or updates the 70mai receiver. Use the official
 app to pair the valves. Old readings are retained when reception stops.
 The existing THACO connection behavior is unchanged: once connected to a
 THACO box, the radio stops scanning and cannot discover 70mai receivers.
-With 0.9.15, after selecting a 70mai receiver, restart the car: the boot
-wrapper selects scan-only reception with scan responses enabled, so nearby
-THACO/ICAR boxes cannot take over. Clearing the selection and restarting
-returns to the connected receiver path.
+Use **Scan now** to release the TPMS link temporarily. Selecting a 70mai
+receiver enables scan-only reception so nearby THACO/ICAR boxes cannot
+take over. Clear the selection to return to automatic connection.
 
 The format was recovered from the user-provided 70mai Android app 4.4.0
 (device names `70mai_t01_` / `70mai_t02_`). One real receiver has since been
@@ -421,9 +426,15 @@ Chọn **Tự động kết nối** để xóa lựa chọn và quay lại dò b
 
 **Quét và chọn bộ thu BLE** (nhánh thử nghiệm, Bluetooth tích hợp của xe).
 Khi xe đỗ, vào **Cài đặt → Thiết bị TPMS → Bộ thu · 4 bánh → Quét thiết bị BLE**.
-Xác nhận rồi khởi động lại xe. Trong phiên này xe chỉ quét, tạm ngừng hiển thị số đo.
-Đối chiếu đuôi địa chỉ với app hãng, chọn bộ và giao thức, xác nhận rồi khởi động
-lại lần nữa. Nếu không lưu bộ mới, lần sau xe dùng lại cấu hình trước đó.
+Khi thấy **Quét ngay**, xác nhận để tạm dừng số đo trong tối đa 2 phút.
+Đối chiếu đuôi địa chỉ với app hãng, chọn bộ và giao thức rồi xác nhận.
+Xe chuyển nguồn ngay trong phiên hiện tại. Kiểm tra số bánh đã nhận.
+**Dừng quét**, Back ở danh sách hoặc hết giờ sẽ trả về cấu hình trước.
+Nếu đang dùng chế độ tự động, xe có thể chọn bộ khác ở gần.
+Với van BLE, vào **Cảm biến rời · 1 bánh**, chọn cảm biến rồi gán vị trí.
+Sau khi gán bánh đầu, xe tiếp tục nghe các bánh khác.
+Nếu radio chưa xác nhận hỗ trợ chuyển trực tiếp, màn hình sẽ đề nghị đặt lịch
+quét cho lần khởi động sau. Làm theo lời nhắc khởi động lại nếu có.
 Mục **Bộ đã lưu** cho đổi giao thức hoặc quên bộ. ICAR C340 vẫn cần thử phần cứng thật.
 Xem [đặc tả và giới hạn](tpms/SPEC-BLE-RECEIVER-SELECTION.md).
 

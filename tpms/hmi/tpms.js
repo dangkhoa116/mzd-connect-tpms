@@ -1580,6 +1580,7 @@
             unknown: T.noData })[s] || s;
     }
     function bleStatus(b) {
+        if (b.switching) { return bt("Đang chuyển nguồn…", "Switching source…"); }
         var labels = {
             scanning: bt("Đang quét", "Scanning"), search: bt("Đang tìm bộ đã lưu", "Searching for saved receiver"),
             gatt: bt("Kiểm tra GATT", "Checking GATT"), ambiguous: bt("Chọn rõ giao thức", "Choose a specific profile"),
@@ -1614,6 +1615,23 @@
     function bleBrowsing() {
         return nat.page === "bleScan" || nat.page === "blePick" || nat.page === "bleInfo";
     }
+    function bleStop() {
+        var rev = bleUi.scanRev;
+        if (!rev || bleUi.posting) { return; }
+        bleUi.scanRev = null;
+        bleRequest("scan-now", "rev=" + rev + "&enable=0", function (answer) {
+            if (!answer && nat.layer) { note(bt("Chưa xác nhận dừng quét", "Scan stop unconfirmed")); }
+            poll();
+        });
+    }
+    function bleOpen(from, rev) {
+        var ui = bleUi;
+        ui.origin = from;
+        ui.scanRev = rev;
+        ui.rows = []; ui.at = 0; ui.selected = null; ui.failed = false;
+        ui.waiting = !!rev;
+        natBuild("bleScan", 0, 0, "in"); bleRead();
+    }
     function bleRead() {
         if (bleUi.busy || !nat.layer || nat.dialog || !bleBrowsing()) { return; }
         var now = new Date().getTime(), ui = bleUi;
@@ -1622,7 +1640,14 @@
         ui.busy = true;
         bleRequest("list", null, function (data) {
             ui.busy = false;
-            if (bleUi !== ui || !nat.layer || !bleBrowsing()) { return; }
+            if (bleUi !== ui || !nat.layer || !bleBrowsing() || ui.posting || nat.dialog) { return; }
+            if (data && ui.scanRev && (!data.temporary || data.rev !== ui.scanRev)) {
+                ui.scanRev = null;
+                natBuild(ui.origin || "receivers", 0, 0, "out");
+                note(bt("Đã kết thúc quét", "Scan ended")); poll(); return;
+            }
+            if (data && data.temporary) { ui.scanRev = data.rev; }
+            ui.waiting = !!(data && data.switching);
             ui.failed = !data;
             var i, byId = {}, rows = data && data.rows ? data.rows : [], ordered = [];
             if (data && data.session !== ui.session) {
@@ -1651,20 +1676,27 @@
         function submit() {
             if (!confirmed || snapshot === undefined) { return; }
             if (bleUi !== ui || nat.layer !== layer || nat.page !== page) { ui.posting = false; return; }
-            function finish(ok) {
+            function finish(ok, live) {
                 ui.posting = false;
+                if (ok && op === "scan-now" && fields === "enable=1") {
+                    if (nat.layer === layer && nat.page === page && ok.temporary) { bleOpen(page, ok.rev); }
+                    else { bleRequest("scan-now", "rev=" + ok.rev + "&enable=0", poll); }
+                    return;
+                }
                 if (nat.layer !== layer) { return; }
                 if (!ok) { note(T.saveFail); return; }
+                ui.scanRev = null;
                 if (nat.page === page && page !== "receivers") {
                     natBuild(page === "learnw" ? "sensors" : "receivers", 0, 0, "out");
                 }
-                note(fields === "enable=0" ? bt("Đã hủy lịch quét", "Scan cancelled") : T.pendingRestart);
+                note(live ? bt("Đang chuyển nguồn…", "Switching source…") :
+                    fields === "enable=0" ? bt("Đã hủy lịch quét", "Scan cancelled") : T.pendingRestart);
                 poll();
             }
             if (!snapshot || !snapshot.rev || (rev && snapshot.rev !== rev)) { finish(false); return; }
             bleRequest(op, "rev=" + snapshot.rev + "&" + fields, function (answer) {
                 bleRequest("list", null, function (after) {
-                    finish(answer && after && answer.rev === after.rev);
+                    finish(answer && after && answer.rev === after.rev && after, answer && answer.runtime);
                 });
             });
         }
@@ -1693,6 +1725,8 @@
             rows.push(bleRow(bt("Quay lại", "Back"), "", { ble: "back" }));
             if (!b.saved) {
                 rows.push(bleRow(bt("Chưa lưu bộ thu", "No saved receiver")));
+            } else if (b.runtime && b.hold) {
+                rows.push(bleRow(bleStatus(b)));
             } else if (b.hold && b.state !== "error" && b.state !== "invalid") {
                 rows.push(bleRow(bt("Khởi động lại xe để dùng bộ đã lưu", "Restart the car to use the saved receiver")));
             } else {
@@ -1704,9 +1738,10 @@
             }
             rows.push(bleRow(bt("Xuất nhật ký bằng mục Log trên USB", "Export diagnostics from the USB Log menu")));
         } else if (page === "bleScan") {
-            rows.push(bleRow(bt("Quét lại", "Scan again"), ui.rows.length ?
-                ui.rows.length + bt(" thiết bị", ui.rows.length === 1 ? " device" : " devices") : "", { ble: "refresh" }));
+            rows.push(bleRow(ui.scanRev ? bt("Dừng quét", "Stop scan") : bt("Quét lại", "Scan again"), ui.rows.length ?
+                ui.rows.length + bt(" thiết bị", ui.rows.length === 1 ? " device" : " devices") : "", { ble: ui.scanRev ? "back" : "refresh" }));
             if (ui.failed) { rows.push(bleRow(bt("Không đọc được danh sách", "Cannot load devices"))); }
+            else if (ui.waiting) { rows.push(bleRow(bt("Đang chuyển sang quét…", "Starting scan…"))); }
             else if (!ui.rows.length) {
                 rows.push(bleRow(b.rounds ? bt("Chưa thấy bộ thu", "No receiver heard yet") : bleStatus(b)));
                 rows.push(bleRow(bt("Kiểm tra nguồn và ngắt app điện thoại", "Check power and disconnect the phone app")));
@@ -1763,7 +1798,7 @@
                 rows.push(bleRow(bt("Quên thiết bị", "Forget receiver"), "", { ble: "forget" }));
             }
         }
-        return { title: title, items: rows, sig: page + "/" + ui.session + "/" + ids.join(",") + "/" +
+        return { title: title, items: rows, sig: page + "/" + !!ui.scanRev + "/" + ui.session + "/" + ids.join(",") + "/" +
             rows.length + "/" + title + "/" + (o && page === "blePick" ? o.hint : "") +
             "/" + (page === "bleSaved" && b.saved ? b.saved.profile : "") };
     }
@@ -1776,11 +1811,14 @@
             note(bt("Hủy lịch quét trước khi đổi bộ thu", "Cancel scheduled scan first")); return;
         }
         if (a.ble === "scan") {
-            if (b.active === "discovery") {
-                ui.rows = []; ui.at = 0; ui.selected = null;
-                natBuild("bleScan", 0, 0, "in"); bleRead();
+            if (b.switching) { note(bleStatus(b)); return; }
+            if (b.active === "discovery" && b.state !== "offline") {
+                bleOpen(nat.page, ui.scanRev);
             } else if (b.scan_next) {
                 bleConfirm("scan-next", "enable=0", bt("Hủy quét ở lần khởi động tới?", "Cancel scan on next start?"));
+            } else if (b.runtime) {
+                bleConfirm("scan-now", "enable=1", bt("Quét BLE ngay trong 2 phút? Tạm dừng số đo lốp. Nhấn Back để trở lại nguồn cũ.",
+                    "Scan now for 2 minutes? Tyre readings pause. Press Back to restore the previous source."));
             } else {
                 bleConfirm("scan-next", "enable=1", bt("Lần khởi động tới chỉ quét BLE, tạm ngừng số đo lốp. Tiếp tục?",
                     "Scan only on next start? Tyre readings will be unavailable for that drive."));
@@ -1799,7 +1837,8 @@
             var pick = nat.page === "blePick";
             if (pick && (!ui.rev || !ui.selected)) { note(T.saveFail); return; }
             bleConfirm(pick ? "select" : "profile", (pick ? "session=" + ui.session + "&id=" + ui.selected + "&" : "") +
-                "profile=" + a.profile, bt("Thay nguồn và các gán bánh đã lưu? Chỉ kết nối bộ này sau khi khởi động lại.",
+                "profile=" + a.profile, b.runtime ? bt("Thay nguồn và các gán bánh đã lưu? Chỉ kết nối bộ này từ bây giờ.",
+                "Replace source and wheel assignments? Connect only to this receiver now.") : bt("Thay nguồn và các gán bánh đã lưu? Chỉ kết nối bộ này sau khi khởi động lại.",
                 "Replace the source and wheel assignments? Connect only to this receiver after restart."), pick ? ui.rev : null);
         }
     }
@@ -1899,12 +1938,13 @@
                            text1: T.receiverDefault, appData: { receiver: "default" }, hasCaret: false });
             var b = state.data && state.data.ble;
             if (b) {
-                p.sig += JSON.stringify([b.active, b.scan_next, b.saved, b.desired, b.hold]);
+                p.sig += JSON.stringify([b.active, b.scan_next, b.saved, b.desired, b.hold, b.runtime, b.switching]);
                 var automatic = p.items.pop(), scanning = b.active === "discovery";
                 automatic.text1 = bt("Tự động kết nối", "Automatic connection");
                 automatic.checked = b.desired === "auto";
                 p.items.push(bleRow(b.scan_next ? bt("Hủy lịch quét", "Cancel scheduled scan") :
-                    bt("Quét thiết bị BLE", "Scan BLE devices"), scanning ? bleStatus(b) : "", { ble: "scan" }));
+                    bt("Quét thiết bị BLE", "Scan BLE devices"), scanning || b.switching ? bleStatus(b) :
+                        b.runtime ? bt("Quét ngay", "Scan now") : "", { ble: "scan" }));
                 if (b.saved) {
                     p.items.push(bleRow(bt("Bộ đã lưu", "Saved receiver"), b.saved.profile.toUpperCase() +
                         " · …" + b.saved.suffix.toUpperCase(), { ble: "saved" }));
@@ -1917,7 +1957,7 @@
                 } else if (!scanning && !b.hold && (b.active === "gatt" || b.active === "auto")) {
                     p.items.push(bleRow(bleStatus(b)));
                 }
-                if (scanning || b.scan_next || b.hold || state.data.pending_restart) {
+                if ((!b.runtime && (scanning || b.hold)) || b.scan_next || state.data.pending_restart) {
                     p.items.push(bleRow(bt("Sau khi khởi động lại", "After restart"), bleSource(b.scan_next ? "discovery" : b.desired)));
                 }
             }
@@ -1942,6 +1982,11 @@
             p.title = T.sensorGroup;
             p.sig = "";
             var rows = learnRows(), m = learnedMap(), any = false;
+            b = state.data && state.data.ble;
+            if (b && b.runtime && !b.scan_next && b.active !== "sensors" && b.active !== "discovery") {
+                p.items.push(bleRow(bt("Quét thiết bị BLE", "Scan BLE devices"), bt("Quét ngay", "Scan now"), { ble: "scan" }));
+                p.sig = "scan/";
+            }
             for (i = 0; i < rows.length; i++) {
                 o = rows[i];
                 p.sig += o.id + ",";
@@ -1954,7 +1999,9 @@
                 p.items.push({ itemStyle: "style01", text1: T.learnNone, disabled: true, appData: "none", hasCaret: false });
             }
             p.sig += ":learned=" + (any ? "1" : "0");
-            p.items.push({ itemStyle: "style01", text1: T.scanHint, disabled: true, appData: "none", hasCaret: false });
+            if (!(b && b.runtime && rows.length)) {
+                p.items.push({ itemStyle: "style01", text1: T.scanHint, disabled: true, appData: "none", hasCaret: false });
+            }
             p.items.push({ itemStyle: "style01", text1: T.estimatedHint, disabled: true, appData: "none", hasCaret: false });
         } else if (page === "learnw") {
             // one sensor: which wheel it is at
@@ -2114,10 +2161,11 @@
             natBuild("learnw", f, 0, "in");
         }
         else if (a && a.wheel) {
-            if (state.data && state.data.ble && (state.data.ble.active === "discovery" ||
+            if (state.data && state.data.ble && (state.data.ble.runtime || state.data.ble.active === "discovery" ||
                     state.data.ble.saved || state.data.ble.active === "gatt" || state.data.ble.desired === "70mai")) {
                 var pos = a.wheel === "none" ? learnWheel(nat.learnId) : a.wheel;
                 if (pos) { bleConfirm("source", "w=" + pos + "&id=" + (a.wheel === "none" ? "-" : nat.learnId),
+                    state.data.ble.desired === "sensors" ? bt("Lưu vị trí cảm biến?", "Save sensor position?") :
                     bt("Dùng cảm biến rời thay bộ thu?", "Use individual sensors instead of the receiver?")); }
                 return;
             }
@@ -2201,13 +2249,17 @@
             natBuild("bleScan", focus, Math.min(focus, bleUi.from.top), "out"); bleUi.selected = null; return;
         }
         if (nat.page === "bleScan" || nat.page === "bleSaved") {
-            natBuild("receivers", nat.page === "bleScan" ? 0 : 1, 0, "out"); return;
+            if (nat.page === "bleScan") {
+                bleStop(); natBuild(bleUi.origin || "receivers", 0, 0, "out"); return;
+            }
+            natBuild("receivers", 1, 0, "out"); return;
         }
         if (nat.page === "learnw") {
             natBuild("sensors", nat.learnFrom ? nat.learnFrom.row : 0, nat.learnFrom ? nat.learnFrom.top : 0, "out");
             return;
         }
         if (nat.page === "receivers" || nat.page === "sensors") {
+            bleStop();
             natBuild("learn", nat.page === "receivers" ? 0 : 1, 0, "out"); return;
         }
         if (nat.page !== "main") { natBuild("main", nat.from.row, nat.from.top, "out"); return; }
@@ -2294,6 +2346,7 @@
     // Settings away; fade: back to the tyre screen, which fades in (see "motion")
     function natClose(fade) {
         if (!nat.layer) { return; }
+        bleStop();
         bleUi = { rows: [], session: "", busy: false, at: 0, selected: null };
         var layer = nat.layer, list = nat.list, box = nat.box, left = nat.left;
         natDrop(false);
@@ -3374,6 +3427,10 @@
     // One sample of data.json, from a poll or from the WebSocket: true if
     // it is new (a seq we have not seen, or no seq at all: the simulator).
     function take(d) {
+        if (d && d.ble && (d.ble.hold || (d.ble.generation && d.ble.generation !== state.bleGeneration))) {
+            state.live = null; state.liveAt = 0;
+            state.bleGeneration = d.ble.generation;
+        }
         var isNew = d && (typeof d.seq !== "number" || d.seq !== state.seq);
         if (d && d.seq !== state.seq) { state.seq = d.seq; state.seqAt = new Date().getTime(); }
         if (d && isNew && fresh(d)) {

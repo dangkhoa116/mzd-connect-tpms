@@ -748,8 +748,14 @@ static int icar_profile;
  * come on FFE2; FFE1 is its command input, so nothing is written there. */
 static int box_vm, tw50_profile;
 
-/* Optional, one boot at a time. No hooks read persistent files. */
+/* Initial selection from the wrapper. Runtime requests live in tmpfs only. */
 static int discovery, pinned, named_thaco;
+static const char *control_path;
+static char live_id[17]="0000000000000000", request_id[17], request_mode[16], resume_mode[15];
+static int switching, restored, default_active, active_refused, pin_parked;
+static uint64_t control_at, scan_expires;
+#define CONTROL_MS 500
+#define DISCOVERY_MS 120000
 static unsigned char target[6], target_type;
 static char want_profile; /* a=identify, i=ICAR, t=THACO, v=TW50 */
 static unsigned link_epoch;
@@ -942,8 +948,19 @@ static void fifo_try_open(void)
 static void fifo_line(const char *s, unsigned n)
 {
     ssize_t w;
+    char tagged[256];
+    unsigned i, o;
     fifo_try_open();
     if (fifo_fd < 0) { n_fifo_drop++; return; }
+    /* A lost heartbeat must not relabel the next reading. One atomic write. */
+    if (control_path && *s!='R') {
+        o=put_str(tagged,0,sizeof tagged,"X ");
+        o=put_str(tagged,o,sizeof tagged,live_id);
+        o=put_str(tagged,o,sizeof tagged,restored ? " back " : " live ");
+        if (n>sizeof tagged-o) { n_fifo_drop++; return; }
+        for (i=0;i<n;i++) tagged[o++]=s[i];
+        s=tagged; n=o;
+    }
     w = real_write(fifo_fd, s, n);
     if (w == (ssize_t)n) return;
     n_fifo_drop++;
@@ -996,6 +1013,13 @@ static void emit_hb(const char *state)
     uint64_t now = now_ms();
     long age = last_frame_ms ? (long)(now - last_frame_ms) : -1;
 
+    if (control_path) {
+        o=put_str(buf,0,sizeof buf,"R ");
+        o=put_str(buf,o,sizeof buf,live_id);
+        o=put_str(buf,o,sizeof buf,(st==S_FAIL || st==S_DONE || wbs_seen || tx_lost) ?
+            " off\n" : restored ? " back\n" : " live\n");
+        fifo_line(buf,o);
+    }
     if (discovery) {
         o=put_str(buf,0,sizeof buf, active_scan ? "J active " : "J passive ");
         o=put_u(buf,o,sizeof buf,(unsigned)inj_round);
@@ -1465,6 +1489,16 @@ static uint16_t le_word(const unsigned char *p)
 static void pin_fail(const char *why)
 {
     pin_error=why;
+    /* A wrong user-selected profile is recoverable. Keep the controller
+     * parked after dropping this handle, until a new explicit request. */
+    if (control_path && stay && our_handle >= 0 && !stall_leave) {
+        pin_parked=stall_leave=1;
+        step=ST_LEAVE;
+        st=S_SHADOW;
+        stall_leave_ms=now_ms();
+        leave_send(stall_leave_ms);
+        return;
+    }
     inj_abort(why);
 }
 
@@ -1572,6 +1606,7 @@ static void att_in(const unsigned char *p, unsigned n)
         return;
     }
     if (st != S_WAITATT) return;
+    if (switching) { st=S_RUN; att_step=A_CHARS; return; }
     if (pinned && att_step!=A_CCCD) { pin_att(p,n); return; }
     if (pinned && (n!=1 || p[0]!=0x13)) { pin_fail("descriptor"); return; }
 
@@ -2161,6 +2196,7 @@ static void inj_reply(const unsigned char *p, unsigned n)
     }
     if (status != 0x00 && step == ST_SCAN_PARAMS && active_scan &&
         (status == 0x12 || status == 0x11)) {
+        active_refused = 1;
         active_scan = 0;
         emit_mark("active scan parameters refused - retrying passive scan");
         st = S_SHADOW;
@@ -2252,6 +2288,7 @@ static void conn_complete(const unsigned char *p, unsigned n)
     conn_cancel_sent = conn_cancel_due = 0;
     direct_try = direct_failed = 0;
     emit_mark_u("connected, handle ", (unsigned long)our_handle);
+    if (switching) { st=S_RUN; att_step=A_CHARS; return; }
     emit_hb("up");
     if (stop_after == 2) {
         step = ST_LEAVE;                 /* straight back out again */
@@ -2423,6 +2460,92 @@ static void alive_tick(uint64_t now)
     emit_mark_u("alive, state ", (unsigned long)st);
 }
 
+/* <16 lowercase hex> <a|s|m|pin> LF. Prefix d for a temporary scan,
+ * followed by the exact mode to restore. No arbitrary HCI or ATT input.
+ * One bounded read of an atomically replaced RAM file, never flash. */
+static int mode_valid(const char *p, unsigned n)
+{
+    unsigned i;
+    if (n==1) return *p=='a' || *p=='s' || *p=='m';
+    if (n!=14 || (*p!='0' && *p!='1') ||
+        (p[1]!='a' && p[1]!='i' && p[1]!='t' && p[1]!='v')) return 0;
+    for (i=2;i<n;i++)
+        if (!(p[i]>='0' && p[i]<='9') && !(p[i]>='a' && p[i]<='f')) return 0;
+    return *p=='0' || p[2]>='c';
+}
+
+static void control_read(uint64_t now)
+{
+    char line[36];
+    unsigned i, off;
+    int fd;
+    ssize_t n;
+    if (now<control_at) return;
+    control_at=now+CONTROL_MS;
+    fd=real_open(control_path,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW,0);
+    if (fd<0) return;
+    n=real_read(fd,line,sizeof line);
+    real_close(fd);
+    if (n<19 || n>33 || line[n-1]!='\n' || line[16]!=' ') return;
+    line[16]=line[n-1]=0;
+    for (i=0;i<16;i++)
+        if (!(line[i]>='0' && line[i]<='9') && !(line[i]>='a' && line[i]<='f')) return;
+    if (path_eq(line,live_id)) return;
+    off=line[17]=='d' ? 18 : 17;
+    if (!mode_valid(line+off,(unsigned)n-off-1)) return;
+    put_str(request_id,0,sizeof request_id,line);
+    request_id[16]=0;
+    i=put_str(request_mode,0,sizeof request_mode,line+17);
+    request_mode[i]=0;
+    switching=1;
+}
+
+static void control_tick(uint64_t now)
+{
+    unsigned i;
+    int back;
+    if (!control_path || wbs_seen || tx_lost || !stay || step<ST_SCAN_PARAMS) return;
+    control_read(now);
+    back=!switching && scan_expires && now>=scan_expires;
+    if (!switching && !back) return;
+    /* Never replace a target under an outstanding operation. A connection
+     * racing Cancel is still ours until Disconnection Complete. */
+    if (st==S_WAITCONN) return;
+    if (st==S_WAITCC || st==S_WAITATT || stall_leave || leave_due) return;
+    if (our_handle>=0) {
+        stall_leave=1; stall_leave_ms=now;
+        step=ST_LEAVE; st=S_SHADOW;
+        return;
+    }
+    if (scan_on) {
+        if (st==S_GAP && step==ST_SCAN_OFF && room_on_wire(now)) scan_until=now;
+        return;
+    }
+    if (st!=S_GAP && st!=S_SHADOW && !(st==S_RUN && pin_parked)) return;
+    if (!back) {
+        for (i=0;i<17;i++) live_id[i]=request_id[i];
+        i=put_str(resume_mode,0,sizeof resume_mode,request_mode+(request_mode[0]=='d'));
+        resume_mode[i]=0;
+    }
+    restored=back;
+    discovery=!back && request_mode[0]=='d';
+    scan_expires=discovery ? now+DISCOVERY_MS : 0;
+    pinned=!discovery && (resume_mode[0]=='0' || resume_mode[0]=='1') && pin_parse(resume_mode);
+    stop_after=discovery || resume_mode[0]=='m' || resume_mode[0]=='s' ? 1 : 3;
+    active_scan=!active_refused && (stop_after==1 || default_active);
+    switching=pin_parked=0;
+    pin_error=NULL;
+    have_addr=box_found=direct_try=direct_failed=box_vm=named_thaco=0;
+    skip_n=0; box_rssi=0;
+    ffe1_val=ffe1_cccd=icar_val=icar_desc_end=icar_desc_from=0;
+    icar_profile=tw50_profile=0; att_step=A_CHARS;
+    last_frame_ms=0; l2_len=l2_want=0;
+    inj_round=0; fast_rounds=FAST_ROUNDS;
+    round_at=now; st=S_GAP; step=ST_SCAN_PARAMS;
+    emit_mark(discovery ? "temporary BLE discovery" : "BLE source applied");
+    emit_hb("scan");
+}
+
 static void inj_tick(void)
 {
     uint64_t now;
@@ -2441,7 +2564,7 @@ static void inj_tick(void)
         pulse_tick(now, 0);
         /* A late reader still needs the terminal reason and the ability
          * to change the next boot. No command or radio retry here. */
-        if (stay && (pinned || discovery) && now-last_hb_ms>=HB_MS)
+        if (stay && (pinned || discovery || control_path) && now-last_hb_ms>=HB_MS)
             emit_hb("absent");
         return;
     }
@@ -2450,6 +2573,7 @@ static void inj_tick(void)
     alive_tick(now);
     ff05_census(now);
     pulse_tick(now, inj_armed(now));
+    control_tick(now);
 
     if (st == S_WAITCC) {
         if (now - inj_sent_ms > CC_TIMEOUT) {
@@ -2474,7 +2598,7 @@ static void inj_tick(void)
                 inj_abort("the chip never answered our connect cancel");
             return;
         }
-        if (now - inj_sent_ms > CONN_TIMEOUT) {
+        if (switching || now - inj_sent_ms > CONN_TIMEOUT) {
             /* stay mode: the box is out of reach for now, not gone for the
              * whole drive - cancel, and Connection Complete (status 0x02)
              * brings us back to looking. The cancel is a command like any
@@ -2510,6 +2634,10 @@ static void inj_tick(void)
         return;
     }
     if (st == S_RUN) {
+        if (pin_parked && our_handle<0) {
+            if (now-last_hb_ms>=HB_MS) emit_hb("absent");
+            return;
+        }
         if (now - last_hb_ms >= HB_MS) emit_hb((n_frames || pinned) ? "up" : "connect");
         if (stay && stall_leave) {
             /* the link closed while we were not looking for it */
@@ -2552,6 +2680,10 @@ static void inj_tick(void)
         if (stay && now - last_hb_ms >= HB_MS) emit_hb("scan");
         if (scan_on) {
             if (now < scan_until && !(box_found && stop_after >= 2)) return;
+            if ((switching || (scan_expires && now>=scan_expires)) && !room_on_wire(now)) {
+                scan_until=now+CANCEL_POLL_MS;
+                return;
+            }
         } else if (now < round_at) {
             return;
         }
@@ -2596,7 +2728,7 @@ static int inj_deadline(void)
     }
     else if (st == S_GAP) {
         if (att_step == A_PAUSE) t = att_pause_until;
-        else t = scan_on ? ((box_found && stop_after >= 2) ? now : scan_until) : round_at;
+        else t = scan_on ? ((box_found && stop_after >= 2 && !switching) ? now : scan_until) : round_at;
     } else if (leave_due) {                      /* S_SHADOW: drop waits */
         t = now + CANCEL_POLL_MS;
     } else {                                     /* S_SHADOW: waiting to arm */
@@ -2606,6 +2738,7 @@ static int inj_deadline(void)
         t = t1 > t2 ? t1 : t2;
         if (t3 > t) t = t3;
     }
+    if (control_path && step>=ST_SCAN_PARAMS && t>now+CONTROL_MS) t=now+CONTROL_MS;
     if (t <= now) return 0;
     if (t - now > 60000) return 60000;
     return (int)(t - now);
@@ -2630,6 +2763,12 @@ static int claims_opcode(uint16_t op)
  * busy for the whole of bds's life. */
 static void relink(void)
 {
+    if (pin_parked || switching) {
+        stall_leave=leave_due=conn_cancel_due=conn_cancel_sent=0;
+        st=pin_parked ? S_RUN : S_GAP;
+        step=ST_SCAN_PARAMS; round_at=now_ms();
+        return;
+    }
     if (++relinks > RELINK_MAX) {
         st = S_DONE;
         emit_mark("TPMS V3 RESULT: the link kept dropping - standing down");
@@ -3072,6 +3211,10 @@ static void bootstrap(void)
     env=getenv("TPMS_V3_PIN");
     pinned = !discovery && env && pin_parse(env);
     if (discovery || (env && !pinned)) stop_after=1; /* malformed never becomes auto */
+    if (stay && !rounds_max) {
+        control_path=getenv("TPMS_V3_CONTROL");
+        default_active=env_ul("TPMS_V3_DEFAULT_ACTIVE",0)==1;
+    }
 
     if (!real_open || !real_close || !real_read || !real_write || !real_writev) {
         active = 0;
@@ -3448,8 +3591,15 @@ static int clamp_wait(int timeout_ms, int watching_uart)
 {
     int d;
     if (!watching_uart || !ready || filt_fail) return timeout_ms;
+#ifndef TPMS_V3_UNIT
+    /* read() already holds this lock. select/poll may be on another thread. */
+    if (control_path && !rx_trylock()) return timeout_ms<0 || timeout_ms>CONTROL_MS ? CONTROL_MS : timeout_ms;
+#endif
     inj_tick();
     d = inj_deadline();
+#ifndef TPMS_V3_UNIT
+    if (control_path) rx_unlock();
+#endif
     if (d < 0) return timeout_ms;
     if (timeout_ms < 0 || d < timeout_ms) return d;
     return timeout_ms;

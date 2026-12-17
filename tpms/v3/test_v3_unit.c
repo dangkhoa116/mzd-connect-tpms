@@ -89,6 +89,10 @@ static int never_writable(struct pollfd *fds, nfds_t n, int ms)
 
 static void rig_reset(void)
 {
+    control_path=NULL;
+    pin_parked=switching=restored=default_active=active_refused=0;
+    control_at=scan_expires=0;
+    strcpy(live_id,"0000000000000000");
     pinned=discovery=named_thaco=link_epoch=svc_from=svc_end=0;
     pin_error=NULL;
     rx_len = rx_need = 0;
@@ -2825,6 +2829,76 @@ static void test_pin(void)
     rig_reset();
 }
 
+static void request_live(const char *line)
+{
+    FILE *f;
+    control_path="/tmp/v3-unit-control";
+    f=fopen(control_path,"w");
+    if (!f) { perror("control"); exit(1); }
+    fputs(line,f); fclose(f);
+    fake_now+=600; inj_tick();
+}
+
+static void test_live_switch(void)
+{
+    unsigned char drop[]={4,5,4,0,0,0,0x16}, status[]={4,0x0f,4,0,1,6,4};
+    char lines[4096];
+    int i;
+    stay_up();
+    fifo_read(lines,sizeof lines);
+    drop[4]=our_handle&255; drop[5]=our_handle>>8;
+    request_live("1111111111111111 d1i000000000000\n");
+    ck(!switching && st==S_RUN,"live: ignore malformed static target");
+    bds_outstanding=1;
+    request_live("1111111111111111 da\n");
+    ck(switching && leave_due && !chip_sent_op(OP_DISCONNECT,0,0),"live: wait for bds");
+    bds_outstanding=0; inj_tick();
+    ck(chip_sent_op(OP_DISCONNECT,0,0) && !discovery,"live: release only our handle first");
+    rx_feed(drop,sizeof drop); inj_tick(); rx_feed(status,sizeof status);
+    for (i=0;i<200 && !scan_on;i++) { fake_now+=25; inj_tick(); box_serve(); }
+    ck(discovery && scan_on && active_scan && !disc_q_n,"live: late disconnect status consumed");
+    feed_box_advert(); fifo_read(lines,sizeof lines);
+    ck(strstr(lines,"R 1111111111111111 live\n") && strstr(lines,"X 1111111111111111 live D ") &&
+       stop_after==1,"live: tagged discovery, no auto connection");
+    request_live("2222222222222222 a\n");
+    for (i=0;i<200 && (switching || !scan_on);i++) { box_serve(); fake_now+=25; inj_tick(); }
+    ck(!discovery && scan_on && !active_scan && stop_after==3,"live: cancel restores auto");
+    feed_box_advert();
+    for (i=0;i<400 && st!=S_RUN;i++) { inj_tick(); box_serve(); fake_now+=25; }
+    ck(st==S_RUN && our_handle>=0,"live: reconnect without restarting bds");
+    rig_reset(); stay=1; rounds_max=0; st=S_GAP; step=ST_SCAN_PARAMS;
+    request_live("3333333333333333 d0iaabbccdd12ab\n");
+    ck(discovery && !pinned,"live: temporary scan from pin");
+    fake_now+=DISCOVERY_MS; inj_tick(); fifo_read(lines,sizeof lines);
+    ck(!discovery && pinned && want_profile=='i' && target[0]==0xab &&
+       strstr(lines,"R 3333333333333333 back\n"),"live: timeout restores exact pin");
+    request_live("4444444444444444 s\n");
+    ck(!pinned && !discovery && stop_after==1 && active_scan,"live: continuous sensor scan");
+    rig_reset(); stay=le_claim=1; st=S_WAITCONN; step=ST_CONNECT;
+    request_live("5555555555555555 da\n");
+    ck(conn_cancel_sent && chip_sent_op(OP_LE_CONN_CANCEL,0,0) && !discovery,
+       "live: cancel pending connect before scanning");
+    {
+        unsigned char late[22]={4,0x3e,19,1,0,0x41};
+        rx_feed(late,sizeof late);
+        fake_now+=100; inj_tick();
+        ck(leave_due && !chip_sent_op(OP_DISCONNECT,0,0),"live: preserve command spacing");
+        fake_now+=OWN_GAP_MS; inj_tick();
+        ck(chip_sent_op(OP_DISCONNECT,0,0) && our_handle==0x41 && !discovery,
+           "live: connect winning the cancel race is dropped without ATT");
+    }
+    rig_reset(); stay=le_claim=1; st=S_WAITATT; step=ST_CONNECT;
+    pinned=pin_parse("0iaabbccdd12ab"); our_handle=0x41;
+    control_path="/tmp/v3-unit-control"; unlink(control_path);
+    pin_fail("profile");
+    ck(pin_parked && chip_sent_op(OP_DISCONNECT,0,0),"live: wrong profile is released");
+    drop[4]=0x41; drop[5]=0;
+    rx_feed(status,sizeof status); rx_feed(drop,sizeof drop);
+    request_live("6666666666666666 da\n");
+    ck(discovery && !pin_parked && !pinned,"live: recover after profile error");
+    unlink(control_path); rig_reset();
+}
+
 int main(void)
 {
     /* these belong to the preload path, which the hooks drive; name them so
@@ -2896,6 +2970,7 @@ int main(void)
     test_not_our_box_is_skipped();
     test_uuid_encodings_and_active_scan();
     test_pin();
+    test_live_switch();
 
     printf("%d checks, %d failures\n", checks, fails);
     printf(fails ? "RESULT: FAIL\n" : "RESULT: PASS\n");

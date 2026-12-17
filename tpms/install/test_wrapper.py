@@ -465,6 +465,18 @@ def main():
     check('active scan explicit opt-in keeps connected receiver route',
           'active=1' in c.started() and 'stop=all' in c.started(), c.started())
 
+    for selection, mode in [(b'fl - fr aabbccdd12ab rl - rr -\n', b'sensors\n'),
+                            (b'fl - fr - rl - rr -\n', b'auto\n'),
+                            (b'fl - fr invalid rl - rr -\n', b'auto\n')]:
+        c = Car()
+        c.write('data_persist/tpms/route', b'sw\n')
+        c.write('data_persist/tpms/sensors', selection)
+        c.write('tmp/tpms/ble-control', b'old\n')
+        c.write('tmp/tpms/ble-live', b'old\n')
+        c.run()
+        check('wheel scan mode %r' % selection, c.read('tmp/tpms/ble-boot') == mode
+              and ('stop=scan' in c.started()) == (mode==b'sensors\n')
+              and not c.read('tmp/tpms/ble-control') and not c.read('tmp/tpms/ble-live'))
     for selection, pin, stop in [
             (b'gatt public aabbccdd12ab icar\n', '0iaabbccdd12ab', 'all'),
             (b'gatt static caffccdd12ab tw50\n', '1vcaffccdd12ab', 'all'),

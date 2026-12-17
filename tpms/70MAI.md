@@ -80,13 +80,13 @@ Receivers Settings shows MAC, manufacturer company ID (four hexadecimal digits) 
 label. No company-ID allow-list is invented before a real capture: another
 ID can remain a candidate, and explicit selection is not proof of brand.
 
-The boot wrapper records its configured scan/connected route in RAM. JSON
-`radio_mode` describes that boot configuration, not controller success.
-`pending_restart` compares it with the saved source. HMI shows a permanent
-restart notice and a save confirmation for select/clear. Missing/invalid
-markers give radio_mode=unknown; the restart notice still applies. Actual
-`connected` and `age` govern live readings. Active-scan file changes likewise
-require restart; this revision adds no active-scan HMI toggle.
+In the experimental live picker, **Scan now** temporarily releases the TPMS
+connection. Select a 70mai candidate in **Receivers · 4 wheels**. Selection
+starts scan-only reception and clearing it restores automatic connection.
+With `ble.runtime`, `radio_mode` reflects the acknowledged mode. During
+`ble.switching` readings are suspended. Check `connected` and `age` for data.
+Without runtime control the boot marker and `pending_restart` still apply.
+Manual changes to the active-scan file still require a restart.
 
 ### Hardware acceptance checklist
 
@@ -113,7 +113,7 @@ selected receiver remains listed if it is asleep, so it can be deselected.
 No GATT connection to the 70mai receiver is attempted. If a THACO box is
 connected, existing behavior stops scans; concurrent reception is not added.
 
-### 0.9.15 reception improvements
+### 0.9.15 reception improvements (legacy boot-only path)
 
 After selecting a 70mai receiver in Settings, restart the car. The boot
 wrapper validates the saved `70mai <12 hex digits>` selection and starts

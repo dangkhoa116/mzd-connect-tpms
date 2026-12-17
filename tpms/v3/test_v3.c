@@ -2022,8 +2022,11 @@ static void fifo_drain(int ffd, char *lines, unsigned *len, unsigned cap)
  * nothing is connected to, and stay mode keeps the daemon fed with H scan
  * lines meanwhile. */
 static void chain_sensors(const char *so, const char *child_exe, const char *logf,
-                          const unsigned char *theirs, unsigned theirs_len)
+                          const unsigned char *theirs, unsigned theirs_len, int live)
 {
+    const char *control="/tmp/v3-sensors-control";
+    int active_windows=0;
+    if (live) unlink(control);
     /* ZEEPIN / TP630: 00 01, sensor 1, id, 230000 Pa, 27.90 C, 91 %, no alarm */
     static const unsigned char z_addr[6] = { 0x80, 0xEA, 0xCA, 0x10, 0x8A, 0x78 };
     static const unsigned char z_ad[] = { 0x02, 0x01, 0x06,
@@ -2095,6 +2098,7 @@ static void chain_sensors(const char *so, const char *child_exe, const char *log
         setenv("TPMS_V3_RUNMS", "0", 1);
         setenv("TPMS_V3_STOP", "all", 1);
         setenv("TPMS_V3_TAG", "sensors", 1);
+        if (live) setenv("TPMS_V3_CONTROL",control,1);
         execl(child_exe, child_exe, "child", outfile, (char *)NULL);
         perror("execl");
         _exit(2);
@@ -2106,7 +2110,7 @@ static void chain_sensors(const char *so, const char *child_exe, const char *log
 
     {
         int spins = 0;
-        while (spins++ < 900 && scans < 2) {
+        while (spins++ < 900 && scans < (live ? 3 : 2)) {
             struct pollfd pf;
             pf.fd = mfd; pf.events = POLLIN; pf.revents = 0;
             if (poll(&pf, 1, 10) > 0 && (pf.revents & POLLIN)) {
@@ -2127,6 +2131,7 @@ static void chain_sensors(const char *so, const char *child_exe, const char *log
                 memmove(tx, tx + 4 + plen, tx_len - 4 - plen);
                 tx_len -= 4 + plen;
                 if (op == 0x200D) { connects++; continue; }
+                if (op == 0x200B && plen && pay[0]==1) active_windows++;
                 mine = (op & 0xfc00) == 0x2000 || op == 0x1004 ||
                        op == 0x1002 || op == 0x0c6d;
                 if (op == 0x0c6d) {
@@ -2166,6 +2171,14 @@ static void chain_sensors(const char *so, const char *child_exe, const char *log
                     chip_send(pkt, clen, 0);
                     clen = adv_any(pkt, i_addr, 0x03, i_ad, sizeof i_ad, -61);
                     chip_send(pkt, clen, 0);
+                    if (live && scans<3) {
+                        FILE *f=fopen("/tmp/v3-sensors-control.new","w");
+                        if (f) {
+                            fputs(scans==1 ? "1111111111111111 da\n" : "2222222222222222 s\n",f);
+                            fclose(f);
+                            rename("/tmp/v3-sensors-control.new",control);
+                        }
+                    }
                 }
             }
         }
@@ -2196,10 +2209,16 @@ static void chain_sensors(const char *so, const char *child_exe, const char *log
        "the TP630 sensor's advertising data reached the daemon unchanged");
     ck(strstr(lines, "A 112233445566 -66 0303a5270308425208ff281d130105a376\n") != 0,
        "the BR sensor's advertising data reached the daemon unchanged");
-    ck(strstr(lines, "aabbccddee01") == 0, "the phone never reached the daemon");
+    if (live) {
+        ck(scans==3 && active_windows==2 && strstr(lines,"R 1111111111111111 live\n") &&
+           strstr(lines,"X 1111111111111111 live D ") && strstr(lines,"R 2222222222222222 live\n") &&
+           strstr(lines,"X 2222222222222222 live A 80eaca108a78"),
+           "live preload: auto -> temporary discovery -> individual sensors, same bds");
+        unlink(control);
+    } else ck(strstr(lines, "aabbccddee01") == 0, "the phone never reached the daemon");
     ck(strstr(lines, "A c1c2c3c4c5c6 -70 0201061aff4c000215858c8986eb1041b2b39e81bf7734b6eb1a2b5cc6c5\n") != 0,
        "the VIETMAP iBeacon sensor's advertising data reached the daemon unchanged");
-    ck(strstr(lines, "aabbccddee02") == 0, "another iBeacon never reached the daemon");
+    if (!live) ck(strstr(lines, "aabbccddee02") == 0, "another iBeacon never reached the daemon");
     ck(strstr(lines, "B a1b2c3d4e5f6 -65 19ff3412f6e5d4c3b2a1171e000018fb0401192002021a210803\n") != 0,
        "70mai receiver advertising reached the daemon as a B line");
     {
@@ -2365,7 +2384,9 @@ int main(int argc, char **argv)
     {
         char slog[300];
         snprintf(slog, sizeof slog, "%s.sensors", logf);
-        chain_sensors(so, child_exe, slog, theirs, theirs_len);
+        chain_sensors(so, child_exe, slog, theirs, theirs_len, 0);
+        snprintf(slog, sizeof slog, "%s.live", logf);
+        chain_sensors(so, child_exe, slog, theirs, theirs_len, 1);
     }
 
     printf("%d checks, %d failures\n", checks, fails);

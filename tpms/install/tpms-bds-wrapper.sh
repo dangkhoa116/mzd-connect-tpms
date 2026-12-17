@@ -72,6 +72,7 @@ WD3=${TPMS_WD3:-40}                  # watchdog: the pulse must change this ofte
 
 mkdir -p "$D" 2>/dev/null
 mkdir -p /tmp/tpms 2>/dev/null
+rm -f /tmp/tpms/ble-control /tmp/tpms/ble-live 2>/dev/null
 rm -f /tmp/tpms/radio-mode /tmp/tpms/ble-boot /tmp/tpms/ble-list /tmp/tpms/ble-error 2>/dev/null
 # The library opens this O_WRONLY|O_NONBLOCK and drops frames while nobody is
 # reading, which is correct - but it never creates it. Make it here, before
@@ -268,7 +269,7 @@ TPMS_V3_ACTIVE_SCAN=0
 # A selected advertising receiver must not lose all scanning to an unrelated
 # connectable THACO/ICAR nearby. Selection is read at bds start, never sourced.
 SELECTION=`cat "$D/sensors" 2>/dev/null`
-unset TPMS_V3_PIN TPMS_V3_DISCOVERY
+unset TPMS_V3_PIN TPMS_V3_DISCOVERY TPMS_V3_CONTROL TPMS_V3_DEFAULT_ACTIVE
 BOOT=auto
 case "$SELECTION" in
     gatt*|[[:space:]]*gatt*)
@@ -298,6 +299,20 @@ esac
 # Only a software-route boot may consume the single-use discovery request.
 # A failed removal must never turn discovery into a persistent mode.
 if [ "`cat "$D/route" 2>/dev/null`" = sw ]; then
+    TPMS_V3_CONTROL=/tmp/tpms/ble-control
+    export TPMS_V3_CONTROL
+    # A learned set of independent wheels also needs continuous scanning.
+    case "$SELECTION" in
+        'fl '*) if awk '
+            NR!=1 || NF!=8 || $1!="fl" || $3!="fr" || $5!="rl" || $7!="rr" {bad=1}
+            {for(i=2;i<=8;i+=2) if($i!="-") {
+                if(length($i)!=12 || $i~/[^0-9a-fA-F]/) bad=1
+                found=1
+            }}
+            END {exit (bad || !found)}' "$D/sensors"; then
+                BOOT=sensors; TPMS_V3_STOP=scan; TPMS_V3_ACTIVE_SCAN=1
+            fi ;;
+    esac
     if [ -f "$D/scan-next" ]; then
         if [ "`cat "$D/scan-next" 2>/dev/null`" = 1 ] && rm -f "$D/scan-next"; then
             BOOT=discovery
@@ -315,7 +330,11 @@ if [ "`cat "$D/route" 2>/dev/null`" = sw ]; then
 fi
 # Explicit opt-in for sensors whose payload is in a scan response. Defaults
 # remain passive for existing THACO/ICAR installations.
-[ "`cat "$D/active-scan" 2>/dev/null`" = 1 ] && TPMS_V3_ACTIVE_SCAN=1
+if [ "`cat "$D/active-scan" 2>/dev/null`" = 1 ]; then
+    TPMS_V3_ACTIVE_SCAN=1
+    TPMS_V3_DEFAULT_ACTIVE=1
+    export TPMS_V3_DEFAULT_ACTIVE
+fi
 export TPMS_V3_STOP TPMS_V3_RUNMS TPMS_V3_ROUNDS TPMS_V3_ACTIVE_SCAN
 printf '%s\n' "$TPMS_V3_STOP" > /tmp/tpms/radio-mode 2>/dev/null
 if [ -r "$BTS" ]; then

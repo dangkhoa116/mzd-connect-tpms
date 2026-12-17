@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 
 HERE = Path(__file__).parent
 MAC = 'aabbccdd12ab'
@@ -139,6 +140,118 @@ def run(root):
     put('ble-boot','auto')
     assert daemon('H scan -1 0')['ble']['desired']=='auto'
     print('PASS different receivers in all mode, broken selection recovery')
+
+    def request(mode):
+        ident, value = (root/'ble-control').read_text().strip().split()
+        assert len(ident)==16 and value==mode, (ident,value)
+        return ident
+
+    zero='0'*16
+    post('scan-now','enable=1',409)
+    assert daemon('R '+zero+' live','X '+zero+' live H scan -1 0')['ble']['runtime']
+    assert listing()['runtime']
+    old=(root/'sensors').read_bytes()
+    post('scan-now','enable=1')
+    token=request('da')
+    assert listing()['switching'] and not listing()['rows']
+    call('learn?clear=1', status=409)
+    post('scan-now','enable=1',409)
+    j=daemon('R '+zero+' live','X '+zero+' live C '+NORMAL)
+    assert j['ble']['switching'] and j['ble']['hold'] and not j['connected']
+    post('scan-now','enable=0')
+    resume=request('a')
+    assert resume!=token and (root/'sensors').read_bytes()==old
+    j=daemon('R '+resume+' live','X '+resume+' live H scan -1 0')
+    assert not j['ble']['hold'] and not j['pending_restart']
+    print('PASS live start, cancel before ACK, persistent selection untouched')
+
+    post('scan-now','enable=1')
+    token=request('da')
+    def scan(t):
+        return daemon('R '+t+' live','X '+t+' live J active 1',
+                      'X '+t+' live D 1 0 '+MAC+' 0 -45 T 0303e0ff','X '+t+' live H scan -1 0')
+    j=scan(token)
+    assert j['ble']['temporary'] and not j['pending_restart'] and j['radio_mode']=='scan'
+    info=listing()
+    assert info['scanning'] and info['rows'][0]['save'],info
+    fields='session='+info['session']+'&id=1&profile=icar'
+    j=daemon('R '+token+' back','X '+token+' back H scan -1 0','X '+token+' live C '+NORMAL)
+    assert not j['ble']['temporary'] and not j['connected'] and j['ble']['active']=='auto'
+    post('select',fields,409)
+    post('scan-now','enable=0',409)
+    post('scan-now','enable=1')
+    new=request('da')
+    scan(new)
+    post('select',fields,409)
+    post('select','session='+listing()['session']+'&id=1&profile=icar')
+    pin=request('0i'+MAC)
+    j=daemon('R '+pin+' live','X '+new+' live K 1 C '+NORMAL,'K 1 C '+NORMAL,
+             'X '+pin+' live K 1 icar H up 0 -40')
+    assert not j['connected'] and j['ble']['accepted']==0
+    j=daemon('R '+pin+' live','X '+pin+' live K 1 C '+NORMAL,'X '+pin+' live K 1 icar H up 0 -40')
+    assert j['connected'] and j['ble']['accepted']==1 and not j['pending_restart']
+    post('scan-now','enable=1')
+    token=request('d0i'+MAC)
+    scan(token)
+    post('source','w=fr&id='+MAC)
+    ident=request('s')
+    j=daemon('R '+ident+' live','X '+ident+' live H scan -1 0')
+    assert j['learned']['fr']==MAC and j['radio_mode']=='scan' and not j['pending_restart']
+    post('source','receiver='+MAC)
+    ident=request('m')
+    j=daemon('R '+ident+' live','X '+ident+' live H scan -1 0')
+    assert j['ble']['active']=='70mai' and not j['pending_restart']
+    put('ble-live',ident+' live 999999999999')  # invalid even on a freshly started WSL
+    post('scan-now','enable=1',409)
+    j=daemon('R '+ident+' off')
+    assert not j['ble']['runtime'] and not j['connected']
+    print('PASS timeout, stale session, generation isolation, ICAR, individual wheels, 70mai, offline')
+
+    # One long-lived reader. Exercise the same cfg cache, ACK files and
+    # selection endpoints used by the HMI while simulated FIFO events arrive.
+    fifo=root/'input'
+    os.mkfifo(fifo)
+    fd=os.open(fifo,os.O_RDWR | os.O_NONBLOCK)
+    proc=subprocess.Popen(['lua5.1',HERE/'tpmsd.lua','--dev',fifo,'--out',root/'data.json',
+                           '--map',root/'map','--cfg',root/'cfg','--last',root/'last',
+                           '--sensors',root/'sensors'])
+    def send(*lines):
+        os.write(fd,('\n'.join(lines)+'\n').encode())
+    def wait_for(check):
+        end=time.monotonic()+4
+        while time.monotonic()<end:
+            if (root/'data.json').exists():
+                data=json.loads((root/'data.json').read_text())
+                if check(data): return data
+            time.sleep(.03)
+        raise AssertionError((proc.poll(),(root/'data.json').read_text()))
+    try:
+        send('R '+ident+' live','X '+ident+' live H scan -1 0')
+        wait_for(lambda d:d['ble']['runtime'])
+        post('scan-now','enable=1')
+        live=request('dm')
+        send('R '+live+' live','X '+live+' live H scan -1 0')
+        wait_for(lambda d:d['ble']['temporary'])
+        time.sleep(1.05)
+        send('X '+live+' live D 1 0 '+MAC+' 0 -41 T 0303e0ff','X '+live+' live H scan -1 0')
+        wait_for(lambda d:bool(listing()['rows']))
+        post('select','session='+listing()['session']+'&id=1&profile=icar')
+        chosen=request('0i'+MAC)
+        send('R '+chosen+' live','X '+chosen+' live K 1 C '+NORMAL,'X '+chosen+' live K 1 icar H up 0 -44')
+        wait_for(lambda d:d['connected'] and d['tyres']['fl']['p']==2.4)
+        post('scan-now','enable=1')
+        live=request('d0i'+MAC)
+        send('R '+live+' live','X '+chosen+' live K 1 C '+NORMAL,'X '+live+' live H scan -1 0')
+        d=wait_for(lambda d:d['ble']['temporary'])
+        assert d['tyres']['fl']['p'] is None and not d['connected']
+        send('R '+live+' back','X '+live+' back K 2 icar H up 0 -41')
+        d=wait_for(lambda d:d['ble']['active']=='gatt' and d['bridge']=='up')
+        assert not d['connected'] and not d['pending_restart']
+        print('PASS persistent FIFO reader, discovery -> ICAR -> timeout, no stale pressure')
+    finally:
+        os.close(fd)
+        proc.terminate()
+        proc.wait(timeout=3)
 
 
 if __name__ == '__main__':

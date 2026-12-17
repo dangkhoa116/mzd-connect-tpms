@@ -2,7 +2,30 @@
 
 **Trạng thái** — Đã triển khai thử nghiệm trên nhánh `feature/ble-receiver-selection`, chưa phát hành, chưa thử xe. Mốc đối chiếu là `multi-brand` 1.0.13, commit `16ce48d`. Phạm vi là Bluetooth tích hợp của Mazda, `route=sw`.
 
-## Phạm vi bản triển khai
+## Quét ngay trong phiên hiện tại
+
+Khi thư viện Bluetooth xác nhận sẵn sàng, HMI cho **Quét ngay** trong cả **Bộ thu · 4 bánh** và **Cảm biến rời · 1 bánh**. HMI không khởi động lại `bds`. Chỉ liên kết TPMS đang quản lý được yêu cầu ngắt. Số đo tạm dừng trong lúc tìm thiết bị. Chỉ thao tác khi xe đỗ.
+
+1. Xác nhận để bắt đầu. Nếu kết nối cũ đang mở, chờ bộ điều khiển xác nhận đã ngắt. Nếu kết nối đang được thiết lập, yêu cầu hủy và xử lý cả trường hợp bộ thu vẫn kết nối thành công ngay lúc hủy.
+2. Đối chiếu tên và đuôi địa chỉ. Với bộ thu dùng GATT, chọn đúng dòng rồi chọn giao thức. Với 70mai, vào danh sách bộ thu. Với van BLE đã nhận diện, vào danh sách cảm biến, chọn đúng mã và gán bánh. Sau khi gán bánh đầu tiên, radio tiếp tục quét.
+3. Khi xác nhận đổi nguồn, chờ trạng thái và kiểm tra từng bánh. Chỉ xác nhận lưu cấu hình chưa chứng minh đã nhận dữ liệu.
+4. **Dừng quét**, Back từ danh sách hoặc đóng cài đặt sẽ yêu cầu trở về cấu hình cũ. Sau 120 giây, thư viện tự yêu cầu khôi phục ngay cả khi HMI đã mất. Thời gian ngắt, kết nối lại và chờ gói tiếp theo phụ thuộc radio. Chế độ tự động có thể chọn một bộ khác. Nếu đã ghim địa chỉ, xe vẫn chỉ tìm bộ đó.
+
+### Điều khiển và cách ly dữ liệu
+
+- Wrapper chỉ bật đường điều khiển với `route=sw` trong chế độ chạy liên tục. Không mở UART thứ hai. Lúc boot xóa lệnh và xác nhận cũ. Nguồn 70mai và bộ cảm biến rời đã gán dùng chế độ chỉ quét.
+- `POST /ble/scan-now` dùng `rev` và `enable=1|0`. Mở/hủy quét chỉ thay file trong RAM. Các lệnh đổi nguồn chuẩn bị lệnh tạm, lưu và kiểm tra cấu hình trước khi công bố lệnh bằng rename. Không chấp nhận lệnh HCI tùy ý.
+- Thư viện đọc tối đa 36 byte từ `/tmp/tpms/ble-control` mỗi 500 ms khi vòng điều khiển chạy. Một dòng gồm 16 ký tự hex, dấu cách, chế độ và LF. Các chế độ là `a` tự động, `s` cảm biến, `m` 70mai hoặc địa chỉ ghim theo định dạng wrapper. Tiền tố `d` yêu cầu quét tạm và lưu chế độ cần khôi phục. Chỉ chuyển sau khi đã xử lý thao tác còn chờ. Nếu controller từ chối active scan với mã 0x11/0x12, các lần sau dùng passive trong boot đó.
+- FIFO dùng `R <id> live|back|off` cho xác nhận lặp lại và `X <id> live|back <dòng>` cho dữ liệu. Mã `back` tách phiên sau timeout khỏi lúc đang quét. Daemon loại thông điệp sai phiên kể cả khi mất ACK. Mỗi kết nối GATT vẫn có epoch riêng. Bảng quét gắn với phiên và mã lệnh. Không dùng xác nhận `ble-live` quá 15 giây để bắt đầu quét ngay.
+- Trong feed, `ble.runtime` báo khả năng chuyển trực tiếp, `ble.temporary` báo quét tạm, `ble.switching` báo còn chờ chuyển. `ble.generation` giúp HMI xóa số đo của phiên cũ. `active` và `radio_mode` theo chế độ đã xác nhận. Nếu thư viện dừng vì lỗi controller hoặc nạp bản vá thoại, không cố khởi động lại Bluetooth. Sai giao thức GATT có thể chọn lại sau khi liên kết đã đóng an toàn.
+
+### Đối chiếu với bộ VIETMAP do chủ xe gửi
+
+Đọc tĩnh `mzd_map_hud_full.zip`, không chạy bộ cài. Trong `vietmap-ble-radio/early.sh`, H50 khởi động mux trước `bds`, tách UART `/dev/ttymxc3` ra hai đầu `ttyBDS` và `ttyLE`. `run.sh` kiểm tra trạng thái mux và quyền dùng LE. Các chuỗi `ADVERTISING`, `VIETMAP_HUD_H50`, `TX_NOTIFY`, `WAIT_LE` trong `vietmap-h50` phù hợp với vai trò thiết bị ngoại vi chờ điện thoại kết nối. Đây là suy luận từ script và binary, chưa quan sát trên radio. TPMS cần chủ động quét và kết nối hoặc nghe quảng bá. Chưa kiểm thử hai cơ chế cùng quản lý Bluetooth. Không cài chồng mux này với preload TPMS.
+
+### Đường dự phòng khi thiếu xác nhận trực tiếp
+
+Khi có marker của wrapper nhưng chưa có xác nhận chuyển trực tiếp, giao diện có thể đặt lịch quét lúc khởi động như thiết kế ban đầu. Các quy tắc về lịch, phiên quét cả boot và thông báo khởi động lại dưới đây mô tả đường dự phòng. Nếu radio xác nhận sẵn sàng trong phiên đó, có thể áp dụng lựa chọn ngay.
 
 - Màn hình Mazda gốc hiển thị tất cả thiết bị ngay khi vào danh sách. Các ứng viên TPMS đứng trước khi sắp xếp. **Quét lại** đọc lại bảng hiện có và sắp xếp lại, không xóa bộ nhớ đệm của radio. Nếu trùng bốn ký tự cuối, màn hình thêm mã dòng tạm. Chỉ lưu khi đã đối chiếu được bộ thu.
 - Trong **Bộ thu · 4 bánh**, dòng **Sau khi khởi động lại** chỉ hiện khi có thay đổi chờ áp dụng hoặc đang trong phiên quét. Lúc quét, trạng thái hiện ngay bên cạnh **Quét thiết bị BLE**. Chọn **Bộ đã lưu** để đổi giao thức, xem chẩn đoán hoặc quên bộ. Chỉ hiện mục 70mai khi có ứng viên hoặc bộ đã chọn. Màn hình dự phòng khi thiếu điều khiển Mazda không có bộ chọn mới.
@@ -15,7 +38,7 @@ Chủ xe có thể tìm bộ thu của mình ngay cả khi nó không quảng b�
 
 **Lựa chọn thiết kế quan trọng nhất** là tách quét, lưu và xác minh. Xe có thể thấy thiết bị BLE mà chưa biết dịch vụ GATT. Đã bật thông báo GATT cũng chưa đủ để hiển thị áp suất. Chỉ số đo mới giải mã hợp lệ mới được coi là dữ liệu hiện tại.
 
-### Người dùng sẽ thao tác thế nào?
+### Ví dụ khi chỉ có chế độ đặt lịch
 
 Ví dụ xe đang tự kết nối THACO, chủ xe muốn thử ICAR C340 khi xe đang đỗ.
 
@@ -25,7 +48,7 @@ Ví dụ xe đang tự kết nối THACO, chủ xe muốn thử ICAR C340 khi xe
 4. Chọn đúng dòng, chọn **ICAR**, xác nhận thay nguồn. Kiểm tra đuôi địa chỉ ở **Bộ đã lưu** và nguồn ở **Sau khi khởi động lại**. Nếu bỏ qua bước này, xe trở về cấu hình trước đó ở lần khởi động tiếp theo.
 5. Khởi động lại xe. Xe tìm đúng địa chỉ, kiểm tra GATT rồi đợi dữ liệu. Khi mới nhận được một bánh, màn hình ghi **“Đã nhận 1/4 bánh”**, ba bánh còn lại hiện `—`.
 
-Theo phương án này, từ chế độ tự động đến khi thử bộ mới cần **hai lần khởi động lại**. Nếu đã ở phiên quét thì chỉ còn một lần. Đây là đánh đổi để không ngắt kết nối đang dùng hoặc khởi động lại dịch vụ Bluetooth `bds` từ HMI. Chuyển chế độ tức thời để dành cho giai đoạn sau.
+Ví dụ trên mô tả đường dự phòng khi cả hai thao tác đều thiếu xác nhận trực tiếp. Nếu có **Quét ngay**, thực hiện các bước ở đầu tài liệu.
 
 ## 1. Hiện trạng và phạm vi thay đổi
 
@@ -70,8 +93,8 @@ TPMS · …12AB
 - Hiện tất cả thiết bị kể cả thiết bị không tên, ưu tiên ứng viên có dấu hiệu TPMS. Dòng chỉ phát quảng bá không có nút kết nối. Thiết bị 70mai hoặc cảm biến rời đã nhận diện có lối sang màn hình tương ứng.
 - Sau khi mở danh sách, giữ vị trí theo mã dòng. RSSI đổi không làm đảo thứ tự dưới núm xoay. Khi dòng đang chọn hết hạn, vô hiệu hóa xác nhận và giữ nguyên ngữ cảnh. Chỉ sắp lại khi người dùng chọn **Quét lại**.
 - Trang chọn giao thức có **Tự nhận diện**, **ICAR**, **THACO**, **VIETMAP TW50**. “Tự nhận diện” chỉ xét các giao thức trên đúng bộ vừa chọn. “Tự động kết nối” ở trang cha bỏ ràng buộc địa chỉ. Hai thao tác có lời giải thích riêng.
-- **Bộ đã lưu** cho đổi giao thức của đúng bộ đã lưu mà không phải quét lại. Đổi giao thức cần xác nhận và áp dụng ở lần khởi động tới. Đổi sang bộ khác cần vào phiên quét. Khi GATT không khớp, mục **Chẩn đoán** cho xem nguyên nhân và hướng dẫn xuất log qua công cụ thu log USB hiện có, không tự ghi ra USB.
-- **Quên thiết bị** yêu cầu xác nhận, xóa lựa chọn bộ GATT và trở về tự động ở lần khởi động tới. Thay thế nguồn 70mai hoặc bốn cảm biến đã gán phải báo trước phần sẽ bị thay thế. **Hủy** và **Back** không ghi gì.
+- **Bộ đã lưu** cho đổi giao thức của đúng bộ đã lưu mà không phải quét lại. Đổi sang bộ khác cần vào phiên quét. Khi GATT không khớp, mục **Chẩn đoán** cho xem nguyên nhân và hướng dẫn xuất log qua công cụ thu log USB hiện có, không tự ghi ra USB.
+- **Quên thiết bị** yêu cầu xác nhận, xóa lựa chọn bộ GATT và trở về tự động. Đổi giao thức hoặc quên bộ có hiệu lực trong phiên nếu radio xác nhận chuyển trực tiếp. Thay thế nguồn 70mai hoặc bốn cảm biến đã gán phải báo trước phần sẽ bị thay thế. **Hủy** và **Back** không thay đổi cấu hình đã lưu.
 - Dùng tiếng Việt và tiếng Anh, ES5, `List2Ctrl` và hộp xác nhận theo [tpms.js](hmi/tpms.js). Chỉ cập nhật danh sách khi trang quét mở, tối đa một lần mỗi giây. Giữ núm xoay, cảm ứng, Back, khung Home/CarPlay và đường WebSocket/XHR hiện có.
 
 | Trạng thái | Thông báo hoặc hành động |
@@ -87,11 +110,11 @@ TPMS · …12AB
 
 ## 3. Chính sách radio và chọn đúng thiết bị
 
-### Phiên quét một lần
+### Phiên quét một lần theo lịch dự phòng
 
 - Chỉ khi chủ xe yêu cầu, wrapper nhận cờ quét một lần ở lần khởi động đủ điều kiện tiếp theo. Cờ này tạm ưu tiên hơn nguồn đã lưu, không ghi đè nguồn đó. Giữ các điều kiện `disabled`, `bds-off`, một lần preload mỗi boot, watchdog và cơ chế trả radio cho `bds` gốc.
 - Trong phiên này dùng `TPMS_V3_STOP=scan`, bật active scan để nhận scan response. Giữ cửa sổ 15 ms/320 ms, vòng quét 8 giây và khoảng nghỉ hiện tại. Không tạo kết nối GATT, kể cả khi thấy THACO đầu tiên. **Quét lại** làm mới danh sách theo vòng quét tiếp theo, không mở radio thứ hai.
-- Chỉ hạ xuống passive khi controller trả `0x11` hoặc `0x12` cho tham số active scan như hiện tại. Báo rõ chế độ thực tế. Lỗi khác giữ xử lý dừng an toàn. Rời trang dừng cập nhật danh sách ở HMI. Radio vẫn ở chế độ chỉ quét đến hết boot.
+- Chỉ hạ xuống passive khi controller trả `0x11` hoặc `0x12` cho tham số active scan. Lỗi khác giữ xử lý dừng an toàn. Rời trang dừng cập nhật danh sách ở HMI. Phiên theo lịch kéo dài đến hết boot trừ khi chủ xe chuyển nguồn trực tiếp.
 - Nếu cờ không đọc được hoặc không thể tiêu thụ một lần, bỏ qua yêu cầu, báo lỗi và giữ cấu hình trước. Không để xe tự quay lại phiên quét sau mỗi lần khởi động vì một file lỗi.
 
 ### Danh sách tạm
@@ -173,8 +196,8 @@ Ví dụ đã chọn ICAR trong phiên chỉ quét, chưa khởi động lại. 
 }
 ```
 
-- `active` phản ánh boot hiện tại. `desired` phản ánh nguồn đã lưu. Các giá trị nguồn gồm `auto`, `gatt`, `70mai`, `sensors`. `active` còn có `discovery` hoặc `unknown`. Thiếu tín hiệu xác nhận từ radio thì báo chưa rõ, không tự suy đã áp dụng.
-- Khi vào hoặc ra phiên quét hay đổi bộ GATT, tính `pending_restart` theo lịch và toàn bộ cấu hình boot, kể cả địa chỉ, loại địa chỉ và profile. Đổi A sang B vẫn pending dù cả hai dùng `all`. Giữ nguyên quy tắc cũ cho thay đổi giữa các nguồn cũ khi không liên quan tính năng mới.
+- `active` phản ánh chế độ radio xác nhận hoặc cấu hình boot khi dùng đường dự phòng. `desired` phản ánh nguồn đã lưu. Các giá trị nguồn gồm `auto`, `gatt`, `70mai`, `sensors`. `active` còn có `discovery` hoặc `unknown`.
+- Với đường dự phòng, tính `pending_restart` theo lịch và toàn bộ cấu hình boot, kể cả địa chỉ, loại địa chỉ và profile. Đổi A sang B vẫn pending dù cả hai dùng `all`. Với đường trực tiếp, dùng `switching` cho khoảng chờ radio áp dụng.
 - Trong lúc chờ, nếu vẫn nhận dữ liệu từ A thì chỉ hiển thị với nhãn A đang dùng. Nếu không xác định được nguồn, ẩn số. Trong phiên chỉ quét không hiển thị số từ bộ GATT cũ. Không lấy lựa chọn vừa lưu để gắn nhãn cho khung cũ.
 - Mỗi kết nối có mã phiên riêng. Xóa khung dở, số đo, trạng thái cảnh báo, giới hạn do bộ cũ gửi và mốc thời gian khi đổi phiên. Loại khung đến muộn hoặc mất thông tin nguồn. Phải khôi phục được thông tin phiên nếu daemon mở FIFO muộn và bỏ lỡ thông báo đầu. Không phục hồi `last` của bộ A cho B.
 - `connected` cần số đo hợp lệ còn hạn của đúng nguồn. `valid_wheels` đếm bánh khác nhau còn hạn, không đếm số gói. Giữ ngưỡng hiện hành riêng từng hãng, gồm 600 giây cho ICAR/TW50. Heartbeat, ACK, khung sai, lỗi cảm biến và hoạt động quét không làm mới tuổi số đo.
@@ -231,7 +254,13 @@ Bảng dưới đây là tiêu chí mục tiêu. Kết quả kiểm tra ngày 17
 
 **Mốc kết luận** — Qua replay chỉ xác nhận bộ giải mã. Qua giả lập chỉ xác nhận các tình huống đã mô phỏng. Chỉ công bố tương thích C340 sau khi có quảng bá, GATT, khung thật và kết quả đối chiếu bốn bánh trên CMU.
 
-## Kiểm tra ngày 17/12/2026
+## Kiểm tra quét ngay ngày 17/12/2026
+
+- `run_tests.sh --arm` qua 448 kiểm tra unit trên x64 và 448 trên QEMU ARM, 184 kiểm tra tích hợp. Preload thật trên PTY với chip giả chuyển từ tự động sang quét tạm rồi sang cảm biến rời trong cùng tiến trình. Có thử phản hồi Disconnect muộn, cuộc đua hủy kết nối, lỗi profile, chờ khe lệnh và khôi phục địa chỉ khi hết giờ. GCC 9.4, chỉ GLIBC_2.4, relocation và ELF flags qua kiểm tra so với v1.
+- Qua các bài daemon, WebSocket, wrapper, cài đặt, thu log và ba bài Node HMI. Lua đọc FIFO liên tục qua nhiều lần đổi nguồn, từ chối phiên cũ và không khôi phục số ICAR khi chưa có khung mới. Edge với dữ liệu tổng hợp kiểm tra Back, lưu ICAR, gán TP630 trước trái và đặt lịch dự phòng. JS qua kiểm tra ES5.
+- Chưa thử trên xe, trên Opera ARM với giao diện này hoặc với C340 thật. Cần kiểm tra BLE-11 bên dưới, đặc biệt sau cuộc gọi và khi quay về chế độ tự động.
+
+## Kiểm tra bản đặt lịch ngày 17/12/2026
 
 - **BLE-01, 02, 06, 09** — Đã chạy tuần tự các bài `tpms/daemon/test*.py` và `tpms/install/test*.py` trong WSL. Qua các tình huống đặt, hủy và tiêu thụ lịch một lần, khôi phục bộ cũ khi không chọn, khởi động lại bds về stock, route board, cấu hình lỗi và chuyển nguồn. Hai script wrapper và thu log qua kiểm tra cú pháp bằng BusyBox ARM.
 - **BLE-03, 04, 05** — Các bài C kiểm tra đúng địa chỉ và loại, kết nối lại, FFE0, FFE1/2/4, giới hạn descriptor, hai CCCD ở hai trang, thiếu dịch vụ, indicate và profile mơ hồ. Lua kiểm tra ghép scan response, địa chỉ riêng tư, tên lạ, 32 dòng, hết hạn, đổi phiên và loại khung sai nguồn. Trong bài tích hợp với tty và FIFO thật trên Linux, THACO giả phát trước ở −32 dBm. ICAR giả ở −58 dBm không quảng bá FFE0. Lệnh tạo kết nối chỉ chứa địa chỉ và loại đã lưu. Radio tìm FFE0 và FFE4, chỉ ghi CCCD rồi chuyển thông báo ICAR vào FIFO. Không thử trên sóng thật.

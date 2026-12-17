@@ -27,8 +27,10 @@ On the software route, open **Settings → TPMS devices → Receivers · 4 wheel
 known receiver names. A THACO FFE1 with notify takes precedence over FFE4.
 No ICAR model name is assumed.
 
-**Scan BLE devices** schedules a single scan-only start. After restarting,
-select the receiver by name and suffix, choose **ICAR**, confirm and restart.
+With **Scan now**, **Scan BLE devices** pauses reception for two minutes.
+Select the receiver by name and suffix, choose **ICAR** and confirm. Check
+for valid wheel data. Back from the list or timeout restores the previous
+selection. Without live radio confirmation, follow the restart prompts.
 This replaces the previous source. Only the selected address and address
 type can connect, even when a stronger FFE0 device advertises first.
 The selected receiver may omit FFE0 from advertisements. Its primary GATT

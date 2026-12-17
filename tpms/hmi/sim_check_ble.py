@@ -14,6 +14,9 @@ def run(page, errors):
     def tr(text):
         return labels.get(text, text) if vi else text
     posts = []
+    individual=False
+    sensor_id='80eaca108a78'
+    sensor_label=tr('Individual sensors · 1 wheel') if not vi else 'Cảm biến rời · 1 bánh'
     expired = set()
     state = {'active':'discovery', 'desired':'auto', 'state':'scanning', 'hold':True,
              'scan':'active', 'rounds':1, 'valid_wheels':0, 'scan_next':False}
@@ -22,19 +25,32 @@ def run(page, errors):
         nonlocal seq
         seq += 1
         route.fulfill(json={'seq':seq,'connected':False,'tyres':{},'cfg':{},
-                            'ble':state,'pending_restart':state['hold'] or state['scan_next']},
+                            'near':[{'id':sensor_id,'brand':'TP630','p':2.3}] if individual else [],
+                            'learned':{'fl':sensor_id} if state['active']=='sensors' else {},
+                            'ble':state,'pending_restart':not state.get('runtime') and (state['hold'] or state['scan_next'])},
                       headers={'Access-Control-Allow-Origin':'*'})
     def api(route):
         if route.request.method=='POST':
             posts.append(route.request.post_data)
             if route.request.url.endswith('/scan-next'):
                 state.update(scan_next=posts[-1].endswith('enable=1'))
+            elif route.request.url.endswith('/scan-now'):
+                scan=posts[-1].endswith('enable=1')
+                state.update(active='discovery' if scan else 'gatt', temporary=scan,hold=scan,
+                             state='scanning' if scan else 'search')
+            elif route.request.url.endswith('/source'):
+                state.update(temporary=False,active='sensors',desired='sensors',hold=False,saved=None)
             else:
                 state.update(saved={'suffix':'12ab','profile':'icar'},desired='gatt')
+                if state.get('runtime'):
+                    state.update(temporary=False,active='gatt',hold=False,state='search')
         rows=[{'id':str(i),'name':'TPMS','suffix':suffix,'age':1,'connectable':True,
                'type':'public','rssi':-40-i,'hint':'T','services':'FFE0','save':True}
               for i,suffix in enumerate(['12ab','38cd'],1) if i not in expired]
-        route.fulfill(json={'session':'123','rev':str(len(posts)),'rows':rows},
+        if individual:
+            rows=[dict(rows[0],name='TP630',suffix='8a78',save=False,hint='S')]
+        route.fulfill(json={'session':'123','rev':str(len(posts)),'rows':rows,
+                            'runtime':state.get('runtime',False),'temporary':state.get('temporary',False)},
                       headers={'Access-Control-Allow-Origin':'http://127.0.0.1:8800'})
     page.route('**/tmp/tpms/data.json*',feed)
     page.route('http://127.0.0.1:8766/data*',feed)
@@ -108,6 +124,46 @@ def run(page, errors):
         page.locator('.tpmsNatAsk').get_by_text(tr('Yes'),exact=True).first.click(timeout=4000)
         page.wait_for_timeout(1500)
         assert posts[1:]==['rev=1&enable=1','rev=2&enable=0'],posts
+        state.update(runtime=True)
+        page.wait_for_timeout(3100)
+        for cancel in [True,False]:
+            tap('Scan BLE devices')
+            page.locator('.tpmsNatAsk').get_by_text(tr('Yes'),exact=True).first.click(timeout=4000)
+            page.wait_for_timeout(2000)
+            shot('instant')
+            assert nrows(page)[0][0]==('Dừng quét' if vi else 'Stop scan')
+            if cancel:
+                nback(page)
+            else:
+                tap('TPMS · …12AB')
+                tap('ICAR')
+                page.locator('.tpmsNatAsk').get_by_text(tr('Yes'),exact=True).first.click(timeout=4000)
+            page.wait_for_timeout(3000)
+            assert not any(r[0]==tr('After restart') for r in nrows(page))
+            assert not state['temporary']
+        assert posts[3:]==['rev=3&enable=1','rev=4&enable=0','rev=5&enable=1',
+                           'rev=6&session=123&id=1&profile=icar'],posts
+        shot('applied')
+        nback(page)
+        tap(sensor_label)
+        individual=True
+        tap('Scan BLE devices')
+        def yes():
+            page.locator('.tpmsNatAsk').get_by_text(tr('Yes'),exact=True).first.click(timeout=4000)
+            page.wait_for_timeout(2900)
+        yes()
+        tap('TP630 · …8A78')
+        tap(sensor_label)
+        shot('individual')
+        label=next(row[0] for row in nrows(page) if 'TP630' in row[0])
+        tap(label)
+        wheel='Trước trái' if vi else 'Front left'
+        tap(wheel)
+        yes()
+        shot('wheel')
+        assert posts[7:]==['rev=7&enable=1','rev=8&w=fl&id='+sensor_id],posts
+        assert any(r[1]==wheel for r in nrows(page))
+        assert not state['temporary']
         assert not errors,errors
     except Exception:
         shot('error')
@@ -119,4 +175,4 @@ if __name__=='__main__':
     post('tpms',{'reset':True})
     with sync_playwright() as p:
         assert not session(p,'window.TPMS_NATIVE=true;window.TPMS_WS=false;',run)
-    print('PASS BLE picker, expiry, cancel, save, Back, schedule and cancel scan')
+    print('PASS BLE picker, expiry, cancel, save, Back, scheduled and instant scan')

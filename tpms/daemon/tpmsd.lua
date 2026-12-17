@@ -23,7 +23,9 @@ Lines (see ../v3/v3.c):
   A <addr> <rssi> <hex ad>     the advertising data of a TPMS sensor that
                                broadcasts its own readings (no box)
   B <addr> <rssi> <hex ad>     candidate 70mai receiver advertising (four wheels)
-  D <round> <type> <addr> <event> <rssi> <hint> <ad>  one-boot discovery
+  D <round> <type> <addr> <event> <rssi> <hint> <ad>  discovery
+  R <id> <live|back|off>     radio acknowledgement on the software route
+  X <id> <live|back> <line>  generation envelope for all other messages
   J <active|passive> <rounds>  scan status
   K <epoch> <F|C|V> <hex>     pinned connection only
   K <epoch> <phase> H ...     pinned heartbeat and connection state
@@ -395,6 +397,12 @@ local function ble_refresh()
     -- publish old wheels under a newly saved address.
     ble.hold = discovery or boot == "invalid" or ble.desired == "invalid" or
                (pin and boot ~= sel) or (not pin and ble.saved ~= nil)
+    if ble.runtime then
+        ble.pending = ble.next or boot=="invalid" or ble.desired=="invalid"
+        ble.hold = ble.hold or ble.switching or (not pin and boot~=ble.desired)
+    elseif ble.off then
+        ble.hold=true
+    end
     -- Keep saved wheel assignments available for editing during discovery,
     -- even though no values from those wheels are presented as live.
     if pin or ble.hold then LAST = nil end
@@ -887,7 +895,7 @@ local function scan_ad(rest)
 end
 
 local function scan_snapshot(now)
-    if not discovery or (ble.written and now-ble.written < 1) then return end
+    if not discovery or ble.off or ble.switching or (ble.written and now-ble.written < 1) then return end
     ble.written=now
     if not ble.session then
         local uuid=first("/proc/sys/kernel/random/uuid")
@@ -897,7 +905,7 @@ local function scan_snapshot(now)
     local path=run.."/ble-list"
     local f=io.open(path..".tmp","w")
     if not f then return end
-    f:write(ble.session,"\n")
+    f:write(ble.session,ble.temporary and (" "..ble.id) or "","\n")
     for k,e in pairs(ble.rows) do
         if now-e.at>90 then ble.rows[k]=nil
         else
@@ -916,7 +924,7 @@ end
 local function ble_json(now, count, connected)
     if not boot then return "" end
     scan_snapshot(now)
-    local active = pin and "gatt" or (boot=="auto" and LEARN and not LEARN.receiver and "sensors") or boot
+    local active = pin and "gatt" or (not ble.runtime and boot=="auto" and LEARN and not LEARN.receiver and "sensors") or boot
     if active~="auto" and active~="discovery" and active~="gatt" and active~="sensors" and active~="70mai" then active="unknown" end
     local state = ble.bad and "error" or (boot=="invalid" or ble.desired=="invalid") and "invalid" or
         (ble.phase=="ambiguous" or ble.phase=="service" or ble.phase=="profile" or
@@ -924,7 +932,8 @@ local function ble_json(now, count, connected)
         S.bridge=="absent" and "offline" or discovery and "scanning" or
         connected and count>0 and "live" or ble.phase
     local saved = ble.saved and string.format('{"suffix":"%s","profile":"%s"}',ble.saved.suffix,ble.saved.profile) or "null"
-    return string.format(',"ble":{"active":"%s","desired":"%s","scan_next":%s,"saved":%s,"state":"%s","valid_wheels":%d,"scan":"%s","rounds":%d,"hold":%s,"wait":%d,"accepted":%d,"rejected":%d}',
+    return string.format(',"ble":{"runtime":%s,"temporary":%s,"switching":%s,"generation":"%s","active":"%s","desired":"%s","scan_next":%s,"saved":%s,"state":"%s","valid_wheels":%d,"scan":"%s","rounds":%d,"hold":%s,"wait":%d,"accepted":%d,"rejected":%d}',
+        bool(ble.runtime or false),bool(ble.temporary or false),bool(ble.switching or false),ble.id or "",
         active,ble.desired,bool(ble.next),saved,state,connected and count or 0,ble.scan or "unknown",ble.rounds,
         bool(ble.hold or false),ble.wait and math.floor(now-ble.wait) or 0,ble.accepted,ble.rejected)
 end
@@ -1019,8 +1028,10 @@ local function to_json()
     local radio = rf and rf:read("*l") or "unknown"
     if rf then rf:close() end
     if radio ~= "scan" and radio ~= "all" then radio = "unknown" end
-    local desired = LEARN and LEARN.receiver and "scan" or "all"
+    if ble.runtime then radio=(discovery or boot=="sensors" or boot=="70mai") and "scan" or "all" end
+    local desired = LEARN and (LEARN.receiver or boot=="sensors") and "scan" or "all"
     local pending = ble.pending or (radio ~= "unknown" and radio ~= desired)
+    if ble.runtime then pending=ble.pending end
     if pin and (not age or count==0 or (not box and age>30)) then connected=false end
     extra=extra..ble_json(now,count,connected)
     extra = extra .. ',"radio_mode":"' .. radio .. '","pending_restart":' .. bool(pending)
@@ -1058,10 +1069,63 @@ end
 
 -- ------------------------------------------------------------------ lines
 local protocol={F="thaco", C="icar", V="tw50"}
+-- The radio is the authority on which source is actually running. Each
+-- message is tagged too, so a lost ACK cannot mix two generations.
+local function radio_ack(rest)
+    local id,phase=rest:match("^(%x+) (%a+)$")
+    local initial=first(run.."/ble-boot")
+    if not initial or not id or #id~=16 or
+       (phase~="live" and phase~="back" and phase~="off") then return false end
+    local req=first(run.."/ble-control") or "0000000000000000 init"
+    local want,mode=req:match("^(%x+) (%w+)$")
+    local pending=(id~=want and phase~="off")
+    local changed=id~=ble.id or phase~=ble.ack or pending~=ble.switching
+    if changed then
+        ble.id,ble.ack,ble.switching=id,phase,pending
+        ble.off=phase=="off"
+        ble.runtime=not ble.off
+        ble.temporary=false
+        if not pending and not ble.off then
+            if mode:sub(1,1)=="d" then
+                ble.temporary=phase=="live"
+                mode=mode:sub(2)
+            end
+            local typ,p,addr=mode:match("^([01])([aitv])(%x+)$")
+            local profiles={a="auto",i="icar",t="thaco",v="tw50"}
+            boot=ble.temporary and "discovery" or
+                ({init=initial,a="auto",s="sensors",m="70mai"})[mode] or
+                (addr and #addr==12 and ("gatt "..(typ=="0" and "public " or "static ")..addr.." "..profiles[p])) or "invalid"
+            pin,discovery=as_pin(boot),boot=="discovery"
+        end
+        box_profile("thaco")
+        S.bridge,S.rssi=ble.off and "absent" or "scan",nil
+        ble.epoch,ble.phase,ble.wait,ble.protocol=-1,"waiting",nil,nil
+        ble.accepted,ble.rejected=0,0
+        ble.rows,ble.serial,ble.session,ble.written,ble.scan,ble.rounds={},0,nil,nil,nil,0
+        os.remove(run.."/ble-list")
+        if not pending and boot~="sensors" and boot~="70mai" then NEAR,RECEIVERS={},{} end
+        cfg_read_at=nil
+        refresh_cfg()
+    end
+    local path=run.."/ble-live"
+    local f=io.open(path..".tmp","w")
+    if f then
+        local ok=f:write(id," ",phase," ",tostring(uptime()),"\n")
+        if f:close() and ok then os.rename(path..".tmp",path) end
+    end
+    return changed or pending or ble.off
+end
+
 local function process_line(line)
     refresh_cfg() -- selection must be known before inserting/evicting a device
     line = line:gsub("[\r\n]+$", "")
     local tag, rest = line:match("^(%u) (.*)$")
+    if tag=="R" then return radio_ack(rest) end
+    if tag=="X" then
+        local id,phase,kind,payload=rest:match("^(%x+) (%a+) (%u) (.*)$")
+        if not id or id~=ble.id or phase~=ble.ack or ble.switching or ble.off then return false end
+        tag,rest=kind,payload
+    elseif ble.id then return false end
     if not boot and (tag=="D" or tag=="J" or tag=="K") then ble_refresh() end
     if tag=="D" and discovery then scan_ad(rest); return false end
     if tag=="J" and discovery then

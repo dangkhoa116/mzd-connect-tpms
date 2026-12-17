@@ -34,7 +34,7 @@ the loopback interface:
                           select an experimental 70mai receiver instead of
                           individual sensors; /learn?clear=1 returns to THACO.
   GET /ble/list           current revision and temporary discovery rows
-  POST /ble/scan-next, /ble/select, /ble/profile, /ble/forget, /ble/source
+  POST /ble/scan-now, /ble/scan-next, /ble/select, /ble/profile, /ble/forget, /ble/source
                           software route, guarded by rev and a source lock
   GET /ws (Upgrade: websocket)
                           data.json pushed as a text frame whenever its seq
@@ -92,7 +92,7 @@ local function read_map()
     return got
 end
 
-local function write_file(path, content)
+local function write_file(path, content, ram)
     local tmp = path .. ".tmp"
     local f = io.open(tmp, "w")
     if not f then   -- first save: make the folder
@@ -108,7 +108,7 @@ local function write_file(path, content)
         os.remove(path)   -- Windows (tests) won't rename over a file; Linux does
         if not os.rename(tmp, path) then return false end
     end
-    os.execute("sync")
+    if not ram then os.execute("sync") end
     return true
 end
 
@@ -272,7 +272,7 @@ local function read_sensors()
     return got
 end
 
-local function handle_learn(query)
+local function handle_learn(query, preview)
     local got = {}
     for k, v in query:gmatch("([%a]+)=([^&]*)") do
         if got[k] then return 400, "bad request" end
@@ -297,6 +297,7 @@ local function handle_learn(query)
         l[w] = id
     end
     local line = string.format("fl %s fr %s rl %s rr %s", l.fl, l.fr, l.rl, l.rr)
+    if preview then return 200,line end
     if not write_file(opt.sensors, line .. "\n") then return 500, "cannot save" end
     return 200, line
 end
@@ -529,8 +530,45 @@ end
 local function boot_state()
     return first(run.."/ble-boot")
 end
+local control=run.."/ble-control"
+local function runtime()
+    local request=first(control)
+    local want,mode=(request or "0000000000000000 init"):match("^(%x+) (%w+)$")
+    local ack=first(run.."/ble-live")
+    local id,phase,t=(ack or ""):match("^(%x+) (%a+) ([%d.]+)$")
+    local now=tonumber((first("/proc/uptime") or ""):match("^[%d.]+"))
+    t=tonumber(t)
+    local ready=id and #id==16 and (phase=="live" or phase=="back") and
+        now and t and now>=t and now-t<=15 and want~=nil
+    local pending=ready and id~=want
+    local temp=ready and mode:sub(1,1)=="d" and (pending or phase=="live")
+    return {live=not not ready,pending=not not pending,temp=not not temp,
+        scan=not not ((temp and not pending) or (not request and boot_state()=="discovery" and (not ack or ready))),
+        token=temp and id or nil}
+end
+local function radio_mode(line)
+    if line=="" or line=="fl - fr - rl - rr -" then return "a" end
+    local mac=line:match("^70mai (%x+)$")
+    if mac and #mac==12 then return "m" end
+    local typ,addr,name=line:match("^gatt (%a+) ([0-9a-f]+) (%w+)$")
+    local p=({auto="a",icar="i",thaco="t",tw50="v"})[name]
+    if p and #addr==12 then
+        if typ=="public" then return "0"..p..addr end
+        if typ=="static" and addr:match("^[c-f]") then return "1"..p..addr end
+    end
+    local a,b,c,d=line:match("^fl ([%x%-]+) fr ([%x%-]+) rl ([%x%-]+) rr ([%x%-]+)$")
+    if not a then return end
+    local seen={}
+    for _,v in ipairs({a,b,c,d}) do
+        if v~="-" then
+            if #v~=12 or not v:match("^%x+$") or seen[v:lower()] then return end
+            seen[v:lower()]=true
+        end
+    end
+    return "s"
+end
 local function protected()
-    return first(nextfile) or boot_state()=="discovery" or
+    return first(nextfile) or first(control) or first(run.."/ble-live") or boot_state()=="discovery" or
            (boot_state() or ""):match("^gatt") or (first(opt.sensors) or ""):match("^%s*gatt")
 end
 
@@ -550,16 +588,18 @@ local function revision()
     local bootid=first("/proc/sys/kernel/random/boot_id")
     if not bootid then return nil end
     local hash=sha1(table.concat({bootid,boot_state() or "",first(opt.sensors) or "",
-        first(nextfile) or "-"},"\n"))
+        first(nextfile) or "-",first(control) or ""},"\n"))
     return (hash:gsub(".",function(b) return string.format("%02x",b:byte()) end))
 end
 
 local function scan_list(pick)
     local rows,selected,session={},nil,""
-    local f=boot_state()=="discovery" and io.open(run.."/ble-list","r")
+    local rt=runtime()
+    local f=rt.scan and io.open(run.."/ble-list","r")
     if not f then return session,rows end
     local now=tonumber((first("/proc/uptime") or ""):match("^[%d.]+"))
     local token=f:read("*l") or ""
+    if rt.token then token=token:match("^(%x+) "..rt.token.."$") or "" end
     if not now or #token~=32 or not token:match("^%x+$") then f:close(); return session,rows end
     session=token
     for i=1,32 do
@@ -589,15 +629,25 @@ local function ble_post(path,body)
     local rev,q=body:match("^rev=(%x+)&(.+)$")
     if not rev or rev~=revision() then return 409,"changed" end
     local old=first(opt.sensors) or ""
+    local rt=runtime()
+    local instant=rt.live and path~="scan-next"
+    local start=path=="scan-now" and q=="enable=1"
+    local cancel=path=="scan-now" and q=="enable=0"
+    if rt.pending and not (cancel and rt.temp) then return 409,"switch in progress" end
     local line
     if path=="scan-next" then
-        if q=="enable=1" and boot_state()~="discovery" then
+        if rt.temp then return 409,"already scanning" end
+        if q=="enable=1" and not rt.scan then
             if not write_file(nextfile,"1\n") then return 500,"cannot schedule" end
         elseif q=="enable=0" then
             if first(nextfile) and not os.remove(nextfile) then return 500,"cannot cancel" end
             os.remove(run.."/ble-error")
         else return 400,"bad schedule" end
     elseif first(nextfile) then return 409,"cancel scan first"
+    elseif path=="scan-now" then
+        if not instant or not ((start and not rt.scan) or (cancel and rt.temp)) then
+            return 409,"scan unavailable"
+        end
     elseif path=="select" then
         local sess,id,profile=q:match("^session=(%x+)&id=(%d+)&profile=(%w+)$")
         if not profiles[profile] then return 400,"bad profile" end
@@ -616,20 +666,36 @@ local function ble_post(path,body)
         if id and #id==12 then line="70mai "..id:lower()
         elseif q:match("^w=%a+&id=[%x%-]+$") then
             local status
-            status,line=handle_learn(q)
+            status,line=handle_learn(q,true)
             if status~=200 then return status,line end
         else return 400,"bad source" end
     else return 400,"bad operation" end
-    if line then
-        if not (path=="source" and q:match("^w=")) and not write_file(opt.sensors,line.."\n") then
-            return 500,"cannot save"
+    -- Stage in RAM before saving. The radio sees the new generation only
+    -- after the persistent selection has been read back successfully.
+    local stage=control..".stage"
+    if instant then
+        local mode=radio_mode(line or old)
+        local id=(first("/proc/sys/kernel/random/uuid") or ""):gsub("-",""):sub(1,16)
+        if not mode or #id~=16 or not id:match("^[0-9a-f]+$") then return 409,"invalid source" end
+        if not write_file(stage,id.." "..(start and "d" or "")..mode.."\n",true) then return 500,"cannot stage" end
+    end
+    if line and (not write_file(opt.sensors,line.."\n") or first(opt.sensors)~=line) then
+        os.remove(stage)
+        return 500,"cannot save"
+    end
+    if instant and not os.rename(stage,control) then
+        os.remove(stage)
+        if line then
+            if old=="" then os.remove(opt.sensors) else write_file(opt.sensors,old.."\n") end
         end
-        if first(opt.sensors)~=line then return 500,"not saved" end
+        return 500,"cannot switch"
+    end
+    if line then
         -- The old "last" cache has no source identifier. Keep it out of
         -- the next boot even when returning from GATT to automatic mode.
         if old~=line and opt.last==persist.."/last" then os.remove(opt.last) end
     end
-    return 200,'{"rev":"'..revision()..'","scan_next":'..tostring(first(nextfile)=="1")..'}',"application/json"
+    return 200,'{"rev":"'..revision()..'","runtime":'..tostring(instant)..',"scan_next":'..tostring(first(nextfile)=="1")..'}',"application/json"
 end
 
 local function ble_api(line,hdr)
@@ -640,7 +706,10 @@ local function ble_api(line,hdr)
         local rev=revision()
         if not boot_state() or not rev then return 409,"radio unavailable" end
         local session,rows=scan_list()
-        return 200,'{"rev":"'..rev..'","session":"'..session..'","rows":['..table.concat(rows,",")..']}',
+        local rt=runtime()
+        return 200,'{"rev":"'..rev..'","session":"'..session..'","runtime":'..tostring(rt.live)..
+            ',"temporary":'..tostring(rt.temp)..',"scanning":'..tostring(rt.scan)..
+            ',"switching":'..tostring(rt.pending)..',"rows":['..table.concat(rows,",")..']}',
             "application/json"
     end
     local path=line:match("^POST /ble/([%a%-]+) HTTP/1%.[01]$")
@@ -668,7 +737,9 @@ local function handle(line)
     if base == "/log" then return hmi_log(query) end
     if base == "/last" then
         local boot=boot_state()
-        if boot and (boot=="discovery" or boot=="invalid" or boot:match("^gatt") or
+        local rt=runtime()
+        if rt.pending or rt.temp then return 409,"source changed" end
+        if boot and ((not rt.live and (boot=="discovery" or boot=="invalid" or boot:match("^gatt"))) or
                 (first(opt.sensors) or ""):match("^%s*gatt")) then return 409,"source changed" end
         return handle_last(query)
     end
